@@ -1,4 +1,4 @@
-import { api } from "./share.api";
+import { api, BASE_URL } from "./share.api";
 
 type FileItem = Awaited<ReturnType<typeof fetchFiles>>[number];
 type FilesByOrigin = Record<"workspace" | "artifact", FileItem[]>;
@@ -70,4 +70,20 @@ export async function updateFileContent(
     .file({ runid: runId })({ fileid: fileId })
     .patch(content);
   return !error;
+}
+
+export async function downloadFolder(
+  runId: string,
+  folderId: string,
+  folderName: string
+): Promise<void> {
+  const res = await fetch(`${BASE_URL}/api/file/download-zip/${runId}/${folderId}`);
+  if (!res.ok) throw new Error('Failed to download folder');
+  const blob = await res.blob();
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = `${folderName}.zip`;
+  a.click();
+  URL.revokeObjectURL(url);
 }

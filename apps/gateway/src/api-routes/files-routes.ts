@@ -17,6 +17,11 @@ export default function filesRoutes(container: AppContainer) {
     }, {
       body: FileUploadSchema,
     })
+    .get('download-zip/:runid/:folderid', async function ({ params }) {
+      const virtualPath = Buffer.from(params.folderid, 'base64url').toString();
+      const virtualManager = new VirtualFileSystem(container.initConfig.podeletDir, params.runid);
+      return virtualManager.streamFolderAsZip(virtualPath);
+    })
     .get('download/:runid/:fileid', function ({ params }) {
       const virtualManager = new VirtualFileSystem(container.initConfig.podeletDir, params.runid)
       const bfile = virtualManager.getFile(params.fileid)

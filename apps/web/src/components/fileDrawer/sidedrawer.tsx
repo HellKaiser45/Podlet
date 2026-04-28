@@ -1,11 +1,9 @@
-import { query, createAsync, revalidate } from "@solidjs/router"
+import { query, createAsync, revalidate } from "@solidjs/router";
 import { runId } from "../../stores/chat.store";
 import { api, BASE_URL } from "../../utils/api/share.api";
-import Inventory from "../inventory/inventory";
-import FileIcon from "../ui/icons/fileIcon";
-import { groupFilesByOrigin } from "../../utils/api/file.api";
+import FileTree from "./fileTree";
+import { groupFilesByOrigin, downloadFile, downloadFolder } from "../../utils/api/file.api";
 import { createSignal, Show, Suspense, createEffect } from "solid-js";
-import { hoveredItem } from "../../stores/inventory-store";
 import { Marked } from 'marked';
 import { markedHighlight } from "marked-highlight";
 import hljs from 'highlight.js';
@@ -43,19 +41,14 @@ const getItemContent = query(async (itemId?: string, runIdValue?: string) => {
 function HighlightedCode(props: { content: any; lang: string }) {
   const html = () => {
     const language = hljs.getLanguage(props.lang) ? props.lang : 'plaintext';
-
     let codeString = "";
-
     if (typeof props.content === 'string') {
       codeString = props.content;
     } else if (props.content && typeof props.content === 'object') {
-      // TypeScript now allows this because 'content' isn't strictly a string anymore
       codeString = props.content.content || JSON.stringify(props.content, null, 2);
     }
-
     return hljs.highlight(codeString, { language }).value;
   };
-
   return (
     <div class="rounded-lg border border-base-300 bg-base-300/40 overflow-hidden h-full flex flex-col">
       <div class="flex items-center gap-1.5 px-3 py-2 border-b border-base-300 bg-base-200/60 shrink-0">
@@ -75,9 +68,7 @@ function HighlightedCode(props: { content: any; lang: string }) {
 
 function MarkdownPreview(props: { content: string }) {
   const html = () => {
-    const rawContent = typeof props.content === 'string'
-      ? props.content
-      : JSON.stringify(props.content ?? "");
+    const rawContent = typeof props.content === 'string' ? props.content : JSON.stringify(props.content ?? "");
     return marked.parse(rawContent) as string;
   };
   return (
@@ -89,9 +80,7 @@ function MarkdownPreview(props: { content: string }) {
         <span class="ml-auto text-[10px] font-mono text-base-content/30 tracking-widest">md</span>
       </div>
       <div
-        class="overflow-auto flex-1 p-4 prose prose-sm prose-invert max-w-none
-               prose-pre:bg-base-300/60 prose-pre:border prose-pre:border-base-300
-               prose-code:text-primary/80 prose-headings:text-base-content/90"
+        class="overflow-auto flex-1 p-4 prose prose-sm prose-invert max-w-none prose-pre:bg-base-300/60 prose-pre:border prose-pre:border-base-300 prose-code:text-primary/80 prose-headings:text-base-content/90"
         innerHTML={html()}
       />
     </div>
@@ -162,7 +151,8 @@ function ActionBtn(props: {
 
 export default function SideDrawer() {
   const invoices = createAsync(() => getInvoiceQuery(runId()));
-  const content = createAsync(() => getItemContent(hoveredItem()?.id || '', runId()));
+  const [selectedFile, setSelectedFile] = createSignal<{ id: string; name: string; vpath: string; type: 'text' | 'image' } | null>(null);
+  const content = createAsync(() => getItemContent(selectedFile()?.id || '', runId()));
 
   const [activeMenu, setActiveMenu] = createSignal<'workspace' | 'artifact'>('workspace');
   const [isEditing, setIsEditing] = createSignal(false);
@@ -170,25 +160,17 @@ export default function SideDrawer() {
   const [isSaving, setIsSaving] = createSignal(false);
   const [isDeleting, setIsDeleting] = createSignal(false);
   const [confirmDelete, setConfirmDelete] = createSignal(false);
-
-  // Resolve the full file object (with name) from the already-loaded invoices list
-  const hoveredFile = () => {
-    const item = hoveredItem();
-    if (!item) return null;
-    const all = [...(invoices()?.workspace ?? []), ...(invoices()?.artifact ?? [])];
-    return all.find(f => f.id === item.id) ?? null;
-  };
+  const [treeHeight, setTreeHeight] = createSignal(50);
 
   const fileExt = () => {
-    const name = hoveredFile()?.name ?? '';
+    const name = selectedFile()?.name ?? '';
     return name.includes('.') ? name.split('.').pop()! : 'plaintext';
   };
 
   const isMarkdown = () => ['md', 'mdx'].includes(fileExt());
 
-  // Reset panel state when focused file changes
   createEffect(() => {
-    hoveredItem();
+    selectedFile();
     setIsEditing(false);
     setConfirmDelete(false);
   });
@@ -217,12 +199,40 @@ export default function SideDrawer() {
     setIsDeleting(true);
     try {
       await api.file({ runid: runId()! })({ fileid: c.itemId }).delete();
+      setSelectedFile(null);
       await revalidate('invoice');
       await revalidate('content');
       setConfirmDelete(false);
     } finally {
       setIsDeleting(false);
     }
+  };
+
+  const handleDownload = async () => {
+    const f = selectedFile();
+    if (!f || !runId()) return;
+    try {
+      await downloadFile(runId()!, f.id, f.name);
+    } catch (e) {
+      console.error('Download failed:', e);
+    }
+  };
+
+  const handleDownloadFolder = async (folder: { fullPath: string; name: string }) => {
+    if (!runId()) return;
+    const scheme = activeMenu() === 'workspace' ? 'workspace://' : 'artifacts://';
+    const folderId = btoa(scheme + folder.fullPath).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+    try {
+      await downloadFolder(runId()!, folderId, folder.name);
+    } catch (e) {
+      console.error('Folder download failed:', e);
+    }
+  };
+
+  const currentFiles = () => {
+    const data = invoices();
+    if (!data) return [];
+    return activeMenu() === 'workspace' ? data.workspace : data.artifact;
   };
 
   return (
@@ -242,36 +252,44 @@ export default function SideDrawer() {
                   'bg-base-100 text-primary border border-b-0 border-base-300': activeMenu() === tab,
                   'text-base-content/40 hover:text-base-content/70': activeMenu() !== tab,
                 }}
-                onClick={() => setActiveMenu(tab)}
+                onClick={() => { setActiveMenu(tab); setSelectedFile(null); }}
               >
                 {tab}
               </button>
             ))}
           </div>
 
-          {/* ── File grid ── */}
-          <div class="flex-2 min-h-0 overflow-y-auto p-3 border-b border-base-300">
-            <p class="text-[10px] font-mono text-primary/50 tracking-widest mb-2 px-1">
-              {activeMenu().toUpperCase()}://
-            </p>
-            <Suspense fallback={
-              <div class="grid grid-cols-3 gap-2">
-                {Array.from({ length: 9 }).map(() => (
-                  <div class="aspect-square rounded-lg bg-base-300/60 animate-pulse" />
-                ))}
-              </div>
-            }>
-              <Show when={activeMenu() === 'workspace'}>
-                <Inventory type="file" items={invoices()?.workspace || []} renderItem={(file) => <FileIcon file={file} showName={true} />} />
-              </Show>
-              <Show when={activeMenu() === 'artifact'}>
-                <Inventory type="file" items={invoices()?.artifact || []} renderItem={(file) => <FileIcon file={file} showName={true} />} />
-              </Show>
-            </Suspense>
+          {/* ── File Tree (top section) ── */}
+          <div class="border-b border-base-300 overflow-hidden" style={{ height: `${treeHeight()}%` }}>
+            <div class="px-2 pt-2 pb-1">
+              <p class="text-[10px] font-mono text-primary/50 tracking-widest px-1">
+                {activeMenu().toUpperCase()}://
+              </p>
+            </div>
+            <div class="h-[calc(100%-28px)]">
+              <Suspense fallback={
+                <div class="flex flex-col gap-1 p-2">
+                  {Array.from({ length: 6 }).map(() => (
+                    <div class="h-6 bg-base-300/60 animate-pulse rounded" />
+                  ))}
+                </div>
+              }>
+                <FileTree
+                  files={currentFiles()}
+                  selectedId={selectedFile()?.id ?? null}
+                  onSelectFile={setSelectedFile}
+                  onDownloadFile={(f) => handleDownload()}
+                  onDownloadFolder={handleDownloadFolder}
+                />
+              </Suspense>
+            </div>
           </div>
 
-          {/* ── Preview panel ── */}
-          <div class="flex-3 flex flex-col min-h-0 p-3">
+          {/* ── Resize handle ── */}
+          <div class="h-1 bg-base-300/60 hover:bg-primary/30 cursor-row-resize shrink-0 transition-colors" />
+
+          {/* ── Preview panel (bottom section) ── */}
+          <div class="flex-1 flex flex-col min-h-0 p-3">
 
             <div class="flex items-center justify-between mb-2 px-0.5 shrink-0">
               <p class="text-[10px] font-mono text-primary/50 tracking-widest">PREVIEW://</p>
@@ -279,7 +297,10 @@ export default function SideDrawer() {
               <Show when={content()}>
                 <div class="flex items-center gap-1.5">
 
-                  {/* EDIT / SAVE / CANCEL — non-images only */}
+                  <Show when={!isEditing()}>
+                    <ActionBtn label="DOWNLOAD" onClick={handleDownload} />
+                  </Show>
+
                   <Show when={!content()?.isImage}>
                     <Show
                       when={isEditing()}
@@ -295,13 +316,10 @@ export default function SideDrawer() {
                     </Show>
                   </Show>
 
-                  {/* DELETE — always visible, hidden while editing */}
                   <Show when={!isEditing()}>
                     <Show
                       when={confirmDelete()}
-                      fallback={
-                        <ActionBtn label="DELETE" variant="danger" onClick={() => setConfirmDelete(true)} />
-                      }
+                      fallback={<ActionBtn label="DELETE" variant="danger" onClick={() => setConfirmDelete(true)} />}
                     >
                       <ActionBtn label="CANCEL" onClick={() => setConfirmDelete(false)} />
                       <ActionBtn
@@ -327,7 +345,7 @@ export default function SideDrawer() {
                         <path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.5"
                           d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414A1 1 0 0119 9.414V19a2 2 0 01-2 2z" />
                       </svg>
-                      <span class="text-xs">Hover a file to preview</span>
+                      <span class="text-xs">Click a file to preview</span>
                     </div>
                   }
                   keyed

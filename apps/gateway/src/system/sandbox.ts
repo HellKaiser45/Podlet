@@ -1,10 +1,11 @@
 import { join, extname } from "path";
-import { readdir, unlink, mkdir, rmdir, rm } from "node:fs/promises";
+import { readdir, unlink, mkdir, rmdir, rm, stat } from "node:fs/promises";
 import type { FileResponse, FileUpload, VirtualScheme } from "../types";
 import { VIRTUAL_SCHEMES, } from "../types";
 import SkillsManager from "./skills";
 import { ChatCompletionContentPart, ChatCompletionUserMessageParam } from "openai/resources.js";
 import { type OfficeContentNode, type HeadingMetadata, type ListMetadata, parseOffice } from 'officeparser'
+import * as fflate from 'fflate';
 
 const DOCUMENT_EXTENSIONS = new Set([
   'docx', 'odt', 'rtf',
@@ -458,5 +459,33 @@ ${tree}
       const path_to_delete = SCHEME_RESOLVERS[scheme]({ rootDir: this.rootDir, runId: runid })
       await rm(path_to_delete, { recursive: true, force: true });
     }
+  }
+
+  public async streamFolderAsZip(virtualPath: string): Promise<Response> {
+    const realPath = this.virtualToReal(virtualPath);
+    const info = await stat(realPath);
+    if (!info.isDirectory()) throw new Error('Not a directory');
+
+    const entries = await readdir(realPath, { recursive: true, withFileTypes: true });
+    const files: Record<string, Uint8Array> = {};
+
+    for (const entry of entries) {
+      if (!entry.isFile()) continue;
+      const relative = entry.parentPath.slice(realPath.length).replace(/^\//, '');
+      const filePath = relative ? `${relative}/${entry.name}` : entry.name;
+      const fullPath = join(realPath, filePath);
+      const content = await Bun.file(fullPath).arrayBuffer();
+      files[filePath] = new Uint8Array(content);
+    }
+
+    const zipped = fflate.zipSync(files);
+    const folderName = virtualPath.split('/').filter(Boolean).pop() || 'folder';
+
+    return new Response(zipped, {
+      headers: {
+        'Content-Type': 'application/zip',
+        'Content-Disposition': `attachment; filename="${folderName}.zip"`,
+      },
+    });
   }
 }
