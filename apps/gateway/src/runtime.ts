@@ -16,7 +16,7 @@ import { AgentEventStream } from "./stream_handler";
 import { HilManager } from "./hil/hil-manager";
 import { HistoryCRUDClient } from "./db/db_history_client";
 import PromptsManager from "./system/prompts";
-
+import { makeTreeRemovable } from "./system/sandbox";
 export default class AppContainer {
   frameCRUD: FrameCRUDClient;
   agentClient: AgentClient;
@@ -92,6 +92,9 @@ export default class AppContainer {
 
         console.log(`[GC] Removing orphaned ${schemeDir}/ directory with no chat history: ${entry.name}`);
         try {
+          // A run's workspace/ is chmodded read-only, which blocks unlinking
+          // its entries; restore owner-write first or rm fails with EACCES.
+          await makeTreeRemovable(join(dirPath, entry.name));
           await rm(join(dirPath, entry.name), { recursive: true, force: true });
         } catch (err) {
           console.error(`[GC] Failed to remove orphaned ${schemeDir}/${entry.name}:`, err);
