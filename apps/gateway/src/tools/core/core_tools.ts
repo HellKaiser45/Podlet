@@ -19,11 +19,6 @@ const BINARY_EXTENSIONS = new Set([
   '.mp4', '.mp3', '.wav', '.ogg', '.zip', '.tar', '.gz', '.bin', '.exe',
 ]);
 
-// Image extensions readable by the vision pipeline (see_image)
-const IMAGE_EXTENSIONS = new Set([
-  '.png', '.jpg', '.jpeg', '.gif', '.webp', '.ico', '.bmp', '.tiff', '.avif',
-]);
-
 // Extensions actually decoded by see_image
 const IMAGE_MIME_BY_EXT: Record<string, string> = {
   '.png': 'image/png',
@@ -32,9 +27,6 @@ const IMAGE_MIME_BY_EXT: Record<string, string> = {
   '.webp': 'image/webp',
   '.gif': 'image/gif',
 };
-
-type ImageDetail = 'auto' | 'high';
-const DETAIL_MAX_EDGE: Record<ImageDetail, number> = { auto: 1568, high: 2576 };
 
 // ---------------------------------------------------------------------------
 // ReadFileTool
@@ -132,6 +124,8 @@ class ShellTool implements ITool {
         '- All paths are relative to the run root and start with workspace/, artifacts/ or skills/',
         '- Absolute paths (/tmp, /etc, ~) are rejected',
         '- Shell output may leak real filesystem paths — always continue using relative paths in follow-up tool calls',
+        '- Only workspace/, artifacts/ and skills/ are visible to the other tools. A bare `git clone <url>` creates a directory in the run root that NO tool can read — clone into artifacts/ instead (e.g. `git clone <url> artifacts/<name>`, or pass working_directory: "artifacts").',
+        '- Anything created outside those three directories is invisible and does not appear in the file tree.',
         '',
         'NOT FOR: long-running servers, interactive commands (vim/ssh), watch modes, background processes.',
         'Timeout: default 30s, max 300s.',
@@ -444,11 +438,13 @@ class SeeImageTool implements ITool {
     function: {
       name: 'see_image',
       description: [
-        'ALWAYS use this tool to look at an image (.png .jpg .jpeg .webp .gif) in workspace/ or artifacts/.',
+        'Use this tool to look at an image (.png .jpg .jpeg .webp .gif) in workspace/ or artifacts/ that is NOT already in the conversation.',
         'NEVER use read_file or execute_shell for images — read_file refuses binary files and shell output is text.',
         '',
         'The images are attached to the conversation; you will see them after this call returns.',
-        'Call again with `crop` to zoom into a region instead of re-reading the whole image.',
+        '',
+        'Do NOT call this on an image the user attached to the conversation — you can already see it.',
+        'Once this returns, the image is in your context: read it directly. Do not write OCR or extraction code to read it.',
       ].join('\n'),
       parameters: {
         type: 'object',
@@ -459,27 +455,6 @@ class SeeImageTool implements ITool {
             items: { type: 'string' },
             minItems: 1,
             maxItems: 4,
-          },
-          detail: {
-            type: 'string',
-            enum: ['auto', 'high'],
-            description: 'auto = 1568px long edge (~1.1k tokens, default); high = up to 2576px long edge for dense UI text, ~3-5x the tokens.',
-          },
-          crop: {
-            type: 'object',
-            description: 'Zoom into a region of the image. `fraction` (0..1 of the image) is the safer default — it survives different image sizes and render scales.',
-            properties: {
-              x: { type: 'number', description: 'Left offset of the region.' },
-              y: { type: 'number', description: 'Top offset of the region.' },
-              width: { type: 'number', description: 'Width of the region.' },
-              height: { type: 'number', description: 'Height of the region.' },
-              unit: {
-                type: 'string',
-                enum: ['px', 'fraction'],
-                description: 'Interpretation of x/y/width/height. `fraction` is 0..1 of the image; `px` is source pixels.',
-              },
-            },
-            required: ['x', 'y', 'width', 'height', 'unit'],
           },
         },
         required: ['paths'],
@@ -492,14 +467,10 @@ class SeeImageTool implements ITool {
 
   async execute(
     args: Record<string, unknown>
-  ): Promise<{ ok: boolean; images: SeeImageReceipt[]; errors: string[] }> {
+  ): Promise<{ ok: boolean; images: SeeImageReceipt[]; errors: string[]; note?: string }> {
     const paths = args.paths as string[] | undefined;
     if (!paths || paths.length === 0) throw new Error('Missing required argument: paths');
     if (!this.vfs) return { ok: false, images: [], errors: ['VirtualFileSystem not initialized'] };
-
-    const detail = (args.detail as ImageDetail | undefined) ?? 'auto';
-    const maxEdge = DETAIL_MAX_EDGE[detail] ?? DETAIL_MAX_EDGE.auto;
-    const crop = args.crop as { x: number; y: number; width: number; height: number; unit: 'px' | 'fraction' } | undefined;
 
     const images: SeeImageReceipt[] = [];
     const errors: string[] = [];
@@ -522,7 +493,7 @@ class SeeImageTool implements ITool {
           }
 
           const sourceBytes = new Uint8Array(await file.arrayBuffer());
-          const prepared = await prepareImage(sourceBytes, normaliseMime(mime), { maxEdge, crop });
+          const prepared = await prepareImage(sourceBytes, normaliseMime(mime));
 
           if ('ok' in prepared && (prepared as { ok: false }).ok === false) {
             errors.push(`${p}: ${(prepared as { reason: string }).reason}`);
@@ -560,9 +531,7 @@ class SeeImageTool implements ITool {
               width: image.width,
               height: image.height,
               bytes: image.bytes.byteLength,
-              max_edge: maxEdge,
               format: image.mime === 'image/jpeg' ? 'jpeg' : 'png',
-              crop: crop ?? null,
             },
             tokens_est: image.tokensEst,
             dropped_from_context: false,
@@ -573,7 +542,14 @@ class SeeImageTool implements ITool {
       })
     );
 
-    return { ok: images.length > 0, images, errors };
+    return {
+      ok: images.length > 0,
+      images,
+      errors,
+      ...(images.length > 0
+        ? { note: 'These images are now in your context. Read them directly — do not write OCR or extraction code to read them.' }
+        : {}),
+    };
   }
 }
 

@@ -5,6 +5,7 @@ import {
 } from "node:fs/promises";
 import type { FileResponse, FileUpload } from "../types";
 import SkillsManager from "./skills";
+import { prepareImage } from "./vision";
 import { ChatCompletionContentPart, ChatCompletionUserMessageParam } from "openai/resources.js";
 import { createCanvas } from "@napi-rs/canvas";
 import { getDocument } from "pdfjs-dist/legacy/build/pdf.mjs";
@@ -79,7 +80,7 @@ function realpathNearest(target: string): string {
  */
 export function resolveWithin(root: string, rel: string): string {
   if (hasParentSegment(rel)) {
-    throw new PathEscape(`Path traversal (\.\.) is not allowed: "${rel}"`);
+    throw new PathEscape(`Path traversal (..) is not allowed: "${rel}"`);
   }
 
   const absRoot = resolve(root);
@@ -144,7 +145,7 @@ export function splitVirtual(rel: string): { root: VirtualRootName; rest: string
   }
 
   if (hasParentSegment(normalized)) {
-    throw new PathEscape(`Path traversal (\.\.) is not allowed: "${rel}"`);
+    throw new PathEscape(`Path traversal (..) is not allowed: "${rel}"`);
   }
 
   const slash = normalized.indexOf("/");
@@ -222,9 +223,13 @@ export async function ensureRunRoot(
   for (const name of allowedSkills) {
     const target = join(podletDir, "skills", name);
     try {
-      if (!(await stat(target)).isDirectory()) continue;
+      if (!(await stat(target)).isDirectory()) {
+        console.warn(`[vfs] run ${runId}: skill "${name}" resolves to ${target} which is not a directory; not linked`);
+        continue;
+      }
     } catch {
-      continue; // skill not installed — nothing to link
+      console.warn(`[vfs] run ${runId}: skill "${name}" is not installed (no ${target}); nothing to link`);
+      continue;
     }
     await ensureSymlink(target, join(runRoot, "skills", name));
   }
@@ -236,6 +241,34 @@ export async function ensureRunRoot(
   } catch { /* best effort (filesystem may not support it) */ }
 
   return runRoot;
+}
+
+/**
+ * Best-effort writability pre-pass for a deletion.
+ *
+ * `ensureRunRoot()` and `upload()` lock the per-run `workspace/` tree down to
+ * 0o555 (dirs) / 0o444 (files). On POSIX a directory without write permission
+ * cannot have entries unlinked from it, so `rm(..., { recursive: true })` fails
+ * with EACCES and `force: true` does not help (it only swallows ENOENT).
+ * Restoring owner-write on every directory lets the removal proceed.
+ *
+ * Never throws: a missing path, an unsupported filesystem or a single
+ * permission error is not a reason to abort a cleanup.
+ */
+export async function makeTreeRemovable(dirPath: string): Promise<void> {
+  let entries;
+  try {
+    entries = await readdir(dirPath, { recursive: true, withFileTypes: true });
+  } catch {
+    return; // path absent or unreadable -- nothing to prepare
+  }
+
+  for (const entry of entries) {
+    if (!entry.isDirectory()) continue;
+    try {
+      await chmod(join(entry.parentPath, entry.name), 0o755);
+    } catch { /* best effort */ }
+  }
 }
 
 export class VirtualFileSystem {
@@ -276,9 +309,15 @@ export class VirtualFileSystem {
   ) {
     this.rootDir = rootDir;
     this.runId = runId;
-    this.allowedSkills = (options.skills ?? []).filter(
+    const assigned = options.skills ?? [];
+    this.allowedSkills = assigned.filter(
       name => !options.skillManager || !!options.skillManager.availableSkills[name],
     );
+
+    const dropped = assigned.filter(name => !this.allowedSkills.includes(name));
+    if (dropped.length > 0) {
+      console.warn(`[vfs] run ${runId}: skill(s) assigned to the agent but not installed under that name: ${dropped.join(', ')} — access to skills/<name>/ will be denied`);
+    }
   }
 
   // ---------------------------------------------------------------------------
@@ -608,11 +647,20 @@ export class VirtualFileSystem {
       (["workspace", "artifacts"] as const).map(s => this.getRootTree(s)),
     );
     const tree = trees.join("\n\n");
+    const installedSkills = this.allowedSkills.join(", ");
+
+    const skillsRule = this.allowedSkills.length === 0
+      ? `6. \`skills/\` is **read-only** and is **empty for this run**: none of the skills assigned to this agent is installed. Do NOT attempt to read \`skills/\` — access will be denied. If the task needs a skill, say which one is missing and stop.`
+      : `6. \`skills/\` is **read-only** and contains only these skill directories: ${installedSkills}.`;
+
+    const skillsRootBullet = this.allowedSkills.length === 0
+      ? `- **skills/** — Read-only, but empty for this run (no assigned skill is installed). Do not read from it.`
+      : `- **skills/** — Read-only skill instructions. Installed: ${installedSkills}.`;
 
     return `
 <filesystem_context>
 ## Virtual Filesystem
-You operate inside a per-run directory. The tree below is **exhaustive and complete** — it contains every file that exists. There are no hidden files, no other directories, and no external sources to check.
+You operate inside a per-run directory. The tree below is **complete as of this turn** — it lists every file that existed when this prompt was built. There are no hidden files, no other directories, and no external sources to check.
 
 **ABSOLUTE RULES — never violated under any circumstance:**
 1. A file not listed in the tree below **does not exist**. Do not reference it, guess its path, or attempt to access it.
@@ -620,8 +668,9 @@ You operate inside a per-run directory. The tree below is **exhaustive and compl
 3. Absolute paths (\`/etc\`, \`~\`, \`../\`) are rejected.
 4. \`workspace/\` is **read-only** input. Never write to it.
 5. \`artifacts/\` is your **write space**. All files you produce go here.
-6. \`skills/\` is **read-only** and contains only the skills assigned to you.
-7. To look at an image (.png, .jpg, .jpeg, .webp, .gif), use see_image. read_file cannot read images.
+${skillsRule}
+7. To look at an image that is NOT already in the conversation, use see_image. read_file cannot read images.
+8. Images the user attached to the conversation are already visible to you. Never call see_image on a file you have already been shown.
 
 **If a file you need does not appear in the tree: stop and tell the user. Do not speculate.**
 
@@ -630,7 +679,7 @@ You operate inside a per-run directory. The tree below is **exhaustive and compl
 | Goal                              | Tool to use       | NEVER use                          |
 |-----------------------------------|-------------------|------------------------------------|
 | Read a file                       | read_file         | cat, head, tail, grep, shell       |
-| Look at an image (.png .jpg .jpeg .webp .gif) | see_image | read_file, execute_shell, base64 in a text file |
+| Look at an image not already in the conversation (.png .jpg .jpeg .webp .gif) | see_image | read_file, execute_shell, base64 in a text file |
 | Create or fully overwrite a file  | write_file        | echo, tee, printf, heredoc, shell  |
 | Edit part of an existing file     | apply_diff        | sed, awk, patch, shell             |
 | Copy workspace file for editing   | stage_files       | cp via shell                       |
@@ -639,8 +688,10 @@ You operate inside a per-run directory. The tree below is **exhaustive and compl
 ## Roots
 - **workspace/** — User-provided input files. Read-only source of truth.
 - **artifacts/** — Your working output space. Write all produced files here.
-- **skills/** — Read-only skill instructions.
+${skillsRootBullet}
+- A repository or dataset you clone with execute_shell must land under \`artifacts/\` (e.g. \`git clone <url> artifacts/<name>\`). Anything created outside \`workspace/\`, \`artifacts/\` and \`skills/\` is invisible to read_file and does not appear in the tree below.
 - Images are attached to the conversation after a see_image call — the receipt you get back is metadata only, so do not try to read the pixels back out of it.
+- **If you can see an image — whether the user attached it or see_image delivered it — read it directly from your context. NEVER write OCR, extraction or image-processing code to read an image you have been given.** execute_shell and Python are for transforming files, not for "reading" them.
 
 ## Path format
 Paths are relative and start with a root segment.
@@ -819,12 +870,27 @@ ${tree}
       }
 
       if (file.type.startsWith("image/")) {
-        parts.push({
-          type: "image_url",
-          image_url: {
-            url: `data:${file.type};base64,${Buffer.from(await file.arrayBuffer()).toString("base64")}`,
-          },
-        });
+        // Same preparation path as see_image: downscale, normalise the format
+        // and sniff the real MIME. Raw upload bytes are not provider-safe.
+        const prepared = await prepareImage(
+          new Uint8Array(await file.arrayBuffer()),
+          file.type,
+        );
+
+        if (prepared.ok === false) {
+          // One bad attachment must not fail the whole turn.
+          parts.push({
+            type: "text",
+            text: `${vpath}: attachment could not be prepared (${prepared.reason})`,
+          });
+        } else {
+          parts.push({
+            type: "image_url",
+            image_url: {
+              url: `data:${prepared.mime};base64,${Buffer.from(prepared.bytes).toString("base64")}`,
+            },
+          });
+        }
       } else {
         parts.push({ type: "text", text: await file.text() });
       }
@@ -842,8 +908,11 @@ ${tree}
   // ---------------------------------------------------------------------------
 
   async deleteFolder(runid: string) {
+    // workspace/ is chmodded read-only, which blocks unlinking its entries.
+    await makeTreeRemovable(runRootPath(this.rootDir, runid));
     await rm(runRootPath(this.rootDir, runid), { recursive: true, force: true });
     // Legacy layout from before the run-root refactor.
+    await makeTreeRemovable(join(this.rootDir, "artifacts", runid));
     await rm(join(this.rootDir, "artifacts", runid), { recursive: true, force: true });
   }
 
