@@ -688,7 +688,6 @@ ${skillsRule}
 ## Roots
 - **workspace/** — User-provided input files. Read-only source of truth.
 - **artifacts/** — Your working output space. Write all produced files here.
-- **skills/** — Read-only skill instructions.
 ${skillsRootBullet}
 - A repository or dataset you clone with execute_shell must land under \`artifacts/\` (e.g. \`git clone <url> artifacts/<name>\`). Anything created outside \`workspace/\`, \`artifacts/\` and \`skills/\` is invisible to read_file and does not appear in the tree below.
 - Images are attached to the conversation after a see_image call — the receipt you get back is metadata only, so do not try to read the pixels back out of it.
