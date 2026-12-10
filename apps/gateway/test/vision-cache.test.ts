@@ -44,7 +44,7 @@ async function makeReceipt(vpath: string, tokensEst?: number): Promise<SeeImageR
   const real = vfs.resolveVirtual(vpath);
   const bytes = new Uint8Array(await Bun.file(real).arrayBuffer());
   const stat = await Bun.file(real).stat();
-  const prepared = await prepareImage(bytes, 'image/png', { maxEdge: 1568 });
+  const prepared = await prepareImage(bytes, 'image/png');
   if (!prepared.ok) throw new Error(`fixture prepareImage failed: ${prepared.reason}`);
 
   return {
@@ -63,9 +63,7 @@ async function makeReceipt(vpath: string, tokensEst?: number): Promise<SeeImageR
       width: prepared.width,
       height: prepared.height,
       bytes: prepared.bytes.byteLength,
-      max_edge: 1568,
       format: 'png',
-      crop: null,
     },
     tokens_est: tokensEst ?? prepared.tokensEst,
     dropped_from_context: false,

@@ -131,38 +131,4 @@ describe("prepareImage", () => {
     const result = await prepareImage(new Uint8Array([1, 2, 3]), "image/tiff");
     expect(result.ok).toBe(false);
   });
-
-  test("fraction crop halves the source before the resize", async () => {
-    const input = makeImage(800, 600, "image/png");
-    const result = await prepareImage(input, "image/png", {
-      crop: { x: 0, y: 0, width: 0.5, height: 0.5, unit: "fraction" },
-    });
-
-    expect(result.ok).toBe(true);
-    if (!result.ok) return;
-
-    expect(result.sourceWidth).toBe(800);
-    expect(result.sourceHeight).toBe(600);
-    expect(result.width).toBe(400);
-    expect(result.height).toBe(300);
-    expect(result.tokensEst).toBe(estimateVisualTokens(400, 300));
-  });
-
-  test("crop outside the image bounds returns ok:false", async () => {
-    const input = makeImage(100, 100, "image/png");
-    const result = await prepareImage(input, "image/png", {
-      crop: { x: 500, y: 500, width: 10, height: 10, unit: "px" },
-    });
-    expect(result.ok).toBe(false);
-    if (result.ok) return;
-    expect(result.reason).toBe("crop region is empty or outside image bounds");
-  });
-
-  test("jpeg source can be forced to png output", async () => {
-    const input = makeImage(300, 200, "image/jpeg");
-    const result = await prepareImage(input, "image/jpeg", { format: "png" });
-    expect(result.ok).toBe(true);
-    if (!result.ok) return;
-    expect(result.mime).toBe("image/png");
-  });
 });
