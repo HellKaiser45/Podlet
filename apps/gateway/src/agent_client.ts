@@ -45,7 +45,9 @@ export class AgentClient {
       configpath: this.appContainer.initConfig.podletDir,
       api_key_name: model.api_key_name,
       temperature: model.temperature ?? undefined,
-      reasoning_effort: model.reasoning_effort ?? undefined,
+      reasoning_effort: agent.thinking && agent.thinking !== 'default'
+        ? agent.thinking
+        : undefined,
       base_url: model.base_url ?? undefined,
       system_prompt: systemPrompt + `\n\n` + updatedSystemPrompt,
       history: hydrated as AgentRequest['history'],
