@@ -25,6 +25,10 @@ export type PrepareResult = PreparedImage | { ok: false; reason: string };
 // ---------------------------------------------------------------------------
 
 const DEFAULT_MAX_EDGE = 1568;
+// Anthropic's standard tier enforces both an edge limit AND a visual-token
+// budget; the server resizes to fit both, so we do it client-side — near-square
+// images exceed the token budget even when already under the edge cap.
+const MAX_VISUAL_TOKENS = 1568;
 const DEFAULT_JPEG_QUALITY = 82;
 
 /** Source formats this module can decode. Anything else is rejected up front. */
@@ -107,8 +111,9 @@ function sha256Hex(bytes: Uint8Array): string {
 // ---------------------------------------------------------------------------
 
 /**
- * Decode, downscale to a 1568px longest edge and re-encode an image. Pure:
- * bytes in, bytes out — no filesystem access. Never throws.
+ * Decode, downscale to fit a 1568px longest edge and a 1568 visual-token
+ * budget, then re-encode. Pure: bytes in, bytes out — no filesystem access.
+ * Never throws.
  */
 export async function prepareImage(input: Uint8Array, mime: string): Promise<PrepareResult> {
   try {
@@ -148,6 +153,8 @@ export async function prepareImage(input: Uint8Array, mime: string): Promise<Pre
     // --- resize (downscale only) ------------------------------------------
     let outWidth = sourceWidth;
     let outHeight = sourceHeight;
+
+    // Pass 1: longest-edge cap.
     const longestEdge = Math.max(sourceWidth, sourceHeight);
     if (longestEdge > DEFAULT_MAX_EDGE) {
       const scale = DEFAULT_MAX_EDGE / longestEdge;
@@ -155,14 +162,35 @@ export async function prepareImage(input: Uint8Array, mime: string): Promise<Pre
       outHeight = Math.max(1, Math.round(sourceHeight * scale));
     }
 
+    // Pass 2: token-budget cap. A single sqrt pass can still overshoot because
+    // ceil() rounds each dimension up into the next 28px patch, so iterate.
+    // Termination: every iteration shrinks at least one dimension by >= 1px.
+    while (estimateVisualTokens(outWidth, outHeight) > MAX_VISUAL_TOKENS) {
+      const scale = Math.sqrt(MAX_VISUAL_TOKENS / estimateVisualTokens(outWidth, outHeight));
+      const nextWidth = Math.max(1, Math.floor(outWidth * scale));
+      const nextHeight = Math.max(1, Math.floor(outHeight * scale));
+      if (nextWidth >= outWidth && nextHeight >= outHeight) {
+        // Already at 1px granularity: shave the longer edge.
+        if (outWidth >= outHeight) outWidth = Math.max(1, outWidth - 1);
+        else outHeight = Math.max(1, outHeight - 1);
+      } else {
+        outWidth = Math.min(outWidth, nextWidth);
+        outHeight = Math.min(outHeight, nextHeight);
+      }
+    }
+
     // --- target format -----------------------------------------------------
     const targetMime: PreparedImage["mime"] =
       sourceMime === "image/jpeg" ? "image/jpeg" : "image/png";
 
-    // Nothing to do at all: no downscale, and the source is already a format
-    // we can forward (png/jpeg). Hand back the untouched bytes.
+    // Nothing to do at all: no downscale, the source already fits BOTH limits,
+    // and it is a format we can forward (png/jpeg). Hand back the untouched
+    // bytes — a source under the edge cap but over the token budget is resized.
     const isResized = outWidth !== sourceWidth || outHeight !== sourceHeight;
-    if (!isResized && targetMime === sourceMime) {
+    const withinLimits =
+      Math.max(sourceWidth, sourceHeight) <= DEFAULT_MAX_EDGE &&
+      estimateVisualTokens(sourceWidth, sourceHeight) <= MAX_VISUAL_TOKENS;
+    if (!isResized && withinLimits && targetMime === sourceMime) {
       const bytes = new Uint8Array(input);
       return {
         ok: true,
