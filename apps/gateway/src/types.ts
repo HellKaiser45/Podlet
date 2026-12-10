@@ -163,7 +163,6 @@ export interface ModelConfig {
   model: string;
   api_key_name?: string;
   temperature?: number;
-  reasoning_effort?: ReasoningEffort;
   base_url?: string;
 }
 
@@ -185,7 +184,15 @@ export interface Agent {
   subAgents?: string[];
   /** if we want a particular output format */
   response_format?: Record<string, any>;
+  /**
+   * Thinking/reasoning effort for this agent. Forwarded verbatim to litellm as
+   * `reasoning_effort`, which owns the per-provider mapping. 'default' (or an
+   * absent field) sends nothing and lets the provider decide.
+   */
+  thinking?: AgentThinking;
 }
+
+export type AgentThinking = 'default' | 'none' | 'low' | 'medium' | 'high';
 
 //===================================================================================
 // File system related types
