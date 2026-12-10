@@ -2,20 +2,20 @@
 // Vision image cache
 // ---------------------------------------------------------------------------
 //
-// Preparing an image is expensive: it decodes, crops, rescales and re-encodes
+// Preparing an image is expensive: it decodes, rescales and re-encodes
 // with @napi-rs/canvas. `hydrateVisionHistory` needs the same prepared bytes on
 // every turn, so without a cache the same source file is decoded and encoded
 // again for the lifetime of the conversation. This keeps the finished,
 // base64-ready result in memory instead.
 //
 // The key is the sha256 of the *prepared* bytes, which `prepareImage` already
-// returns. Different crops or detail levels of one source therefore hash
-// differently and never collide, so no composite keys are needed.
+// returns. The same source therefore hashes to the same key every time, so
+// no composite keys are needed.
 //
 // Bounded by both an entry count and a byte budget. Map preserves insertion
 // order, so the first key is the oldest; `get` re-inserts to mark it recent.
 
-export interface CachedImage {
+interface CachedImage {
   b64: string; // base64 of prepared bytes, ready for a data: URL
   mime: string; // prepared mime, e.g. 'image/png'
   width: number;
@@ -23,14 +23,14 @@ export interface CachedImage {
   bytes: number; // prepared byte length (not base64 length)
 }
 
-export interface VisionCacheStats {
+interface VisionCacheStats {
   hits: number;
   misses: number;
   entries: number;
   bytes: number;
 }
 
-export const MAX_BYTES = 128 * 1024 * 1024;
+const MAX_BYTES = 128 * 1024 * 1024;
 export const MAX_ENTRIES = 64;
 
 class VisionCache {
