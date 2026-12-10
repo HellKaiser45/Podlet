@@ -139,9 +139,13 @@ class AgentConstructor:
         ``cache_key`` is the supported override -- litellm uses it as-is,
         with no hashing and no internal collision risk.
         """
+        # reasoning_effort is part of the key: identical messages at different
+        # effort levels must not share a cached response.
         fingerprint = hashlib.sha256(
             json.dumps(
-                self._strip_image_parts(messages), sort_keys=True, default=str
+                [self._strip_image_parts(messages), self.parameters.config.reasoning_effort],
+                sort_keys=True,
+                default=str,
             ).encode("utf-8")
         ).hexdigest()[:16]
         return f"{self._conversation_id}:{fingerprint}"
