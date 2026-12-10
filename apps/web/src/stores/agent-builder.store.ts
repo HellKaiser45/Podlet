@@ -2,6 +2,8 @@ import { createSignal } from "solid-js";
 
 // ─── Types ───────────────────────────────────────────────────────────────────
 
+export type AgentThinking = 'default' | 'none' | 'low' | 'medium' | 'high';
+
 export interface Agent {
   agentId: string;
   agentDescription: string;
@@ -10,6 +12,7 @@ export interface Agent {
   mcps: string[];
   skills: string[];
   subAgents: string[];
+  thinking?: AgentThinking;
 }
 
 export interface ModelConfig {
