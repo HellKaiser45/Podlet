@@ -20,6 +20,11 @@ export default class ModelsManager {
       return;
     }
     this.models = await file.json();
+    // Legacy: reasoning_effort used to live on the model config. It is now an
+    // agent-level setting, so drop any value still present in models.json.
+    for (const config of Object.values(this.models)) {
+      delete (config as unknown as Record<string, unknown>).reasoning_effort;
+    }
   }
 
   load(name: string) {
