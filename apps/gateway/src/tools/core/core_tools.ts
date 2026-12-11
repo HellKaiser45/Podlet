@@ -7,7 +7,6 @@ import { prepareImage, normaliseMime, type PreparedImage } from '../../system/vi
 import { visionCache } from '../../system/vision-cache';
 import { probeLandlock, type LandlockStatus } from '../../system/landlock';
 import { checkShellCommand } from '../../system/shell_guard';
-import { generationModels } from '../../system/capabilities';
 // Type-only: importing the container value here would create a runtime cycle
 // (runtime -> routes -> tools -> runtime).
 import type AppContainer from '../../runtime';
@@ -766,13 +765,6 @@ class SeeImageTool implements ITool {
 
 export type GenerationKind = 'image' | 'speech' | 'video';
 
-/** Which generation kinds the configured models can serve. */
-export interface GenerationFlags {
-  image: boolean;
-  speech: boolean;
-  video: boolean;
-}
-
 /** Result shape the model sees for a successful generation. */
 interface GenerationToolResult {
   ok: true;
@@ -825,18 +817,14 @@ abstract class GenerationTool implements ITool {
     const prompt = typeof args.prompt === 'string' ? args.prompt.trim() : '';
     if (prompt === '') throw new Error('Missing required argument: prompt');
 
-    // Which models can serve this kind is a capability question, not a
-    // configured-list question: ask the same registry the UI reads.
-    const available = await generationModels(container, this.kind);
-    const requested = optionalString(args, 'model') ?? null;
-    if (requested !== null && !available.includes(requested)) {
-      throw new Error(`model "${requested}" is not configured for ${this.kind} generation`);
+    // The model to use is a capability question, not a configured-list question:
+    // the caller names a configured model and it is used as-is.
+    const requested = optionalString(args, 'model');
+    if (requested === undefined) {
+      throw new Error(`no model given for ${this.kind} generation`);
     }
 
-    const modelName = requested ?? available[0];
-    if (!modelName) {
-      throw new Error(`no configured model supports ${this.kind} generation`);
-    }
+    const modelName = requested;
 
     const config = container.modelManager.load(modelName);
     if (!config) throw new Error(`model "${modelName}" is not configured`);
@@ -910,7 +898,7 @@ class GenerateImageTool extends GenerationTool {
           prompt: { type: 'string', description: 'What to generate.' },
           model: {
             type: 'string',
-            description: 'configured model to use; defaults to the first configured model that supports this',
+            description: 'configured model to use',
           },
           path: {
             type: 'string',
@@ -919,7 +907,7 @@ class GenerateImageTool extends GenerationTool {
           size: { type: 'string', description: 'Optional size hint, e.g. 1024x1024.' },
           seconds: { type: 'string', description: 'Optional duration hint.' },
         },
-        required: ['prompt'],
+        required: ['prompt', 'model'],
       },
     },
   };
@@ -948,7 +936,7 @@ class GenerateSpeechTool extends GenerationTool {
           prompt: { type: 'string', description: 'The text to speak.' },
           model: {
             type: 'string',
-            description: 'configured model to use; defaults to the first configured model that supports this',
+            description: 'configured model to use',
           },
           path: {
             type: 'string',
@@ -956,7 +944,7 @@ class GenerateSpeechTool extends GenerationTool {
           },
           voice: { type: 'string', description: 'Optional voice name.' },
         },
-        required: ['prompt'],
+        required: ['prompt', 'model'],
       },
     },
   };
@@ -985,7 +973,7 @@ class GenerateVideoTool extends GenerationTool {
           prompt: { type: 'string', description: 'What the video should show.' },
           model: {
             type: 'string',
-            description: 'configured model to use; defaults to the first configured model that supports this',
+            description: 'configured model to use',
           },
           path: {
             type: 'string',
@@ -994,7 +982,7 @@ class GenerateVideoTool extends GenerationTool {
           size: { type: 'string', description: 'Optional size hint.' },
           seconds: { type: 'string', description: 'Optional duration hint.' },
         },
-        required: ['prompt'],
+        required: ['prompt', 'model'],
       },
     },
   };
@@ -1008,8 +996,11 @@ class GenerateVideoTool extends GenerationTool {
 // CoreToolsManager
 // ---------------------------------------------------------------------------
 
-// Every agent gets these six tools whatever the model can do. The generation
-// tools are added on top, only when a configured model can serve that kind.
+// The always-advertised core set. Every agent gets these tools whatever the
+// model can do. The generate_* tools are NOT advertised: how a model declares
+// generation support is still undecided, so their classes stay registered
+// (execute() still works) but they are left out of the advertised set until
+// that decision is made.
 const CORE_TOOL_NAMES = [
   'read_file', 'execute_shell', 'write_file', 'apply_diff', 'stage_files', 'see_image',
 ];
@@ -1067,16 +1058,12 @@ export class CoreToolsManager {
 
   isCoreTool(toolName: string): boolean { return this.tools.has(toolName); }
 
-  getToolDefinitions(opts?: { generation?: GenerationFlags }): ChatCompletionTool[] {
+  getToolDefinitions(): ChatCompletionTool[] {
     const names = new Set<string>(CORE_TOOL_NAMES);
-    if (opts?.generation?.image) names.add('generate_image');
-    if (opts?.generation?.speech) names.add('generate_speech');
-    if (opts?.generation?.video) names.add('generate_video');
     return [...this.tools.values()]
       .filter(tool => names.has(tool.name))
       .map(tool => tool.definition);
   }
-
   async execute(
     toolName: string,
     toolCallId: string,
@@ -1141,9 +1128,8 @@ export class CoreToolsManager {
 
 /**
  * Tool schemas for the current core tool set. Definitions cannot be cached:
- * which ones are advertised now depends on the generation flags, so they are
- * built per call.
+ * a fresh CoreToolsManager is cheap and keeps the advertised set in one place.
  */
-export function getCoreToolDefinitions(opts?: { generation?: GenerationFlags }): ChatCompletionTool[] {
-  return new CoreToolsManager().getToolDefinitions(opts);
+export function getCoreToolDefinitions(): ChatCompletionTool[] {
+  return new CoreToolsManager().getToolDefinitions();
 }

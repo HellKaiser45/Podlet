@@ -14,35 +14,25 @@ export interface Agent {
   subAgents: string[];
   thinking?: AgentThinking;
   /** Provider-executed tools (web_search, …) by name; missing means ON. */
-  builtin_tools?: Record<string, boolean>;
+  provider_tools?: Record<string, boolean>;
+}
+
+export interface ModelCapabilities {
+  image: boolean;
+  video: boolean;
+  audio: boolean;
+  file: boolean;
 }
 
 export interface ModelConfig {
   provider: string;
   model: string;
-  baseURL?: string;
-  apiKeyEnvVar: string;
-}
-
-/** Per-model capabilities from GET /api/models/capabilities */
-export interface ModelCapabilities {
-  model: string;
-  provider: string;
-  max_input_tokens: number | null;
-  max_output_tokens: number | null;
-  supports_vision: boolean;
-  supports_audio_input: boolean;
-  supports_audio_output: boolean;
-  supports_pdf_input: boolean;
-  supports_video_input: boolean;
-  supports_reasoning: boolean;
-  supported_modalities: string[];
-  supported_endpoints: string[];
-  source: "registry" | "unknown";
-  /** Tools the provider runs itself (e.g. web_search, code_interpreter). */
-  builtin_tools: string[];
-  /** Output generation the provider offers for this model. */
-  generation: { image: boolean; speech: boolean; video: boolean };
+  api_key_name?: string;
+  temperature?: number;
+  base_url?: string;
+  capabilities?: ModelCapabilities;
+  /** Tools the provider runs itself, declared on the model. */
+  provider_tools?: string[];
 }
 
 export interface MCPServerConfig {
@@ -83,15 +73,6 @@ async function fetchModels(): Promise<Record<string, ModelConfig>> {
 async function fetchMcps(): Promise<Record<string, MCPServerConfig>> {
   try {
     const res = await fetch(BASE + "/mcps/all");
-    return await res.json();
-  } catch {
-    return {};
-  }
-}
-
-async function fetchModelCapabilities(): Promise<Record<string, ModelCapabilities>> {
-  try {
-    const res = await fetch(BASE + "/models/capabilities");
     return await res.json();
   } catch {
     return {};
@@ -211,9 +192,6 @@ async function deletePromptApi(name: string): Promise<boolean> {
 
 const [agents, setAgents] = createSignal<Record<string, Agent>>({});
 const [models, setModels] = createSignal<Record<string, ModelConfig>>({});
-const [modelCapabilities, setModelCapabilities] = createSignal<
-  Record<string, ModelCapabilities>
->({});
 const [mcps, setMcps] = createSignal<Record<string, MCPServerConfig>>({});
 const [skills, setSkills] = createSignal<SkillInfo[]>([]);
 const [prompts, setPrompts] = createSignal<string[]>([]);
@@ -242,19 +220,31 @@ export function otherAgents(): Agent[] {
 }
 
 /**
- * The full tool map the gateway should see: every tool the model advertises,
- * with the agent's explicit choice where it has one. A discovered tool defaults
- * to ON, so a fresh agent gets the provider tools its model can run.
+ * The full tool map the gateway should see: every provider tool the model
+ * declares, with the agent's explicit choice where it has one. A declared tool
+ * defaults to ON, so a fresh agent gets the provider tools its model can run.
  */
-export function effectiveBuiltinTools(
+export function effectiveProviderTools(
   agent: Agent | undefined,
-  caps: ModelCapabilities | undefined
+  modelConfig: ModelConfig | undefined
 ): Record<string, boolean> {
   const out: Record<string, boolean> = {};
-  for (const tool of caps?.builtin_tools ?? []) {
-    out[tool] = agent?.builtin_tools?.[tool] ?? true;
+  for (const tool of modelConfig?.provider_tools ?? []) {
+    out[tool] = agent?.provider_tools?.[tool] ?? true;
   }
   return out;
+}
+
+/** The stored capability object, or all-false when the model declares none. */
+export function modelInputs(
+  config: ModelConfig | undefined
+): ModelCapabilities {
+  return {
+    image: config?.capabilities?.image ?? false,
+    video: config?.capabilities?.video ?? false,
+    audio: config?.capabilities?.audio ?? false,
+    file: config?.capabilities?.file ?? false,
+  };
 }
 
 // ─── Actions ─────────────────────────────────────────────────────────────────
@@ -262,23 +252,19 @@ export function effectiveBuiltinTools(
 let debounceTimer: ReturnType<typeof setTimeout> | null = null;
 
 export async function loadAll(): Promise<void> {
-  const [a, m, c, s, p, caps] = await Promise.all([
+  const [a, m, c, s, p] = await Promise.all([
     fetchAgents(),
     fetchModels(),
     fetchMcps(),
     fetchSkills(),
     fetchPrompts(),
-    fetchModelCapabilities(),
   ]);
   setAgents(a);
   setModels(m);
   setMcps(c);
   setSkills(s);
   setPrompts(p);
-  setModelCapabilities(caps);
 }
-
-export { modelCapabilities };
 
 export function selectAgent(id: string | null): void {
   setSelectedAgentId(id);
@@ -349,13 +335,55 @@ export async function updateAgentField(
  * means "default ON" to the gateway, so sending only the flipped key would make
  * every other tool silently unset on reload.
  */
-export async function toggleBuiltinTool(name: string): Promise<void> {
+export async function toggleProviderTools(name: string): Promise<void> {
   const agent = selectedAgent();
   if (!agent) return;
 
-  const effective = effectiveBuiltinTools(agent, modelCapabilities()[agent.model]);
+  const effective = effectiveProviderTools(agent, models()[agent.model]);
   effective[name] = !(effective[name] ?? true);
-  await updateAgentField({ builtin_tools: effective });
+  await updateAgentField({ provider_tools: effective });
+}
+
+/**
+ * Flips one input capability on the model itself. The gateway requires the full
+ * four-key object, so the whole map is rebuilt from what is stored.
+ */
+export async function setModelCapability(
+  modelName: string,
+  flag: keyof ModelCapabilities,
+  value: boolean
+): Promise<void> {
+  const previous = models();
+  const config = previous[modelName];
+  if (!config) return;
+
+  const capabilities: ModelCapabilities = {
+    ...modelInputs(config),
+    [flag]: value,
+  };
+
+  setModels((prev) => ({
+    ...prev,
+    [modelName]: { ...prev[modelName], capabilities },
+  }));
+
+  setSaveStatus("SAVING");
+  try {
+    const res = await fetch(BASE + "/models/" + encodeURIComponent(modelName), {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ capabilities }),
+    });
+    if (!res.ok) {
+      setModels(previous);
+      setSaveStatus("ERROR");
+      return;
+    }
+    setSaveStatus("SAVED");
+  } catch {
+    setModels(previous);
+    setSaveStatus("ERROR");
+  }
 }
 
 export async function renameAgent(newAgentId: string): Promise<boolean> {

@@ -1,25 +1,25 @@
 import { type Component, For, Show } from "solid-js";
 import {
   selectedAgent,
-  modelCapabilities,
-  effectiveBuiltinTools,
-  toggleBuiltinTool,
+  models,
+  effectiveProviderTools,
+  toggleProviderTools,
 } from "../../stores/agent-builder.store";
 
 /**
- * Provider-side tools (web search, code interpreter, …). They are discovered per
- * model, so the list comes from the capabilities endpoint rather than a local
- * catalogue; the agent only stores the on/off decision.
+ * Provider-side tools (web search, code interpreter, …). They are declared on
+ * the model itself, so the list comes from the bound model's `provider_tools`;
+ * the agent only stores the on/off decision.
  */
-const BuiltinToolsSelector: Component = () => {
-  const caps = () => {
+const ProviderToolsSelector: Component = () => {
+  const modelConfig = () => {
     const model = selectedAgent()?.model;
-    return model ? modelCapabilities()[model] : undefined;
+    return model ? models()[model] : undefined;
   };
 
   // The same map the gateway will read, so the UI can never show a tool the
   // request omits (or miss one it sends).
-  const tools = () => effectiveBuiltinTools(selectedAgent(), caps());
+  const tools = () => effectiveProviderTools(selectedAgent(), modelConfig());
   const names = () => Object.keys(tools());
 
   return (
@@ -27,8 +27,13 @@ const BuiltinToolsSelector: Component = () => {
       <Show
         when={names().length > 0}
         fallback={
-          <div class="text-[10px] text-base-content/40 font-mono">
-            none discovered for this model
+          <div class="font-mono">
+            <div class="text-[10px] text-base-content/40">
+              this model declares no provider tools
+            </div>
+            <div class="text-[10px] text-base-content/40 mt-1">
+              add them in the model editor
+            </div>
           </div>
         }
       >
@@ -40,7 +45,7 @@ const BuiltinToolsSelector: Component = () => {
                 <button
                   type="button"
                   aria-pressed={enabled()}
-                  onClick={() => toggleBuiltinTool(name)}
+                  onClick={() => toggleProviderTools(name)}
                   class={`px-2 py-1 border text-[10px] font-bold uppercase tracking-widest font-mono transition-colors ${
                     enabled()
                       ? "border-primary bg-primary/10 text-primary"
@@ -61,4 +66,4 @@ const BuiltinToolsSelector: Component = () => {
   );
 };
 
-export default BuiltinToolsSelector;
+export default ProviderToolsSelector;

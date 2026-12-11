@@ -4,7 +4,7 @@ import {
   readdir, unlink, mkdir, rm, stat, rename, copyFile, chmod, symlink, lstat, readlink,
   open,
 } from "node:fs/promises";
-import type { FileResponse, FileUpload, Capabilities } from "../types";
+import type { FileResponse, FileUpload, ResolvedCapabilities } from "../types";
 import type { PodletContentPart } from "@podlet/types";
 import SkillsManager from "./skills";
 import { prepareImage } from "./vision";
@@ -1112,7 +1112,7 @@ ${treeSection}
   async generateContentBlock(
     fileIDs: string[],
     message: ChatCompletionUserMessageParam,
-    caps?: Capabilities | null,
+    caps?: ResolvedCapabilities,
   ): Promise<ChatCompletionUserMessageParam> {
     const parts: OutgoingContentPart[] = [];
 
@@ -1121,9 +1121,6 @@ ${treeSection}
       const file = this.getFile(vpath);
       const name = vpath.split("/").filter(Boolean).pop() ?? vpath;
       const mime = file.type || "application/octet-stream";
-      // `caps == null` means UNKNOWN, which must never be reported as "the model
-      // cannot do this": the model may well support the modality.
-      const capsUnknown = caps == null;
       // Nothing is ever dropped: a file whose bytes could not be inlined still
       // gets a notice saying it exists, where, and why it was not inlined.
       const attachNotice = (reason: string): void => {
@@ -1132,12 +1129,8 @@ ${treeSection}
 
       if (extname(vpath).toLowerCase() === ".pdf") {
         // A PDF is only readable to the model as rendered page images.
-        if (!caps?.supports_vision) {
-          attachNotice(
-            capsUnknown
-              ? "PDF not rendered: model capabilities unknown"
-              : "PDF not rendered: the model has no vision",
-          );
+        if (caps?.file !== true) {
+          attachNotice("PDF not rendered: file input is off for this model");
           continue;
         }
 
@@ -1195,12 +1188,8 @@ ${treeSection}
       }
 
       if (file.type.startsWith("image/")) {
-        if (!caps?.supports_vision) {
-          attachNotice(
-            capsUnknown
-              ? "image not inlined: model capabilities unknown"
-              : "image not inlined: the model has no vision",
-          );
+        if (caps?.image !== true) {
+          attachNotice("image not inlined: image input is off for this model");
           continue;
         }
 
@@ -1230,12 +1219,8 @@ ${treeSection}
         const format: "wav" | "mp3" | null = ext === ".wav" ? "wav" : ext === ".mp3" ? "mp3" : null;
         const bytes = new Uint8Array(await file.arrayBuffer());
 
-        if (!caps?.supports_audio_input) {
-          attachNotice(
-            capsUnknown
-              ? "audio not inlined: model capabilities unknown"
-              : "audio not inlined: model has no audio input",
-          );
+        if (caps?.audio !== true) {
+          attachNotice("audio not inlined: audio input is off for this model");
         } else if (format === null) {
           attachNotice(`audio not inlined: unsupported format ${ext || "(none)"}`);
         } else if (bytes.byteLength > MAX_INLINE_AUDIO_BYTES) {
@@ -1249,12 +1234,8 @@ ${treeSection}
       } else if (file.type.startsWith("video/")) {
         const bytes = new Uint8Array(await file.arrayBuffer());
 
-        if (!caps?.supports_video_input) {
-          attachNotice(
-            capsUnknown
-              ? "video not inlined: model capabilities unknown"
-              : "video not inlined: model has no video input",
-          );
+        if (caps?.video !== true) {
+          attachNotice("video not inlined: video input is off for this model");
         } else if (bytes.byteLength > MAX_INLINE_VIDEO_BYTES) {
           attachNotice("video not inlined: too large to inline");
         } else {

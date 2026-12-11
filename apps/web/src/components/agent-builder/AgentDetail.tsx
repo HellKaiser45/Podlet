@@ -12,8 +12,9 @@ import {
   initiateChat,
 } from "../../stores/agent-builder.store";
 import ModelSelector from "./ModelSelector";
+import CapabilityToggles from "./CapabilityToggles";
 import ThinkingSelector from "./ThinkingSelector";
-import BuiltinToolsSelector from "./BuiltinToolsSelector";
+import ProviderToolsSelector from "./ProviderToolsSelector";
 import PromptEditor from "./PromptEditor";
 import SkillPicker from "./SkillPicker";
 import McpPicker from "./McpPicker";
@@ -185,6 +186,12 @@ const AgentDetail: Component = () => {
           <ModelSelector />
         </div>
 
+        {/* Model inputs */}
+        <div class="px-4 py-3 border-b border-base-content/10">
+          <SectionLabel label="MODEL INPUTS" />
+          <CapabilityToggles />
+        </div>
+
         {/* Thinking */}
         <div class="px-4 py-3 border-b border-base-content/10">
           <SectionLabel label="THINKING" />
@@ -194,7 +201,7 @@ const AgentDetail: Component = () => {
         {/* Provider tools */}
         <div class="px-4 py-3 border-b border-base-content/10">
           <SectionLabel label="PROVIDER TOOLS" />
-          <BuiltinToolsSelector />
+          <ProviderToolsSelector />
         </div>
 
         {/* Core Directives */}

@@ -4,6 +4,7 @@ import { Router, Route } from '@solidjs/router'
 import 'solid-devtools';
 import App from './App';
 import AgentBuilder from './routes/AgentBuilder';
+import ModelsPage from './routes/Models';
 import PlaygroundPage from './routes/playground';
 import Sidebar from './components/sidebar';
 import Chat from './components/chat/mainChat';
@@ -20,6 +21,7 @@ if (import.meta.env.DEV && !(root instanceof HTMLElement)) {
 render(() => (
   <Router root={App} >
     <Route path={"/"} component={AgentBuilder} />
+    <Route path={"/models"} component={ModelsPage} />
     <Route path={"/playground"}
       component={PlaygroundPage} />
     <Route path={'/chat/:runid'} component={Chat} />

@@ -46,7 +46,8 @@ export default function agentsRoutes(container: AppContainer) {
     })
     
     // POST create agent
-    .post('/', async ({ body, set }) => {
+    .post('/', async (ctx) => {
+      const { body, set } = ctx;
       try {
         const agent = await container.agentManager.create(body);
         set.status = 201;
@@ -71,12 +72,13 @@ export default function agentsRoutes(container: AppContainer) {
         subAgents: t.Optional(t.Array(t.String())),
         response_format: t.Optional(t.Record(t.String(), t.Any())),
         thinking: AgentThinkingSchema,
-        builtin_tools: t.Optional(t.Record(t.String(), t.Boolean())),
+        provider_tools: t.Optional(t.Record(t.String(), t.Boolean())),
       })
     })
     
     // PUT update agent
-    .put('/:agentId', async ({ params, body, set }) => {
+    .put('/:agentId', async (ctx) => {
+      const { params, body, set } = ctx;
       const newAgentId = body.agentId?.trim();
       if (newAgentId && newAgentId !== params.agentId) {
         const activeCount = Object.keys(container.eventManager).length;
@@ -113,7 +115,7 @@ export default function agentsRoutes(container: AppContainer) {
         subAgents: t.Optional(t.Array(t.String())),
         response_format: t.Optional(t.Record(t.String(), t.Any())),
         thinking: AgentThinkingSchema,
-        builtin_tools: t.Optional(t.Record(t.String(), t.Boolean())),
+        provider_tools: t.Optional(t.Record(t.String(), t.Boolean())),
       })
     })
     

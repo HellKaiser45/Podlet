@@ -95,9 +95,6 @@ export interface AgentRequest {
   // Advanced
   tools?: any[];
   response_format?: Record<string, any>;
-
-  /** Per-agent overrides for builtin tools exposed by the Python service. */
-  builtin_tools?: Record<string, boolean>;
 }
 
 //=======================================================================================
@@ -171,25 +168,23 @@ export type AgentStreamEvent =
   | { type: "error"; error: string; error_type?: string }
   | ProviderToolEvent;
 
-/** Per-model capabilities derived from litellm's model registry (~GET /api/models/capabilities) */
-export interface Capabilities {
-  model: string;
-  provider: string;
-  max_input_tokens: number | null;
-  max_output_tokens: number | null;
-  supports_vision: boolean;
-  supports_audio_input: boolean;
-  supports_audio_output: boolean;
-  supports_pdf_input: boolean;
-  supports_video_input: boolean;
-  supports_reasoning: boolean;
-  supported_modalities: string[];
-  supported_endpoints: string[];
-  source: "registry" | "unknown";
-  /** Builtin (provider-side) tools the model can run itself. */
-  builtin_tools: string[];
-  /** Whether this model can produce media through `POST /generate`. */
-  generation: { image: boolean; speech: boolean; video: boolean };
+/** Attachment kinds a model may accept. Nothing is discovered; the user sets these. */
+export type CapabilityFlag = 'image' | 'video' | 'audio' | 'file';
+
+/** Stored per model in models.json. An absent field means "not accepted". */
+export interface ModelCapabilities {
+  image: boolean;
+  video: boolean;
+  audio: boolean;
+  file: boolean;
+}
+
+/** Capability flags after resolution; anything unset reads as false. */
+export interface ResolvedCapabilities {
+  image: boolean;
+  video: boolean;
+  audio: boolean;
+  file: boolean;
 }
 
 /** ~/.podelet/models.json */
@@ -199,6 +194,8 @@ export interface ModelConfig {
   api_key_name?: string;
   temperature?: number;
   base_url?: string;
+  capabilities?: ModelCapabilities;
+  provider_tools?: string[];
 }
 
 /** ~/.podelet/agents/*.json */
@@ -225,8 +222,11 @@ export interface Agent {
    * absent field) sends nothing and lets the provider decide.
    */
   thinking?: AgentThinking;
-  /** Enable/disable individual builtin (provider-side) tools for this agent. */
-  builtin_tools?: Record<string, boolean>;
+  /**
+   * Per-agent on/off for each name in the bound model's `provider_tools`
+   * (the provider-run tools such as web_search); a name with no entry is ON.
+   */
+  provider_tools?: Record<string, boolean>;
 }
 
 export type AgentThinking = 'default' | 'none' | 'low' | 'medium' | 'high';
