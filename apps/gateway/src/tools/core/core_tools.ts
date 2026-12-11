@@ -1,8 +1,12 @@
+import { mkdir, readdir } from 'node:fs/promises';
+import { join } from 'node:path';
 import { ChatCompletionTool, ChatCompletionToolMessageParam } from 'openai/resources/chat/completions';
 import type { SeeImageReceipt } from '@podlet/types';
 import { VirtualFileSystem, resolveWithin } from '../../system/sandbox';
 import { prepareImage, normaliseMime, type PreparedImage } from '../../system/vision';
 import { visionCache } from '../../system/vision-cache';
+import { probeLandlock, type LandlockStatus } from '../../system/landlock';
+import { checkShellCommand } from '../../system/shell_guard';
 
 interface ITool {
   name: string;
@@ -105,6 +109,85 @@ export interface ShellExecutionResult {
   exitCode: number | null;
   timedOut: boolean;
   duration: number;
+  warning?: string;
+  /** Set when the guard refused the command. It never ran, so nothing was read or written. */
+  blocked?: { rule: string };
+  /** What the command was actually confined by. Absent when no command ran. */
+  confinement?: ShellConfinement;
+}
+
+// What the command was actually confined by. `mode: 'none'` is a real warning:
+// the command ran with the gateway's full filesystem rights. `mode: 'unknown'`
+// means the launcher never reported a verdict, so no claim is made either way.
+export interface ShellConfinement {
+  mode: 'landlock' | 'none' | 'unknown';
+  abi?: number;
+  reason?: string;
+}
+
+const JAIL_STATUS_PREFIX = '[podlet-jail] ';
+
+// Landlock cannot be applied in-process: it is per-process and irreversible,
+// so the gateway would jail itself. The command therefore runs under a
+// throwaway launcher that confines itself and then execs the command.
+const JAIL_LAUNCHER = join(import.meta.dir, '..', '..', 'system', 'jail_launcher.ts');
+
+function confinementNote(confinement: ShellConfinement | undefined): string | undefined {
+  if (!confinement || confinement.mode === 'landlock') return undefined;
+  if (confinement.mode === 'unknown') {
+    return `CONFINEMENT UNCONFIRMED — the jail launcher never reported whether Landlock was applied (${confinement.reason ?? 'no status line'}). Do not assume this command's writes were confined to artifacts/.`;
+  }
+  return `CONFINEMENT INACTIVE — this command ran WITHOUT filesystem write restrictions (${confinement.reason ?? 'unknown reason'}). It could write anywhere on the host, not just artifacts/. Treat any files it reported writing as untrusted and prefer artifacts/.`;
+}
+
+/**
+ * Split the launcher's status line out of the captured stderr.
+ *
+ * `mode: 'landlock'` is only ever claimed for a status line that positively
+ * reports `applied: true`. A launcher that dies before printing, or prints
+ * something unreadable, yields `unknown` — reporting it as confined would be a
+ * guess, and a guess here is exactly the wrong direction.
+ */
+function extractConfinement(stderr: string): { stderr: string; confinement: ShellConfinement } {
+  const kept: string[] = [];
+  let confinement: ShellConfinement | null = null;
+
+  for (const line of stderr.split('\n')) {
+    if (!line.startsWith(JAIL_STATUS_PREFIX)) {
+      kept.push(line);
+      continue;
+    }
+    try {
+      const status = JSON.parse(line.slice(JAIL_STATUS_PREFIX.length)) as LandlockStatus;
+      confinement = status.applied
+        ? { mode: 'landlock', abi: status.abi }
+        : { mode: 'none', reason: status.message };
+    } catch {
+      confinement = { mode: 'unknown', reason: 'jail status line was unreadable' };
+    }
+  }
+
+  if (confinement === null) {
+    confinement = {
+      mode: 'unknown',
+      reason: `the jail launcher printed no "${JAIL_STATUS_PREFIX.trim()}" status line, so it may have exited before the ruleset took effect`,
+    };
+  }
+
+  return { stderr: kept.join('\n'), confinement };
+}
+
+// The run root's cwd holds exactly these children. Anything else that appears
+// there was created by a shell command and is invisible to every other tool.
+const VISIBLE_RUN_ROOT_ENTRIES = new Set(['workspace', 'artifacts', 'skills']);
+
+async function listRunRootEntries(runRoot: string): Promise<Set<string> | null> {
+  try {
+    const entries = await readdir(runRoot, { withFileTypes: true });
+    return new Set(entries.map(entry => entry.name));
+  } catch {
+    return null;
+  }
 }
 
 class ShellTool implements ITool {
@@ -126,6 +209,9 @@ class ShellTool implements ITool {
         '- Shell output may leak real filesystem paths — always continue using relative paths in follow-up tool calls',
         '- Only workspace/, artifacts/ and skills/ are visible to the other tools. A bare `git clone <url>` creates a directory in the run root that NO tool can read — clone into artifacts/ instead (e.g. `git clone <url> artifacts/<name>`, or pass working_directory: "artifacts").',
         '- Anything created outside those three directories is invisible and does not appear in the file tree.',
+        '- Writes are confined to artifacts/ and a per-run scratch directory whenever the Landlock jail applies; writes anywhere else fail with EACCES.',
+        '- If Landlock is unavailable on this host the command still runs, but UNCONFINED: the result then carries a loud CONFINEMENT INACTIVE note. Read that note before trusting anything the command claims to have written.',
+        '- Reading provider credentials from the environment, dumping the environment, and reading outside the run directory are blocked before execution and fail with a "Blocked:" message. Do not retry them or try to work around them.',
         '',
         'NOT FOR: long-running servers, interactive commands (vim/ssh), watch modes, background processes.',
         'Timeout: default 30s, max 300s.',
@@ -160,50 +246,166 @@ class ShellTool implements ITool {
     const { command, working_directory, timeout = 30 } = args;
     const startTime = Date.now();
     let timedOut = false;
+    // Undefined until the command has a chance to run: a call that never
+    // spawned anything has no confinement to report.
+    let expected: ShellConfinement | undefined;
 
     try {
       const runRoot = this.vfs?.runRoot;
       if (!runRoot) throw new Error('VirtualFileSystem not initialized');
 
+      // Best-effort deny-list (see shell_guard.ts): blocks the obvious env-dump
+      // and out-of-root attempts with an actionable message instead of letting
+      // the spawn fail with an opaque EACCES.
+      const violation = checkShellCommand(String(command ?? ''), { runRoot });
+      if (violation) {
+        // The guard rejects before the spawn, so nothing ran. Report that
+        // plainly: claiming a confinement mode here would describe a command
+        // that never executed.
+        return {
+          success: false,
+          stdout: '',
+          stderr: `${violation.message}\n\n[This command was blocked by the shell guard before execution — it never ran, so it neither read nor wrote anything.]`,
+          exitCode: null,
+          timedOut: false,
+          duration: Date.now() - startTime,
+          blocked: { rule: violation.rule },
+        };
+      }
+
+      // Advisory only: tells us what to expect from the launcher, and whether
+      // spawning it is even worthwhile.
+      const probe = probeLandlock();
+      const jailable = probe.applied;
+      // Only the unconfined case is knowable without the launcher's word: if
+      // Landlock is unavailable here, the command genuinely runs unconfined.
+      // When the launcher IS engaged, only its own status line may speak.
+      expected = jailable ? undefined : { mode: 'none', reason: probe.message };
+
       const cwd = typeof working_directory === 'string' && working_directory.trim() !== ''
         ? resolveWithin(runRoot, working_directory)
         : runRoot;
 
-      const proc = Bun.spawn(['bash', '-c', command], {
+      // Jail-local scratch space. Created here too, not only in
+      // ensureRunRoot(), because tests and older run dirs predate these dirs
+      // and a missing TMPDIR target breaks every tool that needs a temp file.
+      const jailTmp = join(runRoot, '.tmp');
+      const jailCache = join(runRoot, '.cache');
+      await mkdir(jailTmp, { recursive: true, mode: 0o700 });
+      await mkdir(jailCache, { recursive: true, mode: 0o700 });
+
+      const before = await listRunRootEntries(runRoot);
+
+      // artifacts/ plus the two hidden scratch dirs are writable; workspace/ and
+      // skills/ stay read-only input. The device files get WRITE_FILE only.
+      const jailSpec = JSON.stringify({
+        writableDirs: [join(runRoot, 'artifacts'), jailTmp, jailCache],
+        writableFiles: ['/dev/null', '/dev/tty', '/dev/stdout', '/dev/stderr'],
+      });
+
+      const spawnArgv = jailable
+        ? [process.execPath, JAIL_LAUNCHER, jailSpec, '--', 'bash', '-c', command]
+        : ['bash', '-c', command];
+      const proc = Bun.spawn(spawnArgv, {
         cwd,
         stdout: 'pipe',
         stderr: 'pipe',
         env: {
+          // Everything else is passed through unchanged — several tools need the
+          // real environment (API keys, tokens, locale) to work at all.
           ...process.env,
           PATH: process.env.PATH || '/usr/local/bin:/usr/bin:/bin',
           DEBIAN_FRONTEND: 'noninteractive',
+
+          // Redirect every temp and cache location the common toolchains use
+          // into the two jail-local dirs, which are inside the writable set.
+          TMPDIR: jailTmp,
+          TMP: jailTmp,
+          TEMP: jailTmp,
+          XDG_CACHE_HOME: jailCache,
+          BUN_TMPDIR: jailTmp,
+          BUN_INSTALL_CACHE_DIR: join(jailCache, 'bun'),
+          npm_config_cache: join(jailCache, 'npm'),
+          UV_CACHE_DIR: join(jailCache, 'uv'),
+          // uv writes tool environments (and their .tmp dirs) outside
+          // UV_CACHE_DIR; without this, `uvx` still dies on ~/.local/share/uv.
+          UV_TOOL_DIR: join(jailCache, 'uv', 'tools'),
+          PIP_CACHE_DIR: join(jailCache, 'pip'),
+
+          // HOME is deliberately NOT redirected. Changing it breaks git config,
+          // ssh keys and credential helpers, and several tools ignore the
+          // cache variables above and write to HOME anyway. HOME is outside the
+          // jail's writable set, so those writes are DENIED — that is intended.
         },
       });
 
       const killTimer = setTimeout(() => { timedOut = true; proc.kill(); }, timeout * 1000);
 
-      const [stdout, stderr, exitCode] = await Promise.all([
+      const [stdout, rawStderr, exitCode] = await Promise.all([
         new Response(proc.stdout).text().catch(() => ''),
         new Response(proc.stderr).text().catch(() => ''),
         proc.exited,
       ]);
 
+      const { stderr, confinement } = jailable
+        ? extractConfinement(rawStderr)
+        : { stderr: rawStderr, confinement: expected as ShellConfinement };
+
       clearTimeout(killTimer);
       const duration = Date.now() - startTime;
 
+      const after = await listRunRootEntries(runRoot);
+      const createdOutsideRoots = before !== null && after !== null
+        ? [...after].filter(name => !before.has(name) && !VISIBLE_RUN_ROOT_ENTRIES.has(name))
+        : [];
+      const warning = createdOutsideRoots.length > 0
+        ? `Files were created outside the visible roots: ${createdOutsideRoots.join(', ')}. Those paths are invisible to read_file/write_file/apply_diff and do not appear in the file tree. Anything you produce must live under artifacts/ — re-run with working_directory: "artifacts", or move the output there with the shell.`
+        : undefined;
+
       if (timedOut) {
-        return { success: false, stdout, stderr: stderr + `\n\n[Command timed out after ${timeout}s and was terminated]`, exitCode: null, timedOut: true, duration };
+        return {
+          success: false,
+          stdout,
+          stderr: stderr + `\n\n[Command timed out after ${timeout}s and was terminated]`,
+          exitCode: null,
+          timedOut: true,
+          duration,
+          ...(warning ? { warning } : {}),
+          confinement,
+        };
       }
 
-      return { success: exitCode === 0, stdout, stderr, exitCode, timedOut: false, duration };
+      return {
+        success: exitCode === 0,
+        stdout,
+        stderr,
+        exitCode,
+        timedOut: false,
+        duration,
+        ...(warning ? { warning } : {}),
+        confinement,
+      };
     } catch (error) {
       return {
         success: false, stdout: '',
         stderr: error instanceof Error ? error.message : String(error),
         exitCode: null, timedOut, duration: Date.now() - startTime,
+        ...(expected ? { confinement: expected } : {}),
       };
     }
   }
+}
+
+// The model reads the tool result, so an unusual confinement state has to be
+// spelled out in the text — a JSON field alone is too easy to overlook.
+function withConfinementNote(result: ShellExecutionResult): ShellExecutionResult {
+  const note = confinementNote(result.confinement);
+  if (!note) return result;
+  return {
+    ...result,
+    stderr: result.stderr ? `${result.stderr}\n\n[${note}]` : `[${note}]`,
+    warning: result.warning ? `${result.warning} ${note}` : note,
+  };
 }
 
 // ---------------------------------------------------------------------------
@@ -611,7 +813,7 @@ export class CoreToolsManager {
       // ShellTool itself resolves `working_directory` against the run root and
       // defaults to it, so arguments are forwarded untouched. Only the output
       // needs sanitising, because commands like `pwd` print real paths.
-      const result = await tool.execute(args) as ShellExecutionResult;
+      const result = withConfinementNote(await tool.execute(args) as ShellExecutionResult);
 
       // Sanitize stdout and stderr — commands like `pwd` or `ls -la` will
       // print real filesystem paths that must not reach the model.
@@ -650,6 +852,7 @@ export class CoreToolsManager {
       content: JSON.stringify({
         success: false, stdout: '', stderr,
         exitCode: null, timedOut: false, duration: 0,
+        blocked: { rule: 'not-initialized' },
       }),
     };
   }
