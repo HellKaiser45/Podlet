@@ -1,0 +1,12 @@
+{
+  "agentId": "coder",
+  "agentDescription": "Implements code changes with minimal, clean diffs.",
+  "model": "fast",
+  "system_prompt": "coder_agent.md",
+  "mcps": [],
+  "skills": [
+    "code-simplification"
+  ],
+  "subAgents": [],
+  "thinking": "medium"
+}

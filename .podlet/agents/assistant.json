@@ -1,0 +1,10 @@
+{
+  "agentId": "assistant",
+  "agentDescription": "General-purpose conversational assistant.",
+  "model": "fast",
+  "system_prompt": "assistant.md",
+  "mcps": [],
+  "skills": [],
+  "subAgents": [],
+  "thinking": "default"
+}

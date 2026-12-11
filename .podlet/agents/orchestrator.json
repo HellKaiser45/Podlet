@@ -1,0 +1,13 @@
+{
+  "agentId": "orchestrator",
+  "agentDescription": "Coding setup orchestrator: plans, delegates to coder and reviewer, integrates results.",
+  "model": "smart",
+  "system_prompt": "orchestrator.md",
+  "mcps": [],
+  "skills": [],
+  "subAgents": [
+    "coder",
+    "reviewer"
+  ],
+  "thinking": "high"
+}

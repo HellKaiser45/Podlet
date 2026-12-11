@@ -2,7 +2,7 @@ import { query, createAsync, revalidate } from "@solidjs/router";
 import { runId } from "../../stores/chat.store";
 import { api, BASE_URL } from "../../utils/api/share.api";
 import FileTree from "./fileTree";
-import { groupFilesByOrigin, downloadFile, downloadFolder, deleteFile, updateFileContent } from "../../utils/api/file.api";
+import { groupFilesByOrigin, downloadFile, downloadFolder, deleteFile, updateFileContent, fetchTreeLevel } from "../../utils/api/file.api";
 import { createSignal, Show, Suspense, createEffect } from "solid-js";
 import { Marked } from 'marked';
 import { markedHighlight } from "marked-highlight";
@@ -216,13 +216,9 @@ export default function SideDrawer() {
   const handleSave = async () => {
     const c = content();
     if (!c || !runId()) return;
-    // workspace/ is locked for everyone, the agent included. The human UI may
-    // still edit it, but only after saying so out loud.
-    const humanOverride = c.itemId.startsWith("workspace/");
-    if (humanOverride && !window.confirm("Workspace is read-only for the agent. Modify as human?")) return;
     setIsSaving(true);
     try {
-      await updateFileContent(runId()!, c.itemId, editContent(), humanOverride);
+      await updateFileContent(runId()!, c.itemId, editContent());
       await revalidate('content');
       setIsEditing(false);
     } finally {
@@ -233,11 +229,9 @@ export default function SideDrawer() {
   const handleDelete = async () => {
     const c = content();
     if (!c || !runId()) return;
-    const humanOverride = c.itemId.startsWith("workspace/");
-    if (humanOverride && !window.confirm("Workspace is read-only for the agent. Modify as human?")) return;
     setIsDeleting(true);
     try {
-      await deleteFile(runId()!, c.itemId, humanOverride);
+      await deleteFile(runId()!, c.itemId);
       setSelectedFile(null);
       await revalidate('invoice');
       await revalidate('content');
@@ -273,6 +267,26 @@ export default function SideDrawer() {
     return activeMenu() === 'workspace' ? data.workspace : data.artifact;
   };
 
+  /** The gateway root this tab reads. */
+  const rootName = (): 'workspace' | 'artifacts' =>
+    activeMenu() === 'workspace' ? 'workspace' : 'artifacts';
+
+  /** One-line label for each of the drawer's two sections. */
+  const tabHint = () =>
+    activeMenu() === 'workspace' ? 'your files' : 'agent output';
+
+  /**
+   * Lazy folder expansion. `vpath` is `<root>` or `<root>/<dir>`; the drawer's
+   * tab already names the root, so the segment is split off and sent as the
+   * route's `?path=`.
+   */
+  const handleExpandFolder = async (vpath: string, showIgnored: boolean) => {
+    const id = runId();
+    if (!id) return [];
+    const root = activeMenu() === 'artifact' ? 'artifacts' : 'workspace';
+    const rel = vpath === root ? '' : vpath.startsWith(`${root}/`) ? vpath.slice(root.length + 1) : vpath;
+    return fetchTreeLevel(id, root, rel, showIgnored);
+  };
   return (
     <div class="drawer drawer-end fixed inset-0 pointer-events-none z-40">
       <input id="my-drawer-2" type="checkbox" class="drawer-toggle" />
@@ -293,15 +307,14 @@ export default function SideDrawer() {
                 onClick={() => { setActiveMenu(tab); setSelectedFile(null); }}
               >
                 {tab}
-              </button>
-            ))}
+              </button>            ))}
           </div>
 
           {/* ── File Tree (top section) ── */}
           <div class="border-b border-base-300 overflow-hidden" style={{ height: `${treeHeight()}%` }}>
-            <div class="px-2 pt-2 pb-1">
+            <div class="px-2 pt-2 pb-1 flex items-baseline justify-between">
               <p class="text-[10px] font-mono text-primary/50 tracking-widest px-1">
-                {activeMenu().toUpperCase()}://
+                {rootName().toUpperCase()}/ <span class="text-base-content/25">{tabHint()}</span>
               </p>
             </div>
             <div class="h-[calc(100%-28px)]">
@@ -313,11 +326,13 @@ export default function SideDrawer() {
                 </div>
               }>
                 <FileTree
+                  root={rootName()}
                   files={currentFiles()}
                   selectedId={selectedFile()?.id ?? null}
                   onSelectFile={setSelectedFile}
                   onDownloadFile={(f) => downloadFile(runId()!, f.id, f.name).catch(e => console.error('Download failed:', e))}
                   onDownloadFolder={handleDownloadFolder}
+                  onExpandFolder={handleExpandFolder}
                 />
               </Suspense>
             </div>

@@ -23,9 +23,8 @@ export function groupFilesByOrigin(files: FileItem[]): FilesByOrigin {
   );
 }
 
-function fileUrl(runId: string, filePath: string, humanOverride: boolean): string {
-  const url = `${BASE_URL}/api/file/${encodeURIComponent(runId)}/${encodeURIComponent(filePath)}`;
-  return humanOverride ? `${url}?override=1` : url;
+function fileUrl(runId: string, filePath: string): string {
+  return `${BASE_URL}/api/file/${encodeURIComponent(runId)}/${encodeURIComponent(filePath)}`;
 }
 
 /**
@@ -51,25 +50,51 @@ export async function downloadFile(
 
 export async function deleteFile(
   runId: string,
-  filePath: string,
-  humanOverride = false
+  filePath: string
 ): Promise<boolean> {
-  const res = await fetch(fileUrl(runId, filePath, humanOverride), { method: "DELETE" });
+  const res = await fetch(fileUrl(runId, filePath), { method: "DELETE" });
   return res.ok;
 }
 
 export async function updateFileContent(
   runId: string,
   filePath: string,
-  content: string,
-  humanOverride = false
+  content: string
 ): Promise<boolean> {
-  const res = await fetch(fileUrl(runId, filePath, humanOverride), {
+  const res = await fetch(fileUrl(runId, filePath), {
     method: "PATCH",
     headers: { "Content-Type": "text/plain;charset=UTF-8" },
     body: content,
   });
   return res.ok;
+}
+
+/**
+ * One directory level of a virtual root, for lazy tree expansion.
+ *
+ * `path` is a percent-encoded path relative to the root ("" = the root itself).
+ * `showIgnored` is the drawer's toggle: it re-admits BOTH gitignored entries
+ * and NOISE entries (node_modules, .git, …). HEAVY directories stay a single
+ * synthetic, downloadable row either way.
+ */
+export async function fetchTreeLevel(
+  runId: string,
+  root: "workspace" | "artifacts",
+  path = "",
+  showIgnored = false,
+): Promise<FileItem[]> {
+  const params = new URLSearchParams();
+  if (path) params.set("path", path);
+  if (showIgnored) {
+    params.set("includeIgnored", "1");
+    params.set("includeNoise", "1");
+  }
+  const query = params.toString();
+  const url = `${BASE_URL}/api/file/tree/${encodeURIComponent(runId)}/${root}${query ? `?${query}` : ""}`;
+  const res = await fetch(url);
+  if (!res.ok) throw new Error(`GET ${url} failed: ${res.status}`);
+  const body = await res.json() as { entries: FileItem[] };
+  return body.entries;
 }
 
 /** Same anchor navigation as a single file; the ZIP is streamed by the gateway. */
