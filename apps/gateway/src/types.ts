@@ -7,7 +7,7 @@ import type {
   ChatCompletionMessageParam,
   ChatCompletionAssistantMessageParam,
   ChatCompletionUserMessageParam,
-  ChatCompletionContentPart
+  PodletContentPart
 } from "@podlet/types";
 
 import type { RunFinishedEvent as AGUIRunFinishedEvent, AGUIEvent } from "@ag-ui/core";
@@ -81,7 +81,7 @@ export interface AgentRequest {
   provider: string;
   model: string;
   system_prompt: string;
-  history: Array<{ role: string; content: string | ChatCompletionContentPart[];[key: string]: any }>;
+  history: Array<{ role: string; content: string | PodletContentPart[];[key: string]: any }>;
 
   // Environment/Config
   configpath: string;
@@ -95,6 +95,9 @@ export interface AgentRequest {
   // Advanced
   tools?: any[];
   response_format?: Record<string, any>;
+
+  /** Per-agent overrides for builtin tools exposed by the Python service. */
+  builtin_tools?: Record<string, boolean>;
 }
 
 //=======================================================================================
@@ -152,10 +155,21 @@ export interface Skillneeded extends SkillFrontmatter {
   location: string;
 }
 
+/**
+ * A tool the PROVIDER executed itself (e.g. web_search): the search ran upstream
+ * and the result arrives as citations, not as a tool call we can execute.
+ */
+export interface ProviderToolEvent {
+  type: "provider_tool";
+  name: string;
+  citations: Array<Record<string, unknown>>;
+}
+
 /** SSE events emitted by the Python LLM service. */
 export type AgentStreamEvent =
   | { type: "chunk"; chunk: LiteLLMStreamedChunk }
-  | { type: "error"; error: string; error_type?: string };
+  | { type: "error"; error: string; error_type?: string }
+  | ProviderToolEvent;
 
 /** Per-model capabilities derived from litellm's model registry (~GET /api/models/capabilities) */
 export interface Capabilities {
@@ -172,6 +186,10 @@ export interface Capabilities {
   supported_modalities: string[];
   supported_endpoints: string[];
   source: "registry" | "unknown";
+  /** Builtin (provider-side) tools the model can run itself. */
+  builtin_tools: string[];
+  /** Whether this model can produce media through `POST /generate`. */
+  generation: { image: boolean; speech: boolean; video: boolean };
 }
 
 /** ~/.podelet/models.json */
@@ -207,6 +225,8 @@ export interface Agent {
    * absent field) sends nothing and lets the provider decide.
    */
   thinking?: AgentThinking;
+  /** Enable/disable individual builtin (provider-side) tools for this agent. */
+  builtin_tools?: Record<string, boolean>;
 }
 
 export type AgentThinking = 'default' | 'none' | 'low' | 'medium' | 'high';
@@ -273,6 +293,14 @@ export function isAssistantWithToolCalls(
   msg: LiteLLMMessage
 ): msg is Extract<LiteLLMMessage, { role: 'assistant' }> & { tool_calls: ChatCompletionMessageToolCall[] } {
   return msg.role === 'assistant' && Array.isArray(msg.tool_calls) && msg.tool_calls.length > 0;
+}
+
+/**
+ * Narrows a stream item to the provider-executed-tool event, so the consuming
+ * loop can `continue` and leave the remaining code typed as a streamed chunk.
+ */
+export function isProviderToolEvent(e: unknown): e is ProviderToolEvent {
+  return !!e && typeof e === 'object' && (e as { type?: unknown }).type === 'provider_tool';
 }
 
 

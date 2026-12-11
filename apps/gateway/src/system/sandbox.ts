@@ -4,7 +4,8 @@ import {
   readdir, unlink, mkdir, rm, stat, rename, copyFile, chmod, symlink, lstat, readlink,
   open,
 } from "node:fs/promises";
-import type { FileResponse, FileUpload } from "../types";
+import type { FileResponse, FileUpload, Capabilities } from "../types";
+import type { PodletContentPart } from "@podlet/types";
 import SkillsManager from "./skills";
 import { prepareImage } from "./vision";
 import { ChatCompletionContentPart, ChatCompletionUserMessageParam } from "openai/resources.js";
@@ -15,6 +16,18 @@ import { SerialQueue } from "../utils/serial-queue";
 import { classifyDir, classifyFile, isGitIgnored, approxTokensOf } from "./tree-policy";
 
 const MAX_PDF_PAGES = 20;
+// Inline media limits: base64 inflates by ~33% and providers reject huge bodies.
+const MAX_INLINE_AUDIO_BYTES = 25 * 1024 * 1024;
+const MAX_INLINE_VIDEO_BYTES = 50 * 1024 * 1024;
+
+/**
+ * A content part the gateway may emit for an attachment. `input_audio` is not
+ * part of every openai type version this repo can resolve, so it is declared
+ * here rather than relying on the installed union.
+ */
+type OutgoingContentPart =
+  | PodletContentPart
+  | { type: "input_audio"; input_audio: { data: string; format: "wav" | "mp3" } };
 
 /**
  * One row of a directory listing. A HEAVY directory (`.out/`, `target/`, ...)
@@ -1098,15 +1111,36 @@ ${treeSection}
 
   async generateContentBlock(
     fileIDs: string[],
-    message: ChatCompletionUserMessageParam
+    message: ChatCompletionUserMessageParam,
+    caps?: Capabilities | null,
   ): Promise<ChatCompletionUserMessageParam> {
-    const parts: ChatCompletionContentPart[] = [];
+    const parts: OutgoingContentPart[] = [];
 
     for (const fileID of fileIDs) {
       const vpath = fileID;
       const file = this.getFile(vpath);
+      const name = vpath.split("/").filter(Boolean).pop() ?? vpath;
+      const mime = file.type || "application/octet-stream";
+      // `caps == null` means UNKNOWN, which must never be reported as "the model
+      // cannot do this": the model may well support the modality.
+      const capsUnknown = caps == null;
+      // Nothing is ever dropped: a file whose bytes could not be inlined still
+      // gets a notice saying it exists, where, and why it was not inlined.
+      const attachNotice = (reason: string): void => {
+        parts.push({ type: "text", text: `[ATTACHED] ${name} — ${vpath} (${mime}) — ${reason}` });
+      };
 
       if (extname(vpath).toLowerCase() === ".pdf") {
+        // A PDF is only readable to the model as rendered page images.
+        if (!caps?.supports_vision) {
+          attachNotice(
+            capsUnknown
+              ? "PDF not rendered: model capabilities unknown"
+              : "PDF not rendered: the model has no vision",
+          );
+          continue;
+        }
+
         const loadingTask = getDocument({
           data: new Uint8Array(await file.arrayBuffer()),
           useSystemFonts: true,
@@ -1161,6 +1195,15 @@ ${treeSection}
       }
 
       if (file.type.startsWith("image/")) {
+        if (!caps?.supports_vision) {
+          attachNotice(
+            capsUnknown
+              ? "image not inlined: model capabilities unknown"
+              : "image not inlined: the model has no vision",
+          );
+          continue;
+        }
+
         // Same preparation path as see_image: downscale, normalise the format
         // and sniff the real MIME. Raw upload bytes are not provider-safe.
         const prepared = await prepareImage(
@@ -1182,6 +1225,46 @@ ${treeSection}
             },
           });
         }
+      } else if (file.type.startsWith("audio/")) {
+        const ext = extname(vpath).toLowerCase();
+        const format: "wav" | "mp3" | null = ext === ".wav" ? "wav" : ext === ".mp3" ? "mp3" : null;
+        const bytes = new Uint8Array(await file.arrayBuffer());
+
+        if (!caps?.supports_audio_input) {
+          attachNotice(
+            capsUnknown
+              ? "audio not inlined: model capabilities unknown"
+              : "audio not inlined: model has no audio input",
+          );
+        } else if (format === null) {
+          attachNotice(`audio not inlined: unsupported format ${ext || "(none)"}`);
+        } else if (bytes.byteLength > MAX_INLINE_AUDIO_BYTES) {
+          attachNotice("audio not inlined: too large to inline");
+        } else {
+          parts.push({
+            type: "input_audio",
+            input_audio: { data: Buffer.from(bytes).toString("base64"), format },
+          });
+        }
+      } else if (file.type.startsWith("video/")) {
+        const bytes = new Uint8Array(await file.arrayBuffer());
+
+        if (!caps?.supports_video_input) {
+          attachNotice(
+            capsUnknown
+              ? "video not inlined: model capabilities unknown"
+              : "video not inlined: model has no video input",
+          );
+        } else if (bytes.byteLength > MAX_INLINE_VIDEO_BYTES) {
+          attachNotice("video not inlined: too large to inline");
+        } else {
+          // litellm's Gemini path takes a video_url part with a data: URL; the
+          // openai union has no such member, hence PodletContentPart.
+          parts.push({
+            type: "video_url",
+            video_url: { url: `data:${mime};base64,${Buffer.from(bytes).toString("base64")}` },
+          });
+        }
       } else {
         // Valid UTF-8 text is inlined so small text files stay readable in
         // context. Anything else becomes a notice: the bytes are already in the
@@ -1200,18 +1283,20 @@ ${treeSection}
           // The model cannot see these bytes natively and the gateway does not
           // parse them, so tell it the file exists and where. The bytes are
           // already in the workspace verbatim: its tools can read them.
-          const name = vpath.split("/").filter(Boolean).pop() ?? vpath;
-          const mime = file.type || "application/octet-stream";
-          parts.push({ type: "text", text: `[ATTACHED] ${name} — ${vpath} (${mime})` });
+          attachNotice("not inlined");
         }
       }
     }
 
-    const initContent: ChatCompletionContentPart[] = Array.isArray(message.content)
+    const initContent = Array.isArray(message.content)
       ? message.content
-      : [{ type: 'text', text: message.content as string }];
+      : [{ type: 'text' as const, text: message.content as string }];
 
-    return { role: 'user', content: [...parts, ...initContent] };
+    // The widened audio/video parts are a superset of what openai's union names.
+    return {
+      role: 'user',
+      content: [...parts, ...initContent] as unknown as ChatCompletionContentPart[],
+    };
   }
 
   // ---------------------------------------------------------------------------
