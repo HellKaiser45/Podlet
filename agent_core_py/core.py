@@ -5,6 +5,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import AsyncGenerator, Literal, Optional, Any
 from dotenv import load_dotenv
+from fastapi import APIRouter, Query
 from pydantic import BaseModel
 import litellm
 from litellm import acompletion, CustomStreamWrapper
@@ -275,3 +276,140 @@ class AgentConstructor:
                 f"{datetime.now():%Y-%m-%d %H:%M:%S} | "
                 f"Stream closed | conv={self._conversation_id}"
             )
+
+
+# ---------------------------------------------------------------------------
+# Model capabilities discovery (litellm registry only -- never a provider call)
+# ---------------------------------------------------------------------------
+capabilities_router = APIRouter()
+
+
+# litellm helper -> registry key it mirrors
+_CAPABILITY_HELPERS: dict[str, tuple[str, str]] = {
+    "supports_vision": ("supports_vision", "supports_vision"),
+    "supports_audio_input": ("supports_audio_input", "supports_audio_input"),
+    "supports_audio_output": ("supports_audio_output", "supports_audio_output"),
+    "supports_pdf_input": ("supports_pdf_input", "supports_pdf_input"),
+    "supports_video_input": ("supports_video_input", "supports_video_input"),
+    "supports_reasoning": ("supports_reasoning", "supports_reasoning"),
+}
+
+
+def _split_model_id(model_id: str) -> tuple[str, Optional[str]]:
+    """Split a litellm-prefixed id (``openai/gpt-4o``) into (bare, provider).
+
+    Custom model names may themselves contain slashes (``openrouter/a/b``), so
+    only the first segment is treated as the provider prefix.
+    """
+    provider, sep, rest = model_id.partition("/")
+    if not sep:
+        return model_id, None
+    return rest or model_id, provider or None
+
+
+def _lookup_model_info(model_id: str) -> Optional[dict]:
+    """Resolve registry info, tolerating custom/unknown providers.
+
+    Unknown models raise, and models reached through a custom provider often
+    need ``custom_llm_provider`` passed explicitly -- hence the fallbacks.
+    """
+    bare, prefix = _split_model_id(model_id)
+    candidates: list[tuple[str, Optional[str]]] = [(model_id, None)]
+    if prefix:
+        candidates.append((bare, prefix))
+        candidates.append((bare, None))
+    for name, provider in candidates:
+        try:
+            info = litellm.get_model_info(name, custom_llm_provider=provider)
+        except Exception:
+            continue
+        if info:
+            return dict(info)
+    return None
+
+
+def _resolve_flag(
+    helper_name: str, info: dict, bare: str, provider: Optional[str]
+) -> bool:
+    """Ask litellm's helper, falling back to the raw registry entry."""
+    fn_key, info_key = _CAPABILITY_HELPERS[helper_name]
+    fn = getattr(litellm, fn_key, None)
+    if fn is not None:
+        try:
+            return bool(fn(model=bare, custom_llm_provider=provider))
+        except Exception:
+            pass
+    return bool(info.get(info_key))
+
+
+def _capabilities_payload(model_id: str) -> dict:
+    bare, prefix = _split_model_id(model_id)
+    info = _lookup_model_info(model_id)
+
+    if info is None:
+        return {
+            "model": model_id,
+            "provider": prefix or "unknown",
+            "max_input_tokens": None,
+            "max_output_tokens": None,
+            "supports_vision": False,
+            "supports_audio_input": False,
+            "supports_audio_output": False,
+            "supports_pdf_input": False,
+            "supports_video_input": False,
+            "supports_reasoning": False,
+            "supported_modalities": ["text"],
+            "supported_endpoints": [],
+            "source": "unknown",
+        }
+
+    provider = info.get("litellm_provider") or prefix or "unknown"
+    flags = {
+        name: _resolve_flag(name, info, bare, provider)
+        for name in _CAPABILITY_HELPERS
+    }
+
+    modalities: list[str] = ["text"]
+    if flags["supports_vision"]:
+        modalities.append("image")
+    if flags["supports_audio_input"]:
+        modalities.append("audio")
+    if flags["supports_pdf_input"]:
+        modalities.append("pdf")
+    if flags["supports_video_input"]:
+        modalities.append("video")
+
+    return {
+        "model": model_id,
+        "provider": provider,
+        "max_input_tokens": info.get("max_input_tokens"),
+        "max_output_tokens": info.get("max_output_tokens"),
+        **flags,
+        "supported_modalities": modalities,
+        "supported_endpoints": list(info.get("supported_endpoints") or []),
+        "source": "registry",
+    }
+
+
+@capabilities_router.get("/capabilities")
+def model_capabilities(model: str = Query(..., description="litellm-prefixed model id")) -> dict:
+    """Return registry-derived capabilities for one model. Never raises."""
+    try:
+        return _capabilities_payload(model)
+    except Exception as e:
+        print(f"Capabilities error [{model}]: {type(e).__name__}: {e}")
+        return {
+            "model": model,
+            "provider": "unknown",
+            "max_input_tokens": None,
+            "max_output_tokens": None,
+            "supports_vision": False,
+            "supports_audio_input": False,
+            "supports_audio_output": False,
+            "supports_pdf_input": False,
+            "supports_video_input": False,
+            "supports_reasoning": False,
+            "supported_modalities": ["text"],
+            "supported_endpoints": [],
+            "source": "unknown",
+        }

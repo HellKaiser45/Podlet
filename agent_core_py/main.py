@@ -5,10 +5,12 @@ from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 from typing import Literal, Optional, List
 
-from core import AgentConstructor, AgentRequest, LLMConfig
+from core import AgentConstructor, AgentRequest, LLMConfig, capabilities_router
 from openai.types.chat import ChatCompletionFunctionTool
 
 app = FastAPI()
+
+app.include_router(capabilities_router)
 
 app.add_middleware(
     CORSMiddleware,

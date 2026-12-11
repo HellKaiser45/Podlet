@@ -22,6 +22,23 @@ export interface ModelConfig {
   apiKeyEnvVar: string;
 }
 
+/** Per-model capabilities from GET /api/models/capabilities */
+export interface ModelCapabilities {
+  model: string;
+  provider: string;
+  max_input_tokens: number | null;
+  max_output_tokens: number | null;
+  supports_vision: boolean;
+  supports_audio_input: boolean;
+  supports_audio_output: boolean;
+  supports_pdf_input: boolean;
+  supports_video_input: boolean;
+  supports_reasoning: boolean;
+  supported_modalities: string[];
+  supported_endpoints: string[];
+  source: "registry" | "unknown";
+}
+
 export interface MCPServerConfig {
   command: string;
   args: string[];
@@ -60,6 +77,15 @@ async function fetchModels(): Promise<Record<string, ModelConfig>> {
 async function fetchMcps(): Promise<Record<string, MCPServerConfig>> {
   try {
     const res = await fetch(BASE + "/mcps/all");
+    return await res.json();
+  } catch {
+    return {};
+  }
+}
+
+async function fetchModelCapabilities(): Promise<Record<string, ModelCapabilities>> {
+  try {
+    const res = await fetch(BASE + "/models/capabilities");
     return await res.json();
   } catch {
     return {};
@@ -179,6 +205,9 @@ async function deletePromptApi(name: string): Promise<boolean> {
 
 const [agents, setAgents] = createSignal<Record<string, Agent>>({});
 const [models, setModels] = createSignal<Record<string, ModelConfig>>({});
+const [modelCapabilities, setModelCapabilities] = createSignal<
+  Record<string, ModelCapabilities>
+>({});
 const [mcps, setMcps] = createSignal<Record<string, MCPServerConfig>>({});
 const [skills, setSkills] = createSignal<SkillInfo[]>([]);
 const [prompts, setPrompts] = createSignal<string[]>([]);
@@ -211,19 +240,23 @@ export function otherAgents(): Agent[] {
 let debounceTimer: ReturnType<typeof setTimeout> | null = null;
 
 export async function loadAll(): Promise<void> {
-  const [a, m, c, s, p] = await Promise.all([
+  const [a, m, c, s, p, caps] = await Promise.all([
     fetchAgents(),
     fetchModels(),
     fetchMcps(),
     fetchSkills(),
     fetchPrompts(),
+    fetchModelCapabilities(),
   ]);
   setAgents(a);
   setModels(m);
   setMcps(c);
   setSkills(s);
   setPrompts(p);
+  setModelCapabilities(caps);
 }
+
+export { modelCapabilities };
 
 export function selectAgent(id: string | null): void {
   setSelectedAgentId(id);
