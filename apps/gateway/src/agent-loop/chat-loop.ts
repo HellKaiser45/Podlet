@@ -1,5 +1,5 @@
 import { MessageAccumulator } from "../agent_client";
-import { AgentStackFrame, Agent, ExecutionContext, AgentState, AgentToolSuspended, LiteLLMMessage, isAssistantWithToolCalls, CustomBaseEvent } from "../types";
+import { AgentStackFrame, Agent, ExecutionContext, AgentState, AgentToolSuspended, LiteLLMMessage, isAssistantWithToolCalls, isProviderToolEvent, CustomBaseEvent } from "../types";
 import { ChatCompletionMessageToolCall } from "openai/resources/index";
 import { CoreToolsManager } from "../tools/core/core_tools";
 import AppContainer from "../runtime";
@@ -36,7 +36,9 @@ export class AgentChatLoop {
     this.agentDef = this.appContainer.agentManager.agents[agentId]
     this.context = ex
     this.vfs = new VirtualFileSystem(this.appContainer.initConfig.podletDir, this.context.input.runId, { skillManager: this.appContainer.skillManager, skills: this.agentDef.skills })
-    this.coreToolsManager = new CoreToolsManager(this.vfs)
+    // The container is needed by the generation tools, which resolve models and
+    // POST to the Python service.
+    this.coreToolsManager = new CoreToolsManager(this.vfs, { container: appcontainer })
   }
 
   async execute(): Promise<AgentStackFrame> {
@@ -121,6 +123,44 @@ export class AgentChatLoop {
       const messageId = randomUUIDv7()
 
       for await (const choice of this.appContainer.agentClient.chatStream(this.agentDef.agentId, this.context.frame.history, this.vfs)) {
+        // A provider-executed tool (e.g. web_search) already ran upstream: there
+        // is nothing to execute, so it becomes a synthetic timeline entry and
+        // never enters history or the accumulator.
+        if (isProviderToolEvent(choice)) {
+          const providerToolId = `provider-${randomUUIDv7()}`;
+
+          this.emit({
+            AgentId: this.agentDef.agentId,
+            type: EventType.TOOL_CALL_START,
+            toolCallId: providerToolId,
+            toolCallName: `provider:${choice.name}`,
+          });
+          this.emit({
+            AgentId: this.agentDef.agentId,
+            type: EventType.TOOL_CALL_ARGS,
+            toolCallId: providerToolId,
+            delta: JSON.stringify(choice.citations),
+          });
+          this.emit({
+            AgentId: this.agentDef.agentId,
+            type: EventType.TOOL_CALL_END,
+            toolCallId: providerToolId,
+          });
+          this.emit({
+            AgentId: this.agentDef.agentId,
+            type: EventType.TOOL_CALL_RESULT,
+            messageId: crypto.randomUUID(),
+            toolCallId: providerToolId,
+            role: "tool",
+            content: JSON.stringify({
+              provider_executed: true,
+              name: choice.name,
+              citations: choice.citations,
+            }),
+          });
+          continue;
+        }
+
         if (!choice.choices || choice.choices.length === 0) continue;
 
         const chunk = choice.choices[0];
@@ -318,16 +358,37 @@ export class AgentChatLoop {
         tool_promises.push(
           toolPromise.then(
             (result) => {
+              const content = typeof result.content === "string"
+                ? result.content
+                : JSON.stringify(result.content);
+
               emit({
                 AgentId: this.agentDef.agentId,
                 type: EventType.TOOL_CALL_RESULT,
                 messageId: crypto.randomUUID(),
                 toolCallId: call.id,
                 role: "tool",
-                content: typeof result.content === "string"
-                  ? result.content
-                  : JSON.stringify(result.content),
+                content,
               });
+
+              // A generation tool reports what it wrote. The UI needs the path
+              // the moment the tool finishes, so the artifacts are surfaced as
+              // their own event rather than parsed out of the tool result there.
+              try {
+                const parsed = JSON.parse(content) as { artifacts?: unknown } | null;
+                const artifacts = parsed !== null && Array.isArray(parsed.artifacts) ? parsed.artifacts : [];
+                if (artifacts.length > 0) {
+                  emit({
+                    AgentId: this.agentDef.agentId,
+                    type: "CUSTOM" as any,
+                    name: "ARTIFACT_CREATED",
+                    data: { toolCallId: call.id, artifacts },
+                  } as any);
+                }
+              } catch {
+                // Not JSON: an ordinary tool result, nothing to announce.
+              }
+
               return result;
             },
             // A rejection of a normal tool must become a tool result exactly
