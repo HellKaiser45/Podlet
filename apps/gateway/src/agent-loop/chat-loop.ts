@@ -187,13 +187,27 @@ export class AgentChatLoop {
         }
       }
 
-      if (terminalFinishReason === null) {
+      const terminalMessage = accu.buildMessage();
+
+      // The presence of accumulated tool_calls -- not finish_reason -- decides
+      // whether tools are executed. finish_reason is informational only: some
+      // OpenAI-compatible proxies (GLM/DeepSeek-style) emit tool_calls in the
+      // delta but report finish_reason="stop", and a few omit finish_reason
+      // entirely. Rejecting such a stream would silently drop the tool calls
+      // and send the model straight back into the same call.
+      const hasToolCalls = isAssistantWithToolCalls(terminalMessage);
+
+      if (terminalFinishReason === null && !hasToolCalls) {
         throw new Error(
           "LLM stream ended without a valid terminal finish_reason. The response was rejected."
         );
       }
 
-      const terminalMessage = accu.buildMessage();
+      if (terminalFinishReason === null) {
+        console.warn(
+          "[chat-loop] stream ended without a terminal finish_reason but tool_calls were accumulated -- executing them anyway"
+        );
+      }
 
       // Never persist malformed tool-call arguments into history: strict
       // upstream gateways (e.g. OpenCode) validate the JSON of every
@@ -217,7 +231,7 @@ export class AgentChatLoop {
 
       this.context.frame.history.push(terminalMessage);
 
-      if (terminalFinishReason === "tool_calls") {
+      if (hasToolCalls) {
         this.transitionTo(AgentState.EXECUTING_TOOLS)
       } else {
         this.transitionTo(AgentState.COMPLETED)

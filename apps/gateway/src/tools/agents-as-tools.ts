@@ -96,10 +96,17 @@ export class AgentToolManager {
       const result = await loop.execute()
 
       if (result.status === "completed") {
+        const finalMessage = result.history[result.history.length - 1];
         return {
           role: "tool",
           tool_call_id: toolCallId,
-          content: JSON.stringify(result.history[result.history.length - 1].content),
+          // Pass the subagent's final text through verbatim: JSON.stringify
+          // wraps it in quotes and escapes its newlines, so the parent model
+          // has to un-escape the report before reading it. Non-string content
+          // (null / content parts) is still serialized.
+          content: typeof finalMessage.content === "string"
+            ? finalMessage.content
+            : JSON.stringify(finalMessage.content),
         }
       } else if (result.status === "suspended") {
         throw new AgentToolSuspended(childFrame.frame_id, childFrame.agent_id)
