@@ -7,6 +7,7 @@ import { openapi } from '@elysiajs/openapi';
 import agentsRoutes from './api-routes/agents-routes';
 import modelsRoutes from './api-routes/models-routes';
 import mcpsRoutes from './api-routes/mcps-routes';
+import transcribeRoutes from './api-routes/transcribe-routes';
 import filesRoutes, { filesLimitsRoutes } from './api-routes/files-routes';
 import { skillsRoutes } from "./api-routes/skills-routes";
 import promptsRoutes from './api-routes/prompts-routes';
@@ -148,7 +149,8 @@ export async function createServer(container: AppContainer) {
     .use(promptsRoutes(container))
     .use(filesRoutes(container))
     .use(filesLimitsRoutes())
-    .use(skillsRoutes(container));
+    .use(skillsRoutes(container))
+    .use(transcribeRoutes(container));
 
   if (staticFrontend) {
     return new Elysia()
