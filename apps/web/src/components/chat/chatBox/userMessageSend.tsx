@@ -1,12 +1,12 @@
 import AgentDropdown from "./agentDropdown";
 import IconWrapper from "../../ui/iconWrapper";
-import { createSignal, Show } from "solid-js";
+import { createEffect, Show } from "solid-js";
 import { callstreamandhandleevents, state, stopStream, uploading } from "../../../stores/chat.store";
 import { selectedAgent } from "../../../stores/chatInput.store";
 import { setAttachments, attachments } from "../../../stores/attachements.store";
+import { draftText, setDraftText } from "../../../stores/composer.store";
 
 export default function UserMessageSend() {
-  const [textmessage, setTextmessage] = createSignal("");
   let textareaRef: HTMLTextAreaElement | undefined;
 
   function autoResize(el: HTMLTextAreaElement) {
@@ -14,15 +14,22 @@ export default function UserMessageSend() {
     el.style.height = `${el.scrollHeight}px`;
   }
 
+  // The draft lives in the composer store, so voice input can append to it while
+  // this component owns the textarea: resizing has to follow outside writes too.
+  createEffect(() => {
+    draftText();
+    if (textareaRef) autoResize(textareaRef);
+  });
+
   async function send() {
     if (state.status === "running") return;
     const agentId = selectedAgent();
     if (!agentId) throw new Error("No agent selected");
-    const text = textmessage().trim();
+    const text = draftText().trim();
     if (!text && attachments().length === 0) return;
-    callstreamandhandleevents(textmessage());
+    callstreamandhandleevents(draftText());
     setAttachments([]);
-    setTextmessage("");
+    setDraftText("");
     if (textareaRef) {
       textareaRef.style.height = "auto";
     }
@@ -44,11 +51,11 @@ export default function UserMessageSend() {
         <textarea
           ref={textareaRef}
           onInput={(e) => {
-            setTextmessage(e.currentTarget.value);
+            setDraftText(e.currentTarget.value);
             autoResize(e.currentTarget);
           }}
           onKeyDown={handleKeyDown}
-          value={textmessage()}
+          value={draftText()}
           class="textarea textarea-ghost w-full resize-none p-0 min-h-8 max-h-32 overflow-y-auto leading-relaxed focus:outline-none"
           rows="1"
           placeholder={uploading() ? "Uploading attachments..." : "START TALKING TO PODLET ..."}

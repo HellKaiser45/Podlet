@@ -2,11 +2,12 @@ import base64
 import hashlib
 import json
 import os
+import tempfile
 from datetime import datetime
 from pathlib import Path
 from typing import AsyncGenerator, Literal, Optional, Any
 from dotenv import load_dotenv
-from fastapi import APIRouter, Query
+from fastapi import APIRouter, File, Form, HTTPException, Query, UploadFile
 from fastapi.responses import JSONResponse
 import httpx
 from pydantic import BaseModel
@@ -645,6 +646,124 @@ async def generate(req: GenerateRequest):
         "mime": mime,
         "format": fmt,
         "b64": b64,
+    }
+
+
+# ---------------------------------------------------------------------------
+# Speech-to-text (local faster-whisper on CPU)
+# ---------------------------------------------------------------------------
+transcription_router = APIRouter()
+
+# Only these sizes are accepted; a typo'd model name must fail loudly instead of
+# silently downloading a different one.
+_ALLOWED_WHISPER_MODELS = ("tiny", "base", "small")
+
+# One loaded WhisperModel per name, process lifetime. The `base` model is ~380MB
+# resident and a cold load is ~0.8s -- loading it per request would make every
+# utterance pay that again.
+_whisper_models: dict[str, Any] = {}
+
+
+def _get_whisper_model(name: str) -> Any:
+    """Memoized WhisperModel for `name` (CPU / int8).
+
+    Imported lazily so a missing/broken faster-whisper install surfaces as a 500
+    on this endpoint instead of preventing the whole service from starting.
+    """
+    cached = _whisper_models.get(name)
+    if cached is not None:
+        return cached
+    from faster_whisper import WhisperModel
+
+    model = WhisperModel(name, device="cpu", compute_type="int8")
+    _whisper_models[name] = model
+    return model
+
+
+@transcription_router.post("/transcribe")
+async def transcribe(
+    file: UploadFile = File(...),
+    language: Optional[str] = Form(None),
+    model: str = Form("base"),
+):
+    """Transcribe one uploaded audio file. Errors are returned, never swallowed."""
+    if model not in _ALLOWED_WHISPER_MODELS:
+        raise HTTPException(
+            status_code=400,
+            detail=(
+                f"Unsupported model {model!r}; allowed: "
+                f"{', '.join(_ALLOWED_WHISPER_MODELS)}"
+            ),
+        )
+
+    try:
+        from faster_whisper import decode_audio
+    except Exception as e:  # noqa: BLE001 -- surfaced verbatim to the caller
+        print(f"Transcription unavailable: {type(e).__name__}: {e}")
+        raise HTTPException(
+            status_code=500,
+            detail=f"faster-whisper is unavailable: {type(e).__name__}: {e}",
+        )
+
+    try:
+        whisper = _get_whisper_model(model)
+    except Exception as e:  # noqa: BLE001
+        # Model download / load failure: a real 500, not an empty transcript.
+        print(f"Whisper model load failed [{model}]: {type(e).__name__}: {e}")
+        raise HTTPException(
+            status_code=500,
+            detail=f"Could not load whisper model {model!r}: {type(e).__name__}: {e}",
+        )
+
+    data = await file.read()
+    tmp_path: Optional[str] = None
+    try:
+        with tempfile.NamedTemporaryFile(suffix=".audio", delete=False) as tmp:
+            tmp.write(data)
+            tmp_path = tmp.name
+
+        # faster-whisper decodes through PyAV itself (no ffmpeg subprocess);
+        # undecodable input is the caller's fault -> 400.
+        try:
+            audio = decode_audio(tmp_path)
+        except Exception as e:  # noqa: BLE001
+            print(f"Audio decode failed: {type(e).__name__}: {e}")
+            raise HTTPException(
+                status_code=400,
+                detail=f"Could not decode audio: {type(e).__name__}: {e}",
+            )
+
+        try:
+            segments, info = whisper.transcribe(
+                audio,
+                language=language or None,
+                beam_size=1,
+                vad_filter=False,
+            )
+            # `segments` is a lazy generator -- iterate inside the try so a
+            # decoding failure mid-stream is reported, not half-returned.
+            text = "".join(segment.text for segment in segments).strip()
+        except HTTPException:
+            raise
+        except Exception as e:  # noqa: BLE001
+            print(f"Transcription failed [{model}]: {type(e).__name__}: {e}")
+            raise HTTPException(
+                status_code=500,
+                detail=f"Transcription failed: {type(e).__name__}: {e}",
+            )
+    finally:
+        if tmp_path is not None:
+            try:
+                os.remove(tmp_path)
+            except OSError as e:
+                print(f"Could not remove temp audio {tmp_path}: {e}")
+
+    return {
+        "text": text,
+        "language": info.language,
+        "language_probability": info.language_probability,
+        "model": model,
+        "duration_seconds": info.duration,
     }
 
 
