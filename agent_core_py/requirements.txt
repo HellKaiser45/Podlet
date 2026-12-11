@@ -5,3 +5,8 @@ openai==2.30.0
 python-dotenv==1.0.1
 pydantic==2.12.5
 orjson
+# /transcribe takes multipart uploads (UploadFile/Form) -- FastAPI refuses to
+# build those routes without python-multipart installed.
+python-multipart==0.0.34
+faster-whisper==1.2.1
+av==18.1.1  # faster-whisper 1.2.1 calls av.open(metadata_errors=...), removed in av 19

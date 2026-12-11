@@ -2,6 +2,7 @@ import { Show } from "solid-js";
 import IconWrapper from "../../ui/iconWrapper";
 import PlusIcon from "../../ui/icons/plus";
 import UserMessageSend from "./userMessageSend";
+import VoiceInput from "./voiceInput";
 import AttachmentBadges from "../chatBox/attachmentBadges";
 import {
   attachmentError,
@@ -41,6 +42,7 @@ export default function ChatInputs() {
             <PlusIcon />
           </IconWrapper>
         </label>
+        <VoiceInput />
         <UserMessageSend />
       </div>
     </div>

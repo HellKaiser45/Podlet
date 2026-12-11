@@ -11,6 +11,7 @@ from core import (
     LLMConfig,
     capabilities_router,
     generation_router,
+    transcription_router,
 )
 from openai.types.chat import ChatCompletionFunctionTool
 
@@ -18,6 +19,7 @@ app = FastAPI()
 
 app.include_router(capabilities_router)
 app.include_router(generation_router)
+app.include_router(transcription_router)
 
 app.add_middleware(
     CORSMiddleware,
