@@ -54,6 +54,17 @@ function extractImages(content: ChatCompletionMessageParam['content']): string[]
     .map((part: any) => part.image_url?.url ?? '')
     ?? [];
 }
+/**
+ * Extract URLs of one native media part kind (audio_url / video_url). The parts
+ * are display-only object URLs built by chat.store; the gateway owns the bytes.
+ */
+function extractMediaUrls(content: ChatCompletionMessageParam['content'], kind: 'audio_url' | 'video_url'): string[] {
+  if (typeof content === 'string') return [];
+  return content
+    ?.filter((part: any) => part.type === kind)
+    .map((part: any) => part[kind]?.url ?? '')
+    ?? [];
+}
 
 export default function ChatBubble(props: { message: ChatCompletionMessageParam }) {
   const content = () => props.message.content;
@@ -65,6 +76,8 @@ export default function ChatBubble(props: { message: ChatCompletionMessageParam 
 
   const images = createMemo(() => extractImages(content()));
   const hasImageBlocks = createMemo(() => hasImages(content()));
+  const audios = createMemo(() => extractMediaUrls(content(), 'audio_url'));
+  const videos = createMemo(() => extractMediaUrls(content(), 'video_url'));
 
   // User message bubble: show text + image previews
   if (isUser()) {
@@ -86,6 +99,13 @@ export default function ChatBubble(props: { message: ChatCompletionMessageParam 
               ))}
             </div>
           )}
+          {/* Audio / video previews: object URLs from chat.store, no fetch */}
+          {audios().map(url => (
+            <audio controls src={url} class="max-w-full" />
+          ))}
+          {videos().map(url => (
+            <video controls src={url} class="max-h-48 max-w-full rounded-lg" />
+          ))}
         </div>
       </div>
     );

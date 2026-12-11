@@ -1,3 +1,4 @@
+import base64
 import hashlib
 import json
 import os
@@ -6,6 +7,8 @@ from pathlib import Path
 from typing import AsyncGenerator, Literal, Optional, Any
 from dotenv import load_dotenv
 from fastapi import APIRouter, Query
+from fastapi.responses import JSONResponse
+import httpx
 from pydantic import BaseModel
 import litellm
 from litellm import acompletion, CustomStreamWrapper
@@ -32,6 +35,10 @@ class LLMConfig(BaseModel):
     temperature: Optional[float] = None
     api_key_name: Optional[str] = None
     reasoning_effort: Optional[Literal["low", "medium", "high", "none"]] = None
+    # Provider-executed tools (web search / code interpreter) requested by the
+    # caller. None means "do not touch the provider payload" -- distinct from an
+    # explicit False, which is only used as a lookup miss here.
+    builtin_tools: Optional[dict[str, bool]] = None
 
 
 class AgentRequest(BaseModel):
@@ -141,10 +148,15 @@ class AgentConstructor:
         with no hashing and no internal collision risk.
         """
         # reasoning_effort is part of the key: identical messages at different
-        # effort levels must not share a cached response.
+        # effort levels must not share a cached response. builtin_tools too:
+        # toggling web search must not return the cached no-search answer.
         fingerprint = hashlib.sha256(
             json.dumps(
-                [self._strip_image_parts(messages), self.parameters.config.reasoning_effort],
+                [
+                    self._strip_image_parts(messages),
+                    self.parameters.config.reasoning_effort,
+                    self.parameters.config.builtin_tools,
+                ],
                 sort_keys=True,
                 default=str,
             ).encode("utf-8")
@@ -176,10 +188,63 @@ class AgentConstructor:
             points.append({"location": "message", "index": 1})
         return points
 
+    # ---- provider tool detection -------------------------------------------
+    @staticmethod
+    def _detect_provider_tool(chunk: Any) -> Optional[dict]:
+        """Detect provider-executed tool usage (web search) inside one chunk.
+
+        Two shapes are handled because two families of providers report it:
+        OpenAI-style ``delta.annotations`` url_citations, and DashScope-style
+        ``search_info`` on the chunk or choice extra fields. Returns the event
+        payload when the chunk carries tool output, else ``None``.
+        """
+        def _as_dict(obj: Any) -> dict:
+            if isinstance(obj, dict):
+                return obj
+            dump = getattr(obj, "model_dump", None)
+            return dump() if callable(dump) else {}
+
+        # OpenAI-style annotations ------------------------------------------
+        choices = getattr(chunk, "choices", None) or []
+        if choices:
+            delta = getattr(choices[0], "delta", None)
+            annotations = getattr(delta, "annotations", None)
+            if not annotations:
+                annotations = (getattr(delta, "model_extra", None) or {}).get(
+                    "annotations"
+                )
+            if annotations:
+                citations = [
+                    {
+                        "url": (a.get("url_citation") or {}).get("url"),
+                        "title": (a.get("url_citation") or {}).get("title"),
+                    }
+                    for a in (_as_dict(a) for a in annotations)
+                ]
+                return {"name": "web_search", "citations": citations}
+
+        # DashScope-style search_info ---------------------------------------
+        search_info = (getattr(chunk, "model_extra", None) or {}).get("search_info")
+        if not search_info:
+            for choice in choices:
+                search_info = (getattr(choice, "model_extra", None) or {}).get(
+                    "search_info"
+                )
+                if search_info:
+                    break
+        if search_info:
+            citations = [
+                {"url": _as_dict(s).get("url"), "title": _as_dict(s).get("title")}
+                for s in (search_info.get("search_results") or [])
+            ]
+            return {"name": "web_search", "citations": citations}
+
+        return None
+
     # ---- main entry point --------------------------------------------------
     async def run_streaming(
         self, history: list[dict]
-    ) -> AsyncGenerator[ModelResponseStream, None]:
+    ) -> AsyncGenerator[ModelResponseStream | dict, None]:
         messages = list(history)
 
         # Ensure a system message is present
@@ -233,6 +298,40 @@ class AgentConstructor:
         if cfg.api_key_name:
             completion_kwargs["api_key"] = os.getenv(cfg.api_key_name, "")
 
+        # Builtin provider tools ---------------------------------------------
+        # DropScope (Alibaba) exposes web search and a code interpreter only via
+        # extra_body flags; the registry never advertises them, so the caller
+        # has to ask explicitly. Everything else goes through the OpenAI-style
+        # native params.
+        builtin_tools = cfg.builtin_tools or {}
+        if builtin_tools.get("web_search"):
+            if cfg.provider == "dashscope":
+                completion_kwargs.setdefault("extra_body", {})["enable_search"] = True
+                print(
+                    f"Builtin tool applied: web_search via extra_body.enable_search "
+                    f"({cfg.provider}/{cfg.model})"
+                )
+            else:
+                completion_kwargs["web_search_options"] = {}
+                print(
+                    f"Builtin tool applied: web_search via web_search_options "
+                    f"({cfg.provider}/{cfg.model})"
+                )
+        if builtin_tools.get("code_interpreter"):
+            if cfg.provider == "dashscope":
+                completion_kwargs.setdefault("extra_body", {})[
+                    "enable_code_interpreter"
+                ] = True
+                print(
+                    f"Builtin tool applied: code_interpreter via "
+                    f"extra_body.enable_code_interpreter ({cfg.provider}/{cfg.model})"
+                )
+            else:
+                print(
+                    f"code_interpreter requested but not wired for provider "
+                    f"{cfg.provider} -- not sent"
+                )
+
         # Provider identification headers -----------------------------------
         extra_headers: dict[str, str] = {}
         if cfg.provider == "openrouter":
@@ -260,6 +359,7 @@ class AgentConstructor:
             f"msg_count={len(messages)}"
         )
 
+        emitted_tools: set[str] = set()
         try:
             response = await acompletion(**completion_kwargs)
             if not isinstance(response, CustomStreamWrapper):
@@ -267,6 +367,13 @@ class AgentConstructor:
                     f"Expected CustomStreamWrapper, got {type(response).__name__}"
                 )
             async for chunk in response:
+                # Provider-executed tools (web search) arrive as extra fields on
+                # an otherwise normal chunk; surface each tool at most once per
+                # stream so the UI renders citations exactly once.
+                tool_event = self._detect_provider_tool(chunk)
+                if tool_event and tool_event["name"] not in emitted_tools:
+                    emitted_tools.add(tool_event["name"])
+                    yield {"type": "provider_tool", **tool_event}
                 yield chunk
         except Exception as e:
             print(f"Stream error [{cfg.provider}/{cfg.model}]: {type(e).__name__}: {e}")
@@ -342,6 +449,31 @@ def _resolve_flag(
     return bool(info.get(info_key))
 
 
+# Image/speech/video generation endpoint -> generation kind it enables
+def _generation_payload(info: dict) -> dict:
+    endpoints = info.get("supported_endpoints") or []
+    return {
+        "image": "/v1/images/generations" in endpoints,
+        "speech": "/v1/audio/speech" in endpoints,
+        "video": "/v1/videos" in endpoints,
+    }
+
+
+def _builtin_tools_payload(info: dict, provider: Optional[str]) -> list[str]:
+    """Names of provider-executed tools this model can use.
+
+    DashScope chat models are reported here unconditionally because the
+    registry does not flag them, yet they expose web search (``enable_search``)
+    and a code interpreter (``enable_code_interpreter``) through extra_body.
+    """
+    tools: list[str] = []
+    if info.get("supports_web_search") is True or provider == "dashscope":
+        tools.append("web_search")
+    if provider == "dashscope":
+        tools.append("code_interpreter")
+    return tools
+
+
 def _capabilities_payload(model_id: str) -> dict:
     bare, prefix = _split_model_id(model_id)
     info = _lookup_model_info(model_id)
@@ -360,6 +492,8 @@ def _capabilities_payload(model_id: str) -> dict:
             "supports_reasoning": False,
             "supported_modalities": ["text"],
             "supported_endpoints": [],
+            "generation": {"image": False, "speech": False, "video": False},
+            "builtin_tools": [],
             "source": "unknown",
         }
 
@@ -387,7 +521,130 @@ def _capabilities_payload(model_id: str) -> dict:
         **flags,
         "supported_modalities": modalities,
         "supported_endpoints": list(info.get("supported_endpoints") or []),
+        "generation": _generation_payload(info),
+        "builtin_tools": _builtin_tools_payload(info, provider),
         "source": "registry",
+    }
+
+
+# ---------------------------------------------------------------------------
+# Media generation (image / speech / video) -- one endpoint, three kinds
+# ---------------------------------------------------------------------------
+generation_router = APIRouter()
+
+
+class GenerateRequest(BaseModel):
+    kind: Literal["image", "speech", "video"]
+    provider: str
+    model: str
+    configpath: str
+    api_key_name: Optional[str] = None
+    base_url: Optional[str] = None
+    prompt: str
+    voice: Optional[str] = None
+    size: Optional[str] = None
+    seconds: Optional[str] = None
+    extra_body: Optional[dict] = None
+
+
+async def _download_b64(url: str, default_mime: str) -> tuple[str, str]:
+    """Fetch a provider-hosted asset and inline it as base64.
+
+    Generation endpoints return either inline b64 or a short-lived URL; the
+    frontend needs the bytes either way, so the URL is resolved server-side.
+    """
+    async with httpx.AsyncClient(timeout=300) as client:
+        resp = await client.get(url)
+        resp.raise_for_status()
+    mime = resp.headers.get("content-type") or default_mime
+    return base64.b64encode(resp.content).decode("utf-8"), mime
+
+
+def _image_format(mime: str) -> str:
+    return "jpeg" if ("jpeg" in mime or "jpg" in mime) else "png"
+
+
+@generation_router.post("/generate")
+async def generate(req: GenerateRequest):
+    load_dotenv(Path(req.configpath) / ".env")
+
+    model = f"{req.provider}/{req.model}"
+
+    common: dict[str, Any] = {}
+    if req.base_url:
+        common["api_base"] = req.base_url
+    # Only pass an api_key when the configured env var actually resolves --
+    # litellm should fall back to its own env lookup rather than receive "".
+    if req.api_key_name:
+        api_key = os.getenv(req.api_key_name, "")
+        if api_key:
+            common["api_key"] = api_key
+    if req.extra_body:
+        common["extra_body"] = req.extra_body
+
+    try:
+        if req.kind == "image":
+            resp = await litellm.aimage_generation(
+                prompt=req.prompt, model=model, **common
+            )
+            item = resp.data[0]
+            b64 = getattr(item, "b64_json", None)
+            if b64:
+                mime = "image/png"
+            elif getattr(item, "url", None):
+                b64, mime = await _download_b64(item.url, "image/png")
+            else:
+                raise ValueError("image response has neither b64_json nor url")
+            fmt = _image_format(mime)
+
+        elif req.kind == "speech":
+            speech_kwargs: dict[str, Any] = dict(common)
+            speech_kwargs["model"] = model
+            speech_kwargs["input"] = req.prompt
+            if req.voice:
+                speech_kwargs["voice"] = req.voice
+            # HttpxBinaryResponseContent: .content is the raw audio bytes
+            resp = await litellm.aspeech(**speech_kwargs)
+            b64 = base64.b64encode(resp.content).decode("utf-8")
+            mime = resp.headers.get("content-type") or "audio/mp3"
+            fmt = mime.split("/")[1]
+
+        else:  # video
+            video_kwargs: dict[str, Any] = dict(common)
+            video_kwargs["model"] = model
+            video_kwargs["prompt"] = req.prompt
+            if req.seconds:
+                video_kwargs["seconds"] = req.seconds
+            if req.size:
+                video_kwargs["size"] = req.size
+            resp = await litellm.avideo_generation(**video_kwargs)
+            item = resp.data[0]
+            content = getattr(item, "content", None)
+            if isinstance(content, (bytes, bytearray)):
+                b64 = base64.b64encode(bytes(content)).decode("utf-8")
+                mime = "video/mp4"
+            elif getattr(item, "url", None):
+                b64, mime = await _download_b64(item.url, "video/mp4")
+            else:
+                raise ValueError("video response has neither bytes nor url")
+            fmt = mime.split("/")[1]
+
+    except Exception as e:
+        # No retry and no model substitution: a broken generation must be
+        # visible to the caller, not silently swapped for another model.
+        print(f"Generation error [{req.kind} {model}]: {type(e).__name__}: {e}")
+        return JSONResponse(
+            status_code=502,
+            content={"ok": False, "error": f"{type(e).__name__}: {e}"},
+        )
+
+    return {
+        "ok": True,
+        "kind": req.kind,
+        "model": model,
+        "mime": mime,
+        "format": fmt,
+        "b64": b64,
     }
 
 
@@ -411,5 +668,7 @@ def model_capabilities(model: str = Query(..., description="litellm-prefixed mod
             "supports_reasoning": False,
             "supported_modalities": ["text"],
             "supported_endpoints": [],
+            "generation": {"image": False, "speech": False, "video": False},
+            "builtin_tools": [],
             "source": "unknown",
         }

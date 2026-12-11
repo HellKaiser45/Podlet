@@ -13,6 +13,8 @@ export interface Agent {
   skills: string[];
   subAgents: string[];
   thinking?: AgentThinking;
+  /** Provider-executed tools (web_search, …) by name; missing means ON. */
+  builtin_tools?: Record<string, boolean>;
 }
 
 export interface ModelConfig {
@@ -37,6 +39,10 @@ export interface ModelCapabilities {
   supported_modalities: string[];
   supported_endpoints: string[];
   source: "registry" | "unknown";
+  /** Tools the provider runs itself (e.g. web_search, code_interpreter). */
+  builtin_tools: string[];
+  /** Output generation the provider offers for this model. */
+  generation: { image: boolean; speech: boolean; video: boolean };
 }
 
 export interface MCPServerConfig {
@@ -235,6 +241,22 @@ export function otherAgents(): Agent[] {
   return Object.values(agents()).filter((a) => a.agentId !== sel);
 }
 
+/**
+ * The full tool map the gateway should see: every tool the model advertises,
+ * with the agent's explicit choice where it has one. A discovered tool defaults
+ * to ON, so a fresh agent gets the provider tools its model can run.
+ */
+export function effectiveBuiltinTools(
+  agent: Agent | undefined,
+  caps: ModelCapabilities | undefined
+): Record<string, boolean> {
+  const out: Record<string, boolean> = {};
+  for (const tool of caps?.builtin_tools ?? []) {
+    out[tool] = agent?.builtin_tools?.[tool] ?? true;
+  }
+  return out;
+}
+
 // ─── Actions ─────────────────────────────────────────────────────────────────
 
 let debounceTimer: ReturnType<typeof setTimeout> | null = null;
@@ -320,6 +342,20 @@ export async function updateAgentField(
   } else {
     await doSave();
   }
+}
+
+/**
+ * Flips one provider tool and persists the FULL effective map: an absent entry
+ * means "default ON" to the gateway, so sending only the flipped key would make
+ * every other tool silently unset on reload.
+ */
+export async function toggleBuiltinTool(name: string): Promise<void> {
+  const agent = selectedAgent();
+  if (!agent) return;
+
+  const effective = effectiveBuiltinTools(agent, modelCapabilities()[agent.model]);
+  effective[name] = !(effective[name] ?? true);
+  await updateAgentField({ builtin_tools: effective });
 }
 
 export async function renameAgent(newAgentId: string): Promise<boolean> {

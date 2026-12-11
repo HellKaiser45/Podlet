@@ -8,6 +8,17 @@ export type {
   ChatCompletionContentPart,
 } from 'openai/resources/chat/completions'
 
+import type { ChatCompletionContentPart } from 'openai/resources/chat/completions'
+
+/**
+ * A content part the gateway may send to litellm. OpenAI's union has no
+ * `video_url` member, but litellm's Gemini path accepts one, so the union is
+ * widened here once instead of being cast at every call site.
+ */
+export type PodletContentPart =
+  | ChatCompletionContentPart
+  | { type: 'video_url'; video_url: { url: string } }
+
 //==============================
 // CONFIG
 // =============================

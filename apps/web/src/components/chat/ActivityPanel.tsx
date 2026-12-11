@@ -8,6 +8,9 @@ import type { ChatCompletionMessageParam } from "@podlet/types";
 function ToolRow(props: { tool: ToolCall }) {
   const [open, setOpen] = createSignal(false);
   const isDone = () => props.tool.result !== undefined;
+  const isProvider = () => props.tool.name.startsWith('provider:');
+  // The prefix is transport metadata, not part of the tool's name.
+  const displayName = () => isProvider() ? props.tool.name.slice('provider:'.length) : props.tool.name;
 
   const prettyArgs = () => {
     try { return JSON.stringify(JSON.parse(props.tool.args ?? ''), null, 2); }
@@ -33,7 +36,11 @@ function ToolRow(props: { tool: ToolCall }) {
             }`}
         />
         <span class="text-xs font-mono text-base-content/50">fn</span>
-        <span class="font-semibold font-mono">{props.tool.name}</span>
+        <span class="font-semibold font-mono">{displayName()}</span>
+        {/* Provider tools run server-side; the prefix only marks their origin. */}
+        <Show when={isProvider()}>
+          <span class="badge badge-accent badge-xs font-mono text-[10px]">provider</span>
+        </Show>
         <Show when={props.tool.agentId !== mainInstanceId()}>
           <span class="badge badge-ghost badge-xs font-mono text-[10px] text-base-content/40 max-w-[10rem] truncate">
             {props.tool.agentId}
