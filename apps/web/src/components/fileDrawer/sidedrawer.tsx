@@ -2,7 +2,7 @@ import { query, createAsync, revalidate } from "@solidjs/router";
 import { runId } from "../../stores/chat.store";
 import { api, BASE_URL } from "../../utils/api/share.api";
 import FileTree from "./fileTree";
-import { groupFilesByOrigin, downloadFile, downloadFolder } from "../../utils/api/file.api";
+import { groupFilesByOrigin, downloadFile, downloadFolder, deleteFile, updateFileContent } from "../../utils/api/file.api";
 import { createSignal, Show, Suspense, createEffect } from "solid-js";
 import { Marked } from 'marked';
 import { markedHighlight } from "marked-highlight";
@@ -216,9 +216,13 @@ export default function SideDrawer() {
   const handleSave = async () => {
     const c = content();
     if (!c || !runId()) return;
+    // workspace/ is locked for everyone, the agent included. The human UI may
+    // still edit it, but only after saying so out loud.
+    const humanOverride = c.itemId.startsWith("workspace/");
+    if (humanOverride && !window.confirm("Workspace is read-only for the agent. Modify as human?")) return;
     setIsSaving(true);
     try {
-      await api.file({ runid: runId()! })({ fileid: encodeURIComponent(c.itemId) }).patch(editContent());
+      await updateFileContent(runId()!, c.itemId, editContent(), humanOverride);
       await revalidate('content');
       setIsEditing(false);
     } finally {
@@ -229,9 +233,11 @@ export default function SideDrawer() {
   const handleDelete = async () => {
     const c = content();
     if (!c || !runId()) return;
+    const humanOverride = c.itemId.startsWith("workspace/");
+    if (humanOverride && !window.confirm("Workspace is read-only for the agent. Modify as human?")) return;
     setIsDeleting(true);
     try {
-      await api.file({ runid: runId()! })({ fileid: encodeURIComponent(c.itemId) }).delete();
+      await deleteFile(runId()!, c.itemId, humanOverride);
       setSelectedFile(null);
       await revalidate('invoice');
       await revalidate('content');
