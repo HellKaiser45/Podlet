@@ -10,18 +10,112 @@ import { prepareImage } from "./vision";
 import { ChatCompletionContentPart, ChatCompletionUserMessageParam } from "openai/resources.js";
 import { createCanvas } from "@napi-rs/canvas";
 import { getDocument } from "pdfjs-dist/legacy/build/pdf.mjs";
-import { type OfficeContentNode, type HeadingMetadata, type ListMetadata, parseOffice } from 'officeparser'
 import * as fflate from 'fflate';
 import { SerialQueue } from "../utils/serial-queue";
+import { classifyDir, classifyFile, isGitIgnored, approxTokensOf } from "./tree-policy";
 
 const MAX_PDF_PAGES = 20;
 
-const DOCUMENT_EXTENSIONS = new Set([
-  'docx', 'odt', 'rtf',
-  'pptx', 'odp',
-  'xlsx', 'xls', 'ods',
-  'pdf',
+/**
+ * One row of a directory listing. A HEAVY directory (`.out/`, `target/`, ...)
+ * is never expanded: it comes back as a single synthetic entry carrying the
+ * file count and total size so the UI can show and download it as one row.
+ */
+export interface FileEntry extends FileResponse {
+  isDir?: boolean;
+  fileCount?: number;
+  bytes?: number;
+}
+
+/** Token budget for the injected file tree / repository map. */
+const CONTEXT_TREE_BUDGET = 2000;
+
+/** Tree scanning helpers -------------------------------------------------- */
+interface HeavySummary {
+  rel: string;
+  fileCount: number;
+  bytes: number;
+}
+
+interface ScannedFile {
+  rel: string;
+  gitIgnored: boolean;
+}
+
+interface RootTree {
+  text: string;
+  scan: ScanResult | null;
+  /** Top-level names of GITIGNORED entries. NOISE is never named. */
+  ignoredTopNames: string[];
+}
+
+interface ScanResult {
+  files: ScannedFile[];
+  dirs: string[];
+  heavy: HeavySummary[];
+  omittedCount: number;
+  /** Top-level NOISE names hidden from this root, for the omission line. */
+  noiseNames: string[];
+}
+
+/** Above either of these, the context tree becomes a token-budgeted map. */
+const MAP_FILE_THRESHOLD = 2000;
+const MAP_TOKEN_THRESHOLD = 8000;
+
+function formatBytes(bytes: number): string {
+  if (bytes >= 1024 * 1024) return `${Math.round(bytes / (1024 * 1024))} MB`;
+  if (bytes >= 1024) return `${Math.round(bytes / 1024)} KB`;
+  return `${bytes} B`;
+}
+
+/** The one explicit trace of everything a tree level hid. */
+function omittedLine(count: number, names: string[]): string {
+  const named = names.length > 0 ? ` (${[...names].sort().join(", ")})` : "";
+  return `  … ${count} entries omitted${named}`;
+}
+
+/** Recursive count + size for a HEAVY directory, which is never expanded. */
+async function summarizeDir(dir: string): Promise<{ fileCount: number; bytes: number }> {
+  let entries;
+  try {
+    entries = await readdir(dir, { recursive: true, withFileTypes: true });
+  } catch {
+    return { fileCount: 0, bytes: 0 };
+  }
+
+  let fileCount = 0;
+  let bytes = 0;
+  for (const entry of entries) {
+    if (!entry.isFile()) continue;
+    fileCount++;
+    try {
+      bytes += (await stat(join(entry.parentPath, entry.name))).size;
+    } catch { /* vanished mid-scan */ }
+  }
+  return { fileCount, bytes };
+}
+
+/** True when the path exists, whatever it is (file, dir or symlink). */
+async function pathExists(path: string): Promise<boolean> {
+  try {
+    await lstat(path);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+const MANIFEST_NAMES = new Set([
+  "package.json", "Cargo.toml", "pyproject.toml", "pom.xml", "build.gradle",
+  "settings.gradle", "CMakeLists.txt", "Makefile", "go.mod", "Gemfile",
+  "composer.json", "mix.exs",
 ]);
+
+function isManifest(rel: string): boolean {
+  const name = rel.split("/").pop() ?? rel;
+  if (MANIFEST_NAMES.has(name)) return true;
+  return name.endsWith(".sln") || name.endsWith(".csproj");
+}
 
 // ---------------------------------------------------------------------------
 // Path primitives
@@ -204,7 +298,7 @@ async function ensureSymlink(target: string, linkPath: string): Promise<void> {
  * Create the per-run layout:
  *   <podletDir>/runs/<runId>/              (run root, shell cwd)
  *   <podletDir>/runs/<runId>/artifacts/    (real, writable)
- *   <podletDir>/runs/<runId>/workspace/    (real, read-only input dir)
+ *   <podletDir>/runs/<runId>/workspace/    (real; 0755 for the human, read-only for the agent via the tool layer)
  *   <podletDir>/runs/<runId>/skills/<name> -> <podletDir>/skills/<name>
  */
 export async function ensureRunRoot(
@@ -215,7 +309,10 @@ export async function ensureRunRoot(
   const runRoot = runRootPath(podletDir, runId);
   const workspaceRoot = join(runRoot, "workspace");
 
-  await mkdir(workspaceRoot, { recursive: true });
+  // Workspace is group/world writable by mode so the human can delete and edit
+  // files there directly on disk without sudo. It stays read-only FOR THE
+  // AGENT through the tool layer (assertWritableRoot).
+  await mkdir(workspaceRoot, { recursive: true, mode: 0o755 });
   await mkdir(join(runRoot, "artifacts"), { recursive: true });
   await mkdir(join(runRoot, "skills"), { recursive: true });
 
@@ -241,23 +338,18 @@ export async function ensureRunRoot(
     await ensureSymlink(target, join(runRoot, "skills", name));
   }
 
-  // Read-only input: r-x so it stays traversable, but nothing can be created
-  // in it by the shell.
-  try {
-    await chmod(workspaceRoot, 0o555);
-  } catch { /* best effort (filesystem may not support it) */ }
-
   return runRoot;
 }
 
 /**
  * Best-effort writability pre-pass for a deletion.
  *
- * `ensureRunRoot()` and `upload()` lock the per-run `workspace/` tree down to
- * 0o555 (dirs) / 0o444 (files). On POSIX a directory without write permission
- * cannot have entries unlinked from it, so `rm(..., { recursive: true })` fails
- * with EACCES and `force: true` does not help (it only swallows ENOENT).
- * Restoring owner-write on every directory lets the removal proceed.
+ * Legacy safety net: older runs (and anything a tool or the shell may have
+ * chmodded) can contain directories without owner-write permission. On POSIX
+ * such a directory cannot have entries unlinked from it, so
+ * `rm(..., { recursive: true })` fails with EACCES and `force: true` does not
+ * help (it only swallows ENOENT). Restoring owner-write on every directory
+ * lets the removal proceed.
  *
  * Never throws: a missing path, an unsupported filesystem or a single
  * permission error is not a reason to abort a cleanup.
@@ -283,31 +375,6 @@ export class VirtualFileSystem {
   private readonly runId: string;
   private readonly allowedSkills: string[];
   private serialQueue = new SerialQueue();
-
-  private readonly ignoreList = new Set([
-    // Version control
-    ".git", ".svn", ".hg",
-    // Dependencies
-    "node_modules", ".pnp", ".yarn",
-    // Python
-    ".venv", "venv", "__pycache__", ".mypy_cache", ".ruff_cache", ".pytest_cache", "*.egg-info", ".tox",
-    // Build outputs
-    "dist", "build", "out", ".next", ".nuxt", ".svelte-kit", "target", "bin", "obj",
-    // Editors & IDEs
-    ".vscode", ".idea", ".fleet",
-    // Env & secrets
-    ".env", ".env.local", ".env.production", ".env.*",
-    // Lock files
-    "bun.lock", "package-lock.json", "yarn.lock", "pnpm-lock.yaml", "poetry.lock", "Cargo.lock",
-    // OS
-    ".DS_Store", "Thumbs.db",
-    // Misc
-    ".cache", "coverage", ".turbo", "tmp", "temp", "logs",
-  ]);
-
-  private readonly ignoreExtensions = new Set([
-    ".min.js", ".min.css", ".map", ".lock", ".log",
-  ]);
 
   constructor(
     rootDir: string,
@@ -362,20 +429,19 @@ export class VirtualFileSystem {
   // Upload
   // ---------------------------------------------------------------------------
 
+  /**
+   * Store every uploaded file in `dest` as its ORIGINAL bytes.
+   *
+   * Nothing is parsed, converted or decoded here: a .docx stays a .docx, a text
+   * file stays a text file, an .exe stays an .exe. The model is told the file
+   * exists at its virtual path and can read or inspect it with its tools.
+   */
   async upload(input: FileUpload, dest: VirtualRootName = "workspace"): Promise<FileResponse[]> {
     const destRoot = resolveWithin(rootFor(dest, this.virtualContext), ".");
     await mkdir(destRoot, { recursive: true });
-    // Make the destination writable for the duration of the upload; uploads into
-    // the workspace are re-locked at the end.
-    try {
-      await chmod(destRoot, 0o755);
-    } catch { /* best effort */ }
 
-    const writeInto = async (name: string, content: string | ArrayBuffer | Uint8Array) => {
+    const writeInto = async (name: string, content: ArrayBuffer | Uint8Array) => {
       const target = resolveWithin(destRoot, name);
-      try {
-        await chmod(target, 0o644);
-      } catch { /* new file */ }
       await Bun.write(target, content);
       return target;
     };
@@ -386,52 +452,15 @@ export class VirtualFileSystem {
       const safeName = basename(file.name.replace(/\\/g, "/"));
       if (!safeName || safeName === "." || safeName === "..") return null;
 
-      const isPdf = extname(safeName).toLowerCase() === ".pdf";
+      const storedFilename = safeName;
+      await writeInto(storedFilename, buffer);
 
-      let storedFilename: string;
-      let fileType: "text" | "image" = "text";
-
-      if (isPdf) {
-        // Keep the original PDF bytes in the workspace. Rendering happens later,
-        // when the model message is constructed.
-        storedFilename = safeName;
-        await writeInto(storedFilename, buffer);
-      } else {
-        const resolved = await this.resolveAttachment(buffer, file.type, safeName);
-        if (!resolved) {
-          console.warn(`Skipping unsupported file: ${safeName} (${file.type})`);
-          return null;
-        }
-
-        if (resolved.type === "image") {
-          storedFilename = safeName;
-          fileType = "image";
-          await writeInto(storedFilename, buffer);
-        } else if (resolved.type === "text") {
-          storedFilename = safeName;
-          await writeInto(storedFilename, resolved.content);
-        } else {
-          storedFilename = safeName.replace(/\.[^.]+$/, ".md");
-          await writeInto(storedFilename, resolved.content);
-        }
-      }
+      // Display hint only; the bytes are untouched.
+      const fileType: "text" | "image" = file.type.startsWith("image/") ? "image" : "text";
 
       const vpath = `${dest}/${storedFilename}`;
       return { name: storedFilename, vpath, id: vpath, type: fileType };
     }));
-
-    // Workspace is the read-only input root.
-    if (dest === "workspace") {
-      await Promise.all(results.filter(r => r !== null).map(async (r) => {
-        try {
-          const info = await stat(join(destRoot, r!.name));
-          await chmod(join(destRoot, r!.name), info.isDirectory() ? 0o555 : 0o444);
-        } catch { /* best effort */ }
-      }));
-      try {
-        await chmod(destRoot, 0o555);
-      } catch { /* best effort */ }
-    }
 
     return results.filter((r): r is FileResponse => r !== null);
   }
@@ -440,32 +469,43 @@ export class VirtualFileSystem {
   // List files
   // ---------------------------------------------------------------------------
 
-  async listFiles(root: VirtualRootName): Promise<FileResponse[]> {
+  async listFiles(root: VirtualRootName): Promise<FileEntry[]> {
     const realPath = rootFor(root, this.virtualContext);
-
-    let files: string[];
+    let scan: ScanResult;
     try {
-      const entries = await readdir(realPath, { recursive: true, withFileTypes: true });
-      files = entries
-        .filter(entry => entry.isFile())
-        .map(entry => {
-          const relative = entry.parentPath.slice(realPath.length).replace(/^\//, '');
-          return relative ? `${relative}/${entry.name}` : entry.name;
-        });
+      scan = await this.scanRoot(realPath);
     } catch {
       return [];
     }
 
-    return this.filterFiles(files).sort().map(file => {
-      const vpath = `${root}/${file}`;
-      const isImage = /\.(jpg|jpeg|png|gif|webp|svg|bmp)$/i.test(file);
+    const entries: FileEntry[] = scan.files.map(file => {
+      const vpath = `${root}/${file.rel}`;
+      const isImage = /\.(jpg|jpeg|png|gif|webp|svg|bmp)$/i.test(file.rel);
       return {
-        name: file,
+        name: file.rel,
         vpath,
         id: vpath,
         type: isImage ? 'image' as const : 'text' as const,
       };
     });
+
+    // HEAVY directories are listed as one synthetic, downloadable row. The UI
+    // never expands them client-side; gitignored files stay listed here on
+    // purpose — the user may have committed an `.out/`.
+    for (const heavy of scan.heavy) {
+      const vpath = `${root}/${heavy.rel}/`;
+      entries.push({
+        name: `${heavy.rel}/`,
+        vpath,
+        id: vpath,
+        type: 'text' as const,
+        isDir: true,
+        fileCount: heavy.fileCount,
+        bytes: heavy.bytes,
+      });
+    }
+
+    return entries.sort((a, b) => a.name.localeCompare(b.name));
   }
 
   // ---------------------------------------------------------------------------
@@ -531,13 +571,12 @@ export class VirtualFileSystem {
   // ---------------------------------------------------------------------------
 
   /**
-   * `humanOverride` is the human UI's escape hatch for workspace/: the agent
-   * never passes it, and skills/ stays read-only for everyone.
+   * workspace/ and skills/ are read-only through the tools; the human manages
+   * workspace/ directly on disk (runs/<runId>/workspace).
    */
-  private assertWritableRoot(vpath: string, action: string, humanOverride = false): void {
+  private assertWritableRoot(vpath: string, action: string): void {
     const { root } = splitVirtual(vpath);
     if (root === "artifacts") return;
-    if (humanOverride && root === "workspace") return;
     throw new Error(
       `Cannot ${action} to "${root}/" — it is read-only. Use artifacts/ for anything you produce.`,
     );
@@ -546,55 +585,37 @@ export class VirtualFileSystem {
   public async updateFile(
     vpath: string,
     content: string | Blob | ArrayBuffer,
-    humanOverride = false,
   ): Promise<void> {
-    this.assertWritableRoot(vpath, "write", humanOverride);
+    this.assertWritableRoot(vpath, "write");
     const realPath = this.resolveVirtual(vpath);
-
-    if (!humanOverride || splitVirtual(vpath).root !== "workspace") {
-      await Bun.write(realPath, content);
-      return;
-    }
-
-    // workspace/ is locked to 0o555 (dirs) / 0o444 (files) so nobody — agent or
-    // human — can write it. A human edit unlocks the file just long enough to
-    // write it, then restores the same lock upload() puts in place.
-    const dir = dirname(realPath);
-    await chmod(dir, 0o755);
-    try {
-      try {
-        await chmod(realPath, 0o644);
-      } catch { /* new file */ }
-      await Bun.write(realPath, content);
-    } finally {
-      try {
-        await chmod(realPath, 0o444);
-      } catch { /* best effort */ }
-      try {
-        await chmod(dir, 0o555);
-      } catch { /* best effort */ }
-    }
+    await Bun.write(realPath, content);
   }
 
-  public async deleteFile(vpath: string, humanOverride = false): Promise<void> {
-    this.assertWritableRoot(vpath, "delete from", humanOverride);
+  public async deleteFile(vpath: string): Promise<void> {
+    this.assertWritableRoot(vpath, "delete from");
     const realPath = this.resolveVirtual(vpath);
+    await unlink(realPath);
+  }
 
-    if (!humanOverride || splitVirtual(vpath).root !== "workspace") {
-      await unlink(realPath);
-      return;
-    }
+  /**
+   * The HUMAN's own file routes (`/api/file/*`) are the only callers of these
+   * two methods; the agent never reaches them. The agent's tools call
+   * `updateFile` / `deleteFile` above and stay behind `assertWritableRoot`.
+   *
+   * This is the read-only-for-the-agent / writable-for-the-human split the
+   * drawer needs: the agent may not touch `workspace/`, the human owns it and
+   * can edit or delete their own uploads there. Containment is unchanged —
+   * `resolveVirtual` still rejects a path that escapes its root.
+   */
+  public async updateFileAsHuman(
+    vpath: string,
+    content: string | Blob | ArrayBuffer,
+  ): Promise<void> {
+    await Bun.write(this.resolveVirtual(vpath), content);
+  }
 
-    // Unlinking needs write permission on the containing directory, not the file.
-    const dir = dirname(realPath);
-    await chmod(dir, 0o755);
-    try {
-      await unlink(realPath);
-    } finally {
-      try {
-        await chmod(dir, 0o555);
-      } catch { /* best effort */ }
-    }
+  public async deleteFileAsHuman(vpath: string): Promise<void> {
+    await unlink(this.resolveVirtual(vpath));
   }
 
   /**
@@ -679,27 +700,328 @@ export class VirtualFileSystem {
   // Filesystem tree / context
   // ---------------------------------------------------------------------------
 
-  private async getRootTree(root: VirtualRootName): Promise<string> {
+  /**
+   * Walk one root once, classifying as it goes. NOISE is dropped (and counted),
+   * HEAVY is measured but never descended into, everything else is collected.
+   */
+  private async scanRoot(realPath: string): Promise<ScanResult> {
+    const result: ScanResult = {
+      files: [], dirs: [], heavy: [], omittedCount: 0, noiseNames: [],
+    };
+
+    // .gitignore rules only apply to a real repository: a run root with no
+    // `.git` directory has no git semantics to honour, and applying patterns
+    // from a stray .gitignore there would hide files the model should see.
+    const hasGitDir = await pathExists(join(realPath, ".git"));
+    const isIgnored = (rel: string): boolean =>
+      hasGitDir && isGitIgnored(realPath, rel, false);
+
+    const noteNoise = (name: string): void => {
+      if (!result.noiseNames.includes(name)) result.noiseNames.push(name);
+    };
+    const visit = async (dir: string, rel: string): Promise<void> => {
+      let entries;
+      try {
+        entries = await readdir(dir, { withFileTypes: true });
+      } catch {
+        return;
+      }
+
+      for (const entry of entries) {
+        const childRel = rel === "" ? entry.name : `${rel}/${entry.name}`;
+
+        if (entry.isDirectory()) {
+          const kind = classifyDir(entry.name);
+          if (kind === "noise") {
+            result.omittedCount++;
+            noteNoise(childRel.split("/")[0]);
+            continue;
+          }
+          if (kind === "heavy") {
+            const summary = await summarizeDir(join(dir, entry.name));
+            result.heavy.push({ rel: childRel, fileCount: summary.fileCount, bytes: summary.bytes });
+            result.dirs.push(childRel);
+            continue;
+          }
+          result.dirs.push(childRel);
+          await visit(join(dir, entry.name), childRel);
+          continue;
+        }
+
+        if (!entry.isFile()) continue;
+        if (classifyFile(entry.name) === "noise") {
+          result.omittedCount++;
+          noteNoise(childRel.split("/")[0]);
+          continue;
+        }
+        result.files.push({ rel: childRel, gitIgnored: isIgnored(childRel) });
+      }
+    };
+
+    await visit(realPath, "");
+    return result;
+  }
+
+  /**
+   * The context-facing tree for one root.
+   *
+   * Gitignored files are treated as noise here (they stay visible in the UI):
+   * a committed `.out/` is still something the model should discover on demand.
+   */
+  private async buildRootTree(root: VirtualRootName): Promise<RootTree> {
     const realPath = rootFor(root, this.virtualContext);
     const label = `${root}/`;
 
-    let files: string[];
+    let scan: ScanResult;
     try {
-      files = (await readdir(realPath, { recursive: true })) as string[];
+      scan = await this.scanRoot(realPath);
     } catch {
-      return `${label}\n  (empty)`;
+      return { text: `${label}\n  (empty)`, scan: null, ignoredTopNames: [] };
     }
 
-    const filtered = this.filterFiles(files.map(f => String(f)));
-    if (filtered.length === 0) return `${label}\n  (empty)`;
-    return `${label}\n` + filtered.sort().map(f => `  ${root}/${f}`).join("\n");
+    const lines: Array<{ key: string; line: string }> = [];
+    let hiddenCount = scan.omittedCount;
+    // The omission line names what was hidden, as the tree's only trace of it.
+    const hiddenNames: string[] = [...scan.noiseNames];
+    for (const file of scan.files) {
+      if (file.gitIgnored) {
+        hiddenCount++;
+        const top = file.rel.split("/")[0];
+        if (!hiddenNames.includes(top)) hiddenNames.push(top);
+        continue;
+      }
+      lines.push({ key: file.rel, line: `  ${root}/${file.rel}` });
+    }
+
+    for (const heavy of scan.heavy) {
+      lines.push({
+        key: heavy.rel,
+        line: `  ${root}/${heavy.rel}/ (${heavy.fileCount} files, ${formatBytes(heavy.bytes)}) — build output; use read_file/execute_shell to inspect`,
+      });
+    }
+
+    const body = lines
+      .sort((a, b) => a.key.localeCompare(b.key))
+      .map(entry => entry.line);
+
+    if (hiddenCount > 0) {
+      body.push(omittedLine(hiddenCount, hiddenNames));
+    }
+
+    const text = body.length === 0 ? `${label}\n  (empty)` : `${label}\n` + body.join("\n");
+    return { text, scan, ignoredTopNames: hiddenNames };
+  }
+
+  private async getRootTree(root: VirtualRootName): Promise<string> {
+    return (await this.buildRootTree(root)).text;
+  }
+
+  /**
+   * One non-recursive directory level, for the drawer's lazy loading.
+   * NOISE is hidden, HEAVY becomes a single synthetic entry.
+   */
+  public async listTreeLevel(
+    root: VirtualRootName,
+    rel: string,
+    includeIgnored = false,
+    includeNoise = false,
+  ): Promise<FileEntry[]> {
+    const rootDir = await this.realRootOrNull(root);
+    if (rootDir === null) return [];
+    const dir = resolveWithin(rootDir, rel === "" ? "." : rel);
+    let entries;
+    try {
+      entries = await readdir(dir, { withFileTypes: true });
+    } catch {
+      return [];
+    }
+
+    // A stray .gitignore in a non-repository run root has no git semantics;
+    // only honour rules when a real .git directory exists there.
+    const honourGitignore = await pathExists(join(rootDir, ".git"));
+
+    const out: FileEntry[] = [];
+    for (const entry of entries) {
+      const childRel = rel === "" ? entry.name : `${rel}/${entry.name}`;
+      const vpath = `${root}/${childRel}`;
+
+      if (entry.isDirectory()) {
+        const kind = classifyDir(entry.name);
+        if (kind === "noise" && !includeNoise) continue;
+        if (kind === "heavy") {
+          const summary = await summarizeDir(join(dir, entry.name));
+          out.push({
+            name: `${childRel}/`,
+            vpath: `${vpath}/`,
+            id: `${vpath}/`,
+            type: "text",
+            isDir: true,
+            fileCount: summary.fileCount,
+            bytes: summary.bytes,
+          });
+          continue;
+        }
+        if (!includeIgnored && honourGitignore && isGitIgnored(rootDir, childRel, true)) continue;
+        out.push({ name: `${childRel}/`, vpath: `${vpath}/`, id: `${vpath}/`, type: "text", isDir: true });
+        continue;
+      }
+
+      if (!entry.isFile()) continue;
+      if (classifyFile(entry.name) === "noise" && !includeNoise) continue;
+      if (!includeIgnored && honourGitignore && isGitIgnored(rootDir, childRel, false)) continue;
+
+      const isImage = /\.(jpg|jpeg|png|gif|webp|svg|bmp)$/i.test(entry.name);
+      out.push({
+        name: childRel,
+        vpath,
+        id: vpath,
+        type: isImage ? "image" : "text",
+      });
+    }
+
+    return out.sort((a, b) => a.name.localeCompare(b.name));
+  }
+
+  private async realRootOrNull(root: VirtualRootName): Promise<string | null> {
+    try {
+      return resolveWithin(rootFor(root, this.virtualContext), ".");
+    } catch {
+      return null;
+    }
+  }
+
+  /**
+   * Token-budgeted repository map. Detail is binary-searched down from depth 3
+   * so a huge tree still yields a useful, small prompt.
+   */
+  private buildMap(built: Array<{ root: VirtualRootName; tree: RootTree }>): string {
+    const counts = new Map<string, number>();
+    const totalByRoot = new Map<VirtualRootName, number>();
+    const manifests: string[] = [];
+    const heavyLines: string[] = [];
+    let omittedCount = 0;
+    const omittedNames: string[] = [];
+
+    for (const { root, tree } of built) {
+      const scan = tree.scan;
+      if (scan === null) continue;
+
+      let total = scan.files.length;
+      for (const heavy of scan.heavy) {
+        total += heavy.fileCount;
+        heavyLines.push(`  ${root}/${heavy.rel}/ (${heavy.fileCount} files, ${formatBytes(heavy.bytes)})`);
+
+        const segments = heavy.rel.split("/");
+        for (let i = 1; i <= segments.length; i++) {
+          const prefix = segments.slice(0, i).join("/");
+          counts.set(`${root}/${prefix}`, (counts.get(`${root}/${prefix}`) ?? 0) + heavy.fileCount);
+        }
+      }
+      totalByRoot.set(root, total);
+
+      for (const file of scan.files) {
+        if (file.gitIgnored) {
+          omittedCount++;
+          const top = file.rel.split("/")[0];
+          if (!omittedNames.includes(top)) omittedNames.push(top);
+          continue;
+        }
+
+        const segments = file.rel.split("/");
+        for (let i = 1; i <= segments.length; i++) {
+          const prefix = segments.slice(0, i).join("/");
+          counts.set(`${root}/${prefix}`, (counts.get(`${root}/${prefix}`) ?? 0) + 1);
+        }
+
+        if (isManifest(file.rel) && segments.length <= 3) {
+          manifests.push(`  ${root}/${file.rel}`);
+        }
+      }
+
+      omittedCount += scan.omittedCount;
+      for (const name of [...scan.noiseNames, ...tree.ignoredTopNames]) {
+        if (!omittedNames.includes(name)) omittedNames.push(name);
+      }
+    }
+
+    const omitted = omittedCount > 0 ? omittedLine(omittedCount, omittedNames) : null;
+
+    const tail = [
+      ...(heavyLines.length > 0 ? ["Build output (collapsed):", ...heavyLines.sort()] : []),
+      ...(omitted !== null ? [omitted] : []),
+      "Use read_file to read any file and execute_shell (ls, find, grep) to explore further.",
+    ];
+
+    // The context map lists top-level directories plus manifests, nothing
+    // deeper: `counts` already holds a per-prefix file count for every depth.
+    const rootHeaders: string[] = [];
+    const dirLines: string[] = [];
+
+    for (const { root } of built) {
+      const total = totalByRoot.get(root);
+      if (total === undefined) continue;
+      rootHeaders.push(`${root}/ (${total} files)`);
+
+      const topDirs = [...counts.keys()]
+        .filter(key => key.startsWith(`${root}/`))
+        .filter(key => key.slice(root.length + 1).split("/").length === 1)
+        .filter(key => (counts.get(key) ?? 0) > 0)
+        .sort();
+      for (const dir of topDirs) {
+        dirLines.push(`  ${dir} (${counts.get(dir)} files)`);
+      }
+    }
+
+    // Cheap-first ordering: directories, then manifests. A binary search finds
+    // the largest prefix that still fits, so the cap is always used in full.
+    const entries = [...dirLines, ...manifests.sort()];
+    const tailText = tail.join("\n");
+
+    const render = (limit: number): string => {
+      const kept = entries.slice(0, limit);
+      const dropped = entries.length - kept.length;
+      const lines = [
+        ...rootHeaders,
+        ...kept,
+        ...(dropped > 0 ? [`  … ${dropped} directories not listed (token budget)`] : []),
+      ];
+      return [lines.join("\n"), tailText].join("\n");
+    };
+
+    let low = 0;
+    let high = entries.length;
+    while (low < high) {
+      const mid = Math.ceil((low + high) / 2);
+      if (approxTokensOf(render(mid)) <= CONTEXT_TREE_BUDGET) low = mid;
+      else high = mid - 1;
+    }
+
+    return render(low);
   }
 
   public async getContextTree(): Promise<string> {
-    const trees = await Promise.all(
-      (["workspace", "artifacts"] as const).map(s => this.getRootTree(s)),
+    const roots = ["workspace", "artifacts"] as const;
+    const built = await Promise.all(
+      roots.map(async root => ({ root, tree: await this.buildRootTree(root) })),
     );
-    const tree = trees.join("\n\n");
+
+    let entryCount = 0;
+    for (const { tree: rootTree } of built) {
+      const scan = rootTree.scan;
+      if (scan === null) continue;
+      entryCount += scan.files.length;
+      for (const heavy of scan.heavy) entryCount += heavy.fileCount;
+    }
+
+    const tree = built.map(entry => entry.tree.text).join("\n\n");
+
+    // Small repositories keep the complete listing, byte-for-byte. Only a tree
+    // that is large by count OR by rendered size is downgraded to the budgeted
+    // map — and even then the omitted line always says what was cut.
+    const mapMode =
+      entryCount > MAP_FILE_THRESHOLD || approxTokensOf(tree) > MAP_TOKEN_THRESHOLD;
+    const treeSection = mapMode ? this.buildMap(built) : tree;
+
     const installedSkills = this.allowedSkills.join(", ");
 
     const skillsRule = this.allowedSkills.length === 0
@@ -710,10 +1032,18 @@ export class VirtualFileSystem {
       ? `- **skills/** — Read-only, but empty for this run (no assigned skill is installed). Do not read from it.`
       : `- **skills/** — Read-only skill instructions. Installed: ${installedSkills}.`;
 
+    const opening = mapMode
+      ? "You operate inside a per-run directory. The map below is a SUMMARY; the repository is larger than the budget. Files not listed still exist — discover them with the tools."
+      : "You operate inside a per-run directory. The tree below is **complete as of this turn** — it lists every file that existed when this prompt was built. There are no hidden files, no other directories, and no external sources to check.";
+
+    const treeHeading = mapMode
+      ? "## Repository map (large tree — explore with tools)"
+      : "## Complete File Tree";
+
     return `
 <filesystem_context>
 ## Virtual Filesystem
-You operate inside a per-run directory. The tree below is **complete as of this turn** — it lists every file that existed when this prompt was built. There are no hidden files, no other directories, and no external sources to check.
+${opening}
 
 **ABSOLUTE RULES — never violated under any circumstance:**
 1. A file not listed in the tree below **does not exist**. Do not reference it, guess its path, or attempt to access it.
@@ -752,107 +1082,14 @@ Paths are relative and start with a root segment.
 - Correct:   \`artifacts/report.md\`, \`workspace/input.txt\`, \`skills/pdf-tools/SKILL.md\`
 - Incorrect: \`/artifacts/report.md\` ← leading slash, will be rejected
 
-## Complete File Tree
-${tree}
+${treeHeading}
+${treeSection}
 </filesystem_context>`.trim();
   }
 
-  // ---------------------------------------------------------------------------
-  // File filtering
-  // ---------------------------------------------------------------------------
-
-  private filterFiles(files: string[]): string[] {
-    return files.filter(file => {
-      const parts = file.split(/\/|\\/);
-      if (parts.some(part => this.ignoreList.has(part))) return false;
-      if (this.ignoreExtensions.has(extname(file))) return false;
-      return true;
-    });
-  }
-
-  // ---------------------------------------------------------------------------
-  // Attachment resolution
-  // ---------------------------------------------------------------------------
-
-  async getAttachmentCategory(
-    mime: string,
-    filename: string,
-    buffer: ArrayBuffer
-  ): Promise<'image' | 'text' | 'document' | null> {
-    if (mime.startsWith('image/')) return 'image';
-    const ext = filename.split('.').pop()?.toLowerCase() ?? '';
-    if (DOCUMENT_EXTENSIONS.has(ext)) return 'document';
-    try {
-      new TextDecoder('utf-8', { fatal: true }).decode(buffer);
-      return 'text';
-    } catch {
-      return null;
-    }
-  }
-
-  astToMarkdown(nodes: OfficeContentNode[]): string {
-    return nodes.map(node => {
-      switch (node.type) {
-        case 'heading': {
-          const meta = node.metadata as HeadingMetadata | undefined;
-          const level = '#'.repeat(meta?.level ?? 1);
-          return `${level} ${node.text}`;
-        }
-        case 'paragraph':
-          return node.text;
-        case 'list': {
-          const meta = node.metadata as ListMetadata | undefined;
-          const prefix = meta?.listType === 'ordered' ? `${(meta.itemIndex ?? 0) + 1}.` : '-';
-          const indent = '  '.repeat(meta?.indentation ?? 0);
-          return `${indent}${prefix} ${node.text}`;
-        }
-        case 'table': {
-          const rows = (node.children ?? [])
-            .filter(r => r.type === 'row')
-            .map(row =>
-              (row.children ?? [])
-                .filter(c => c.type === 'cell')
-                .map(cell => (cell.text ?? '').replace(/\|/g, '\\|').trim())
-                .join(' | ')
-            );
-          if (rows.length === 0) return '';
-          const separator = rows[0].split(' | ').map(() => '---').join(' | ');
-          return [
-            `| ${rows[0]} |`,
-            `| ${separator} |`,
-            ...rows.slice(1).map(r => `| ${r} |`),
-          ].join('\n');
-        }
-        case 'note':
-          return `> ${node.text}`;
-        default:
-          return node.text ?? '';
-      }
-    })
-      .filter(Boolean)
-      .join('\n\n');
-  }
-
-  async resolveAttachment(
-    buffer: ArrayBuffer,
-    mime: string,
-    filename: string
-  ): Promise<
-    | { type: 'image'; content: ArrayBuffer }
-    | { type: 'text'; content: string }
-    | { type: 'document'; content: string }
-    | null
-  > {
-    const category = await this.getAttachmentCategory(mime, filename, buffer);
-    switch (category) {
-      case 'image': return { type: 'image', content: buffer };
-      case 'text': return { type: 'text', content: new TextDecoder().decode(buffer) };
-      case 'document': {
-        const ast = await parseOffice(Buffer.from(buffer));
-        return { type: 'text', content: this.astToMarkdown(ast.content) };
-      }
-      case null: return null;
-    }
+  /** Rough token count of a rendered tree, exported for the tree test. */
+  public approxTokensOf(tree: string): number {
+    return approxTokensOf(tree);
   }
 
   // ---------------------------------------------------------------------------
@@ -946,7 +1183,27 @@ ${tree}
           });
         }
       } else {
-        parts.push({ type: "text", text: await file.text() });
+        // Valid UTF-8 text is inlined so small text files stay readable in
+        // context. Anything else becomes a notice: the bytes are already in the
+        // workspace verbatim, so the model can read or inspect it itself.
+        const bytes = new Uint8Array(await file.arrayBuffer());
+        let text: string | null = null;
+        try {
+          text = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+        } catch {
+          text = null;
+        }
+
+        if (text !== null) {
+          parts.push({ type: "text", text });
+        } else {
+          // The model cannot see these bytes natively and the gateway does not
+          // parse them, so tell it the file exists and where. The bytes are
+          // already in the workspace verbatim: its tools can read them.
+          const name = vpath.split("/").filter(Boolean).pop() ?? vpath;
+          const mime = file.type || "application/octet-stream";
+          parts.push({ type: "text", text: `[ATTACHED] ${name} — ${vpath} (${mime})` });
+        }
       }
     }
 
@@ -962,7 +1219,8 @@ ${tree}
   // ---------------------------------------------------------------------------
 
   async deleteFolder(runid: string) {
-    // workspace/ is chmodded read-only, which blocks unlinking its entries.
+    // Some directories may be read-only (older runs, shell-created); unlock
+    // them so the recursive removal cannot fail with EACCES.
     await makeTreeRemovable(runRootPath(this.rootDir, runid));
     await rm(runRootPath(this.rootDir, runid), { recursive: true, force: true });
     // Legacy layout from before the run-root refactor.

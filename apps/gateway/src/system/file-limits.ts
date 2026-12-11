@@ -1,26 +1,27 @@
-import { extname } from "node:path";
-
 /**
  * The one place where upload limits are defined.
  *
- * These numbers are derived from the parsing branches in `sandbox.ts`
- * (`getAttachmentCategory` / `resolveAttachment` / `generateContentBlock`):
+ * Contract: **every** file type is accepted. The file is stored in the run's
+ * `workspace/` as its original bytes, whatever it is (image, PDF, office
+ * document, plain text, executable, archive, font, unknown binary). The model
+ * is told the file exists at that path and can read or inspect it with its
+ * tools.
  *
- *  - `document` extensions are exactly `DOCUMENT_EXTENSIONS` (the formats
- *    handed to `officeparser`), minus `pdf`, which has its own branch.
- *  - `pdf` is capped by pdfjs rendering: a PDF becomes one image part per page
- *    and `MAX_PDF_PAGES` bounds the page count, not the bytes.
- *  - `image` mimes are exactly what `prepareImage` / `see_image` accept, and
- *    20MB is the cap `prepareFileContext` already applies.
- *  - `text` is everything else: the file is decoded as strict UTF-8, so
- *    "accepted" means "decodes as UTF-8", not "has a known extension".
- *  - `deny` is the hard floor: formats the gateway cannot parse at all and
- *    that no branch above would accept.
+ * The only two rejections are:
+ *
+ *  - an **empty** file (`byteLength === 0`), and
+ *  - a file **over `maxBytes`**, the single enforced cap.
+ *
+ * There is no extension-based rejection of any kind.
+ *
+ * `categories[].maxBytes` is kept as an *informational* per-category hint the
+ * web app may display; it is not enforced. The enforced cap is `maxBytes`.
  *
  * The web app has no limits of its own — it fetches this structure from
  * `/api/files/limits` and validates against it.
  */
 export const FILE_LIMITS = {
+  maxBytes: 200 * 1024 * 1024,
   categories: {
     text: {
       maxBytes: 10 * 1024 * 1024,
@@ -43,73 +44,23 @@ export const FILE_LIMITS = {
       mimes: ["image/png", "image/jpeg", "image/webp", "image/gif"],
     },
   },
-  deny: {
-    extensions: [
-      "exe", "dll", "so", "bin", "wasm", "class", "pyc",
-      "zip", "tar", "gz", "7z", "rar", "iso",
-      "sqlite", "db",
-      "ttf", "otf", "woff", "woff2",
-      "psd", "blend", "fbx", "glb",
-    ],
-    reason: "binary, not parseable",
-  },
   maxBytesDefault: 10 * 1024 * 1024,
 } as const;
 
 export type FileLimits = typeof FILE_LIMITS;
 
-const DENY_EXTENSIONS = new Set<string>(FILE_LIMITS.deny.extensions);
-const DOCUMENT_EXTENSIONS = new Set<string>(FILE_LIMITS.categories.document.extensions);
-const IMAGE_EXTENSIONS = new Set<string>(["png", "jpg", "jpeg", "webp", "gif"]);
-
-/** Lowercase extension without the dot, or "" when the name has none. */
-export function extensionOf(filename: string): string {
-  return extname(filename).toLowerCase().replace(/^\./, "");
-}
-
 /**
- * True for a type some gateway branch can actually parse: an office document,
- * a PDF, or an image. These are allowed to contain binary bytes.
+ * Operational guard for the upload route. Every file type is accepted; the
+ * payload is only rejected when it is empty or larger than the single enforced
+ * cap. Returns a human-readable reason when the upload must be rejected, or
+ * null when it may proceed.
  */
-export function isParseableExtension(ext: string): boolean {
-  return ext === "pdf" || DOCUMENT_EXTENSIONS.has(ext) || IMAGE_EXTENSIONS.has(ext);
-}
-
-export function isDeniedExtension(ext: string): boolean {
-  return DENY_EXTENSIONS.has(ext);
-}
-
-function isValidUtf8(bytes: Uint8Array): boolean {
-  try {
-    new TextDecoder("utf-8", { fatal: true }).decode(bytes);
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-/**
- * Magic-byte guard for the upload route.
- *
- * A null byte in the first 4KB means the payload is binary. That is fine for a
- * format a real branch parses (PNG/JPEG/PDF/office all contain nulls) and it is
- * the deny-list's whole point; everything else must still decode as UTF-8 or it
- * would be stored as mojibake text. Returns a human-readable reason when the
- * upload must be rejected, or null when it may proceed.
- */
-export function checkUploadBytes(bytes: Uint8Array, filename: string): string | null {
-  const head = bytes.subarray(0, 4096);
-  if (!head.includes(0)) return null;
-
-  const ext = extensionOf(filename);
-  const label = ext ? `.${ext}` : `"${filename}"`;
-
-  if (isDeniedExtension(ext)) {
-    return `${label} is ${FILE_LIMITS.deny.reason}`;
-  }
-  if (isParseableExtension(ext)) return null;
-  if (!isValidUtf8(bytes)) {
-    return `${label} is binary and not valid UTF-8; it is neither a parseable document, a PDF nor an image`;
+export function checkUploadBytes(bytes: Uint8Array): string | null {
+  if (bytes.byteLength === 0) return "empty file";
+  if (bytes.byteLength > FILE_LIMITS.maxBytes) {
+    const limitMb = (FILE_LIMITS.maxBytes / 1024 / 1024).toFixed(0);
+    const sizeMb = (bytes.byteLength / 1024 / 1024).toFixed(1);
+    return `file is ${sizeMb}MB — over the ${limitMb}MB limit`;
   }
   return null;
 }

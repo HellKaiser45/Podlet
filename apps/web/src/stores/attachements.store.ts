@@ -8,13 +8,13 @@ import type { Attachment } from "../types/files";
 // fetches them once and validates against whatever the gateway reports.
 
 export interface FileLimits {
+  maxBytes: number;
   categories: {
     text: { maxBytes: number; extensions: string; policy: string };
     document: { maxBytes: number; extensions: string[] };
     pdf: { maxBytes: number };
     image: { maxBytes: number; mimes: string[] };
   };
-  deny: { extensions: string[]; reason: string };
   maxBytesDefault: number;
 }
 
@@ -64,51 +64,23 @@ loadFileLimits().catch((err) => {
 
 // ─── Validation ─────────────────────────────────────────────────────────────
 
-const IMAGE_EXTENSIONS = new Set(["png", "jpg", "jpeg", "webp", "gif"]);
+type Category = "text" | "image";
 
-type Category = "text" | "document" | "pdf" | "image";
-
-function extensionOf(name: string): string {
-  const idx = name.lastIndexOf(".");
-  return idx <= 0 ? "" : name.slice(idx + 1).toLowerCase();
+function categoryOf(file: File): Category {
+  return file.type.startsWith("image/") ? "image" : "text";
 }
 
-function categoryOf(file: File, limits: FileLimits): Category {
-  const ext = extensionOf(file.name);
-  if (limits.categories.image.mimes.includes(file.type) || IMAGE_EXTENSIONS.has(ext)) {
-    return "image";
-  }
-  if (ext === "pdf") return "pdf";
-  if (limits.categories.document.extensions.includes(ext)) return "document";
-  // Unknown extension and not denied: text-first. The gateway decodes it as
-  // UTF-8 or rejects it with a clear error.
-  return "text";
-}
-
-function maxBytesFor(category: Category, limits: FileLimits): number {
-  switch (category) {
-    case "document": return limits.categories.document.maxBytes;
-    case "pdf": return limits.categories.pdf.maxBytes;
-    case "image": return limits.categories.image.maxBytes;
-    case "text": return limits.categories.text.maxBytes;
-  }
-}
-
-/** Throws with a human-readable reason when the file may not be uploaded. */
+/**
+ * Throws with a human-readable reason when the file may not be uploaded.
+ *
+ * Every file type is accepted; the only rejection is size over the gateway's
+ * single enforced cap.
+ */
 function assertWithinLimits(file: File, limits: FileLimits): void {
-  const ext = extensionOf(file.name);
-
-  // Deny-list by extension first: it overrides every category.
-  if (ext !== "" && limits.deny.extensions.includes(ext)) {
-    throw new Error(`"${file.name}" is ${limits.deny.reason} (.${ext})`);
-  }
-
-  const category = categoryOf(file, limits);
-  const maxBytes = maxBytesFor(category, limits);
-  if (file.size > maxBytes) {
+  if (file.size > limits.maxBytes) {
     throw new Error(
       `"${file.name}" is ${(file.size / 1024 / 1024).toFixed(1)}MB — over the ` +
-      `${(maxBytes / 1024 / 1024).toFixed(0)}MB ${category} limit`,
+      `${(limits.maxBytes / 1024 / 1024).toFixed(0)}MB limit`,
     );
   }
 }
@@ -156,7 +128,7 @@ export async function processFile(files: File[]) {
 
     const newFile: Attachment = {
       name: uniqueName(file.name),
-      type: categoryOf(file, limits) === "image" ? "image" : "text",
+      type: categoryOf(file) === "image" ? "image" : "text",
       file,
     };
 
