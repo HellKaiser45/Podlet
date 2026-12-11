@@ -25,6 +25,10 @@ DONE
 [x] XS     tsconfig: downlevelIteration masked semantic pass (TS5101)   tsconfig.json
 [x] XS     skills-routes imports default-only module as named           skills-routes.ts
 [X] XS     officeparser imported but declared in no package.json        gateway/package.json
+[x] P1 S   execute_shell: Landlock write-jail + shell guard               landlock.ts jail_launcher.ts shell_guard.ts
+[x] P1 XS  tool calls execute on finish_reason=stop (GLM-style proxies)   chat-loop.ts
+[x] P1 XS  subagent final text passed verbatim, not JSON.stringify        agents-as-tools.ts
+[x] P1 S   web: append-only tool timeline + text routed by instance       chat.store.ts ActivityPanel.tsx
 
 VFS  (done)
 -----------
@@ -73,6 +77,10 @@ CONTEXT ECONOMY
 P0  M    context compaction: drop oldest turns when over budget           new
            -- none exists today; images in history are now unbounded
 P1  M    token/usage accounting per msg + per run + per subagent          agent_client.ts
+           -- TODO (owner: hellkaiser, will redo himself). Reference impl
+              lives on feat/llm-switcher-migration: db_usage_client.ts,
+              drizzle 0005 (llm_usage table), GET /history/:runid/usage.
+              On dev, capture from litellm usage chunks, not AI-SDK parts.
 P1  M    kill tree injection; add glob + grep tools                       sandbox.ts
 P2  S    read_file offset/limit + truncation notice                       core_tools.ts
 P2  XS   delete response cache from core.py                               core.py
