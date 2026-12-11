@@ -157,6 +157,23 @@ export type AgentStreamEvent =
   | { type: "chunk"; chunk: LiteLLMStreamedChunk }
   | { type: "error"; error: string; error_type?: string };
 
+/** Per-model capabilities derived from litellm's model registry (~GET /api/models/capabilities) */
+export interface Capabilities {
+  model: string;
+  provider: string;
+  max_input_tokens: number | null;
+  max_output_tokens: number | null;
+  supports_vision: boolean;
+  supports_audio_input: boolean;
+  supports_audio_output: boolean;
+  supports_pdf_input: boolean;
+  supports_video_input: boolean;
+  supports_reasoning: boolean;
+  supported_modalities: string[];
+  supported_endpoints: string[];
+  source: "registry" | "unknown";
+}
+
 /** ~/.podelet/models.json */
 export interface ModelConfig {
   provider: string;
