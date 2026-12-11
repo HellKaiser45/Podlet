@@ -5,15 +5,64 @@ export interface TreeNode {
   type: 'folder' | 'file';
   id?: string;
   fileType?: 'text' | 'image';
+  /** A synthetic directory row (HEAVY build output): never expanded client-side. */
+  isDir?: boolean;
+  fileCount?: number;
+  bytes?: number;
+  /** Real folder whose children were not delivered with this level. */
+  unloaded?: boolean;
   children: TreeNode[];
 }
 
-export function buildFileTree(files: { name: string; vpath: string; id: string; type: 'text' | 'image' }[]): TreeNode[] {
+export interface FileItemLike {
+  name: string;
+  vpath: string;
+  id: string;
+  type: 'text' | 'image';
+  isDir?: boolean;
+  fileCount?: number;
+  bytes?: number;
+}
+
+export function buildFileTree(files: FileItemLike[]): TreeNode[] {
   const root: TreeNode[] = [];
 
   for (const file of files) {
     const segments = file.name.split('/').filter(Boolean);
     let currentLevel = root;
+
+    // A synthetic directory row (HEAVY build output) is a leaf folder: it
+    // carries counts and size and has no children to build.
+    if (file.isDir) {
+      const last = segments.length - 1;
+      for (let i = 0; i < last; i++) {
+        const segment = segments[i];
+        let folder = currentLevel.find(n => n.type === 'folder' && n.name === segment);
+        if (!folder) {
+          folder = {
+            name: segment,
+            fullPath: segments.slice(0, i + 1).join('/'),
+            vpath: '',
+            type: 'folder',
+            children: [],
+          };
+          currentLevel.push(folder);
+        }
+        currentLevel = folder.children;
+      }
+      currentLevel.push({
+        name: segments[last] ?? file.name,
+        fullPath: segments.join('/'),
+        vpath: file.vpath,
+        type: 'folder',
+        id: file.id,
+        isDir: true,
+        fileCount: file.fileCount,
+        bytes: file.bytes,
+        children: [],
+      });
+      continue;
+    }
 
     for (let i = 0; i < segments.length; i++) {
       const segment = segments[i];
@@ -60,6 +109,11 @@ function sortTree(nodes: TreeNode[]): TreeNode[] {
     }
     return node;
   });
+}
+
+/** `<root>/<fullPath>` for a folder node, the id used by the gateway routes. */
+export function folderVPath(root: string, fullPath: string): string {
+  return `${root}/${fullPath}`;
 }
 
 export function searchTree(nodes: TreeNode[], query: string): TreeNode[] {

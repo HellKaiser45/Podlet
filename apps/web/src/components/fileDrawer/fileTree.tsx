@@ -1,14 +1,26 @@
-import { createSignal, createMemo, For, Show } from "solid-js";
+import { createSignal, createMemo, createEffect, For, Show } from "solid-js";
 import { buildFileTree, searchTree, countFiles, type TreeNode } from "../../utils/file-tree";
 
-type FileItem = { name: string; vpath: string; id: string; type: 'text' | 'image' };
+export type FileItem = {
+  name: string;
+  vpath: string;
+  id: string;
+  type: 'text' | 'image';
+  isDir?: boolean;
+  fileCount?: number;
+  bytes?: number;
+};
 
 type FileTreeProps = {
+  /** Which virtual root this tree shows: `workspace` or `artifacts`. */
+  root: 'workspace' | 'artifacts';
   files: FileItem[];
   selectedId: string | null;
   onSelectFile: (file: FileItem) => void;
   onDownloadFile: (file: { id: string; name: string }) => void;
   onDownloadFolder: (folder: { fullPath: string; name: string }) => void;
+  /** Fetch ONE directory level. Rejects on failure: the row then says so. */
+  onExpandFolder: (vpath: string, showIgnored: boolean) => Promise<FileItem[]>;
 };
 
 function FileIconSvg() {
@@ -49,18 +61,38 @@ function DownloadIcon() {
   );
 }
 
+function humanBytes(bytes?: number): string {
+  if (bytes === undefined) return '';
+  if (bytes >= 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+  if (bytes >= 1024) return `${Math.round(bytes / 1024)} KB`;
+  return `${bytes} B`;
+}
+
 function TreeNodeItem(props: {
   node: TreeNode;
   depth: number;
   selectedId: string | null;
   expandedFolders: Set<string>;
+  expandedChildren: Map<string, TreeNode[]>;
+  loading: Set<string>;
+  failures: Set<string>;
   onSelectFile: (file: FileItem) => void;
   onDownloadFile: (file: { id: string; name: string }) => void;
   onDownloadFolder: (folder: { fullPath: string; name: string }) => void;
-  onToggleFolder: (path: string) => void;
+  onToggleFolder: (node: TreeNode) => void;
 }) {
   const isExpanded = () => props.expandedFolders.has(props.node.fullPath);
   const isSelected = () => props.node.type === 'file' && props.node.id === props.selectedId;
+
+  // A synthetic HEAVY row has nothing to expand. A real folder whose children
+  // were not delivered with its level is expanded lazily.
+  const canExpand = () => props.node.type === 'folder' && !props.node.isDir;
+
+  const children = () => {
+    const loaded = props.expandedChildren.get(props.node.fullPath);
+    if (loaded !== undefined) return loaded;
+    return props.node.children;
+  };
 
   return (
     <>
@@ -74,7 +106,7 @@ function TreeNodeItem(props: {
         }}
         onClick={() => {
           if (props.node.type === 'folder') {
-            props.onToggleFolder(props.node.fullPath);
+            props.onToggleFolder(props.node);
           } else if (props.node.id) {
             props.onSelectFile({
               name: props.node.name,
@@ -86,12 +118,21 @@ function TreeNodeItem(props: {
         }}
       >
         <Show when={props.node.type === 'folder'}>
-          <span class={`transition-transform duration-150 text-[10px] ${isExpanded() ? 'rotate-90' : ''}`} style={{ display: 'inline-block' }}>
-            ▸
-          </span>
+          <Show when={canExpand()} fallback={<span class="w-3 shrink-0 text-[10px] text-base-content/20">·</span>}>
+            <span class={`transition-transform duration-150 text-[10px] ${isExpanded() ? 'rotate-90' : ''}`} style={{ display: 'inline-block' }}>
+              ▸
+            </span>
+          </Show>
           <FolderIconSvg />
           <span class="truncate flex-1">{props.node.name}</span>
-          <span class="text-[9px] text-base-content/30 mr-1">{countFiles([props.node])}</span>
+          <Show
+            when={props.node.isDir}
+            fallback={<span class="text-[9px] text-base-content/30 mr-1">{countFiles([props.node])}</span>}
+          >
+            <span class="text-[9px] font-mono text-base-content/30 mr-1">
+              {props.node.fileCount ?? 0} · {humanBytes(props.node.bytes)}
+            </span>
+          </Show>
           <button
             class="opacity-0 group-hover:opacity-100 text-base-content/40 hover:text-primary transition-opacity"
             onClick={(e) => {
@@ -124,13 +165,32 @@ function TreeNodeItem(props: {
       </div>
 
       <Show when={props.node.type === 'folder' && isExpanded()}>
-        <For each={props.node.children}>
+        <Show when={props.loading.has(props.node.fullPath)}>
+          <div
+            class="text-[9px] font-mono text-base-content/30 py-0.5"
+            style={{ "padding-left": `${(props.depth + 1) * 16 + 8}px` }}
+          >
+            loading…
+          </div>
+        </Show>
+        <Show when={props.failures.has(props.node.fullPath)}>
+          <div
+            class="text-[9px] font-mono text-error/60 py-0.5"
+            style={{ "padding-left": `${(props.depth + 1) * 16 + 8}px` }}
+          >
+            failed to load
+          </div>
+        </Show>
+        <For each={children()}>
           {(child) => (
             <TreeNodeItem
               node={child}
               depth={props.depth + 1}
               selectedId={props.selectedId}
               expandedFolders={props.expandedFolders}
+              expandedChildren={props.expandedChildren}
+              loading={props.loading}
+              failures={props.failures}
               onSelectFile={props.onSelectFile}
               onDownloadFile={props.onDownloadFile}
               onDownloadFolder={props.onDownloadFolder}
@@ -146,17 +206,100 @@ function TreeNodeItem(props: {
 export default function FileTree(props: FileTreeProps) {
   const [searchQuery, setSearchQuery] = createSignal("");
   const [expandedFolders, setExpandedFolders] = createSignal<Set<string>>(new Set());
+  const [expandedChildren, setExpandedChildren] = createSignal<Map<string, TreeNode[]>>(new Map());
+  const [loadingFolders, setLoadingFolders] = createSignal<Set<string>>(new Set());
+  const [failedFolders, setFailedFolders] = createSignal<Set<string>>(new Set());
+  const [showIgnored, setShowIgnored] = createSignal(false);
+  const [rootFiles, setRootFiles] = createSignal<FileItem[] | null>(null);
+  const [rootError, setRootError] = createSignal<string | null>(null);
 
-  const tree = createMemo(() => buildFileTree(props.files));
+  const sourceFiles = () => rootFiles() ?? props.files;
+
+  const tree = createMemo(() => buildFileTree(sourceFiles()));
   const filteredTree = createMemo(() => searchTree(tree(), searchQuery()));
 
-  const toggleFolder = (path: string) => {
-    setExpandedFolders(prev => {
+  const markExpanded = (path: string, set: (updater: (prev: Set<string>) => Set<string>) => void) => {
+    set(prev => {
       const next = new Set(prev);
-      if (next.has(path)) next.delete(path);
-      else next.add(path);
+      next.add(path);
       return next;
     });
+  };
+
+  /**
+   * Fetch one level of the current root. `rel` is relative to the root
+   * ("" = the root itself); the gateway route wants `<root>/<rel>`.
+   */
+  const fetchLevel = async (rel: string, ignored: boolean): Promise<FileItem[]> => {
+    const vpath = rel === "" ? `${props.root}/` : `${props.root}/${rel}`;
+    return props.onExpandFolder(vpath, ignored);
+  };
+
+  /**
+   * The drawer only ever fetches the top level up front; every folder below is
+   * fetched on expand. Re-runs when the root or the toggle changes.
+   */
+  createEffect(() => {
+    const ignored = showIgnored();
+    void props.root;
+    setExpandedChildren(new Map<string, TreeNode[]>());
+    setExpandedFolders(new Set<string>());
+    setFailedFolders(new Set<string>());
+    setRootError(null);
+
+    fetchLevel("", ignored).then(
+      (entries) => setRootFiles(entries),
+      (e: unknown) => {
+        // Surfaced, never swallowed: the tree shows why it is empty.
+        setRootFiles(null);
+        setRootError(e instanceof Error ? e.message : String(e));
+      },
+    );
+  });
+
+  const toggleFolder = async (node: TreeNode) => {
+    if (node.isDir) return;
+
+    if (expandedFolders().has(node.fullPath)) {
+      setExpandedFolders(prev => {
+        const next = new Set(prev);
+        next.delete(node.fullPath);
+        return next;
+      });
+      return;
+    }
+
+    markExpanded(node.fullPath, setExpandedFolders);
+
+    // Children already present (delivered with the level, or cached) need no fetch.
+    if (node.children.length > 0 || node.unloaded === false) return;
+    if (expandedChildren().has(node.fullPath)) return;
+
+    setLoadingFolders(prev => new Set(prev).add(node.fullPath));
+    try {
+      const entries = await fetchLevel(node.fullPath, showIgnored());
+      const built = buildFileTree(entries);
+      setExpandedChildren(prev => new Map(prev).set(node.fullPath, built));
+      setFailedFolders(prev => {
+        const next = new Set(prev);
+        next.delete(node.fullPath);
+        return next;
+      });
+    } catch (e) {
+      console.error('Failed to load folder:', node.fullPath, e);
+      setFailedFolders(prev => new Set(prev).add(node.fullPath));
+      setExpandedFolders(prev => {
+        const next = new Set(prev);
+        next.delete(node.fullPath);
+        return next;
+      });
+    } finally {
+      setLoadingFolders(prev => {
+        const next = new Set(prev);
+        next.delete(node.fullPath);
+        return next;
+      });
+    }
   };
 
   const expandAll = () => {
@@ -187,6 +330,13 @@ export default function FileTree(props: FileTreeProps) {
         />
         <button
           class="text-[9px] font-mono text-base-content/30 hover:text-primary transition-colors px-1"
+          onClick={() => setShowIgnored(prev => !prev)}
+          title="Show ignored and noise entries (node_modules, .git, gitignored)"
+        >
+          ignored: {showIgnored() ? 'on' : 'off'}
+        </button>
+        <button
+          class="text-[9px] font-mono text-base-content/30 hover:text-primary transition-colors px-1"
           onClick={expandAll}
           title="Expand all"
         >
@@ -202,28 +352,37 @@ export default function FileTree(props: FileTreeProps) {
       </div>
 
       <div class="flex-1 overflow-y-auto overflow-x-hidden">
-        <Show
-          when={filteredTree().length > 0}
-          fallback={
-            <div class="text-[10px] font-mono text-base-content/25 text-center py-4">
-              {searchQuery() ? 'no matches' : 'empty'}
-            </div>
-          }
-        >
-          <For each={filteredTree()}>
-            {(node) => (
-              <TreeNodeItem
-                node={node}
-                depth={0}
-                selectedId={props.selectedId}
-                expandedFolders={expandedFolders()}
-                onSelectFile={props.onSelectFile}
-                onDownloadFile={props.onDownloadFile}
-                onDownloadFolder={props.onDownloadFolder}
-                onToggleFolder={toggleFolder}
-              />
-            )}
-          </For>
+        <Show when={rootError() === null} fallback={
+          <div class="text-[10px] font-mono text-error/60 text-center py-4 px-2 break-words">
+            could not list {props.root}/: {rootError()}
+          </div>
+        }>
+          <Show
+            when={filteredTree().length > 0}
+            fallback={
+              <div class="text-[10px] font-mono text-base-content/25 text-center py-4">
+                {searchQuery() ? 'no matches' : 'empty'}
+              </div>
+            }
+          >
+            <For each={filteredTree()}>
+              {(node) => (
+                <TreeNodeItem
+                  node={node}
+                  depth={0}
+                  selectedId={props.selectedId}
+                  expandedFolders={expandedFolders()}
+                  expandedChildren={expandedChildren()}
+                  loading={loadingFolders()}
+                  failures={failedFolders()}
+                  onSelectFile={props.onSelectFile}
+                  onDownloadFile={props.onDownloadFile}
+                  onDownloadFolder={props.onDownloadFolder}
+                  onToggleFolder={toggleFolder}
+                />
+              )}
+            </For>
+          </Show>
         </Show>
       </div>
     </div>
