@@ -1,5 +1,24 @@
 import { type Component, createSignal, Show, For } from "solid-js";
-import { selectedAgent, models, updateAgentField } from "../../stores/agent-builder.store";
+import {
+  selectedAgent,
+  models,
+  modelCapabilities,
+  updateAgentField,
+  type ModelCapabilities,
+} from "../../stores/agent-builder.store";
+
+/** Capability flags rendered as tiny uppercase mono badges. */
+function capabilityBadges(caps: Record<string, ModelCapabilities> | undefined, name: string) {
+  const c = caps?.[name];
+  if (!c) return [];
+  const out: string[] = [];
+  if (c.supports_vision) out.push("vision");
+  if (c.supports_audio_input) out.push("audio");
+  if (c.supports_pdf_input) out.push("pdf");
+  if (c.supports_video_input) out.push("video");
+  if (c.supports_reasoning) out.push("reasoning");
+  return out;
+}
 
 const ModelSelector: Component = () => {
   const [open, setOpen] = createSignal(false);
@@ -49,7 +68,16 @@ const ModelSelector: Component = () => {
                 }`}
               >
                 <div class="font-bold">{config.model}</div>
-                <div class="text-[10px] text-base-content/40">{config.provider}</div>
+                <div class="text-[10px] text-base-content/40 flex items-center gap-1 flex-wrap">
+                  <span>{config.provider}</span>
+                  <For each={capabilityBadges(modelCapabilities(), name)}>
+                    {(cap) => (
+                      <span class="uppercase tracking-wide text-[9px] px-1 border border-base-content/20 text-base-content/50">
+                        {cap}
+                      </span>
+                    )}
+                  </For>
+                </div>
               </button>
             )}
           </For>
