@@ -1,9 +1,10 @@
 import type { ChatCompletionChunk, ChatCompletionMessage, ChatCompletionMessageToolCall } from 'openai/resources/chat/completions';
-import type { AgentRequest, AgentStreamEvent, LiteLLMStreamedChunk, ThinkingAnthropic, LiteLLMDelta, LiteLLMMessage } from './types';
+import type { AgentRequest, AgentStreamEvent, LiteLLMStreamedChunk, ThinkingAnthropic, LiteLLMDelta, LiteLLMMessage, ProviderToolEvent } from './types';
 import AppContainer from './runtime';
 import { getCoreToolDefinitions } from './tools/core/core_tools';
 import { VirtualFileSystem } from './system/sandbox';
 import { hydrateVisionHistory } from './system/vision-hydrate';
+import { generationModels, getCapabilities } from './system/capabilities';
 
 export class AgentClient {
   private readonly streamEndpoint = '/chat/stream'
@@ -16,14 +17,30 @@ export class AgentClient {
   private async buildRequest(agentId: string, history: LiteLLMMessage[], vfileSystem: VirtualFileSystem): Promise<AgentRequest> {
     const agent = this.appContainer.agentManager.agents[agentId];
     const model = this.appContainer.modelManager.models[agent.model];
+    // Which generation tools to advertise depends on whether a configured model
+    // can actually serve that kind, so it is resolved before building the list.
+    const [imageGeneration, speechGeneration, videoGeneration, caps] = await Promise.all([
+      generationModels(this.appContainer, 'image').then(l => l.length > 0),
+      generationModels(this.appContainer, 'speech').then(l => l.length > 0),
+      generationModels(this.appContainer, 'video').then(l => l.length > 0),
+      getCapabilities(this.appContainer, agent.model),
+    ]);
+
     const tools = [
       ...this.appContainer.mcpManager.getTools(agent.mcps || []),
-      ...getCoreToolDefinitions(),
+      ...getCoreToolDefinitions({
+        generation: { image: imageGeneration, speech: speechGeneration, video: videoGeneration },
+      }),
       ...await this.appContainer.agentToolsManager.getAgentAsToolDefinition(agent.subAgents || []),
     ];
 
     const visionEnabled = this.appContainer.initConfig.vision?.enabled !== false;
-    const gatedTools = visionEnabled
+    // A model that positively reports no vision must not be offered see_image,
+    // because the tool would only inject images it cannot read. Unknown
+    // capabilities (null) keep the tool: hiding what the model may well support
+    // is the worse failure.
+    const capabilitiesAllowVision = caps === null || caps.supports_vision !== false;
+    const gatedTools = visionEnabled && capabilitiesAllowVision
       ? tools
       : tools.filter((tool: any) => tool?.function?.name !== 'see_image');
 
@@ -53,10 +70,11 @@ export class AgentClient {
       history: hydrated as AgentRequest['history'],
       tools: cleanedTools.length > 0 ? cleanedTools : undefined,
       response_format: agent.response_format,
+      builtin_tools: agent.builtin_tools,
     }
   }
 
-  async *chatStream(agentId: string, history: LiteLLMMessage[], vfileSystem: VirtualFileSystem): AsyncGenerator<LiteLLMStreamedChunk, void, unknown> {
+  async *chatStream(agentId: string, history: LiteLLMMessage[], vfileSystem: VirtualFileSystem): AsyncGenerator<LiteLLMStreamedChunk | ProviderToolEvent, void, unknown> {
     const request = await this.buildRequest(agentId, history, vfileSystem)
     const baseUrl = this.appContainer.initConfig.llmApiUrl.replace(/\/$/, '');
     const url = baseUrl + this.streamEndpoint;
@@ -120,6 +138,17 @@ export class AgentClient {
             ? ` [${event.error_type}]`
             : "";
           throw new Error(errorMessage + errorType);
+        }
+
+        // A provider-executed tool (e.g. web_search) reports its citations in a
+        // dedicated event; it carries no choices, so it is yielded as-is.
+        if (typedEvent.type === "provider_tool") {
+          const providerEvent = event as ProviderToolEvent;
+          if (typeof providerEvent.name !== "string" || !Array.isArray(providerEvent.citations)) {
+            throw new Error("Agent Server Error: invalid provider_tool SSE event");
+          }
+          yield providerEvent;
+          continue;
         }
 
         if (typedEvent.type !== "chunk" || !("chunk" in event) || !event.chunk) {

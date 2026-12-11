@@ -17,9 +17,16 @@ function capabilityBadges(caps: Record<string, ModelCapabilities> | undefined, n
   if (c.supports_pdf_input) out.push("pdf");
   if (c.supports_video_input) out.push("video");
   if (c.supports_reasoning) out.push("reasoning");
+  // Output generation is a separate axis from input support: a model can take
+  // images without being able to make them.
+  if (c.generation?.image) out.push("image-gen");
+  if (c.generation?.speech) out.push("speech-gen");
+  if (c.generation?.video) out.push("video-gen");
+  // Provider-side tools are listed as-is; there is no local catalogue to map
+  // them to a friendlier label.
+  for (const tool of c.builtin_tools ?? []) out.push(tool);
   return out;
 }
-
 const ModelSelector: Component = () => {
   const [open, setOpen] = createSignal(false);
 

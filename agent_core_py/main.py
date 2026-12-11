@@ -5,12 +5,19 @@ from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 from typing import Literal, Optional, List
 
-from core import AgentConstructor, AgentRequest, LLMConfig, capabilities_router
+from core import (
+    AgentConstructor,
+    AgentRequest,
+    LLMConfig,
+    capabilities_router,
+    generation_router,
+)
 from openai.types.chat import ChatCompletionFunctionTool
 
 app = FastAPI()
 
 app.include_router(capabilities_router)
+app.include_router(generation_router)
 
 app.add_middleware(
     CORSMiddleware,
@@ -34,6 +41,8 @@ class WebChatRequest(BaseModel):
     api_key_name: Optional[str] = None
     reasoning_effort: Optional[Literal["low", "medium", "high", "none"]] = None
     response_format: Optional[dict] = None
+    # Provider-executed tools to enable (web_search / code_interpreter).
+    builtin_tools: Optional[dict[str, bool]] = None
 
 
 @app.post("/chat/stream")
@@ -51,6 +60,7 @@ async def chat_stream(req: WebChatRequest):
         api_key_name=req.api_key_name,
         reasoning_effort=req.reasoning_effort,
         base_url=req.base_url,
+        builtin_tools=req.builtin_tools,
     )
 
     agent_params = AgentRequest(
@@ -67,9 +77,16 @@ async def chat_stream(req: WebChatRequest):
     async def event_generator():
         try:
             # We pass the history from the request to run_streaming
-            async for chunk in agent.run_streaming(req.history):
+            async for item in agent.run_streaming(req.history):
                 # LiteLLM's chunk is a Pydantic model; model_dump_json is standard
-                event_data = json.dumps({"type": "chunk", "chunk": chunk.model_dump()})
+                # Provider-executed tools (web search) come through as plain
+                # dicts describing the tool call rather than a model chunk, so
+                # they are forwarded as their own SSE event for the UI.
+                if isinstance(item, dict) and item.get("type") == "provider_tool":
+                    yield f"data: {json.dumps(item)}\n\n"
+                    continue
+                # LiteLLM's chunk is a Pydantic model; model_dump_json is standard
+                event_data = json.dumps({"type": "chunk", "chunk": item.model_dump()})
                 yield f"data: {event_data}\n\n"
 
         except Exception as e:

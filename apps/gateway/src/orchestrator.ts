@@ -4,6 +4,7 @@ import AppContainer from "./runtime";
 import { AgentStackFrame, RunAgentInput, UserDecision, ExecutionContext, AgentState, LiteLLMMessage, DEFAULT_MAX_ITERATIONS } from "./types";
 import { randomUUIDv7 } from "bun";
 import { VirtualFileSystem } from "./system/sandbox";
+import { getCapabilities } from "./system/capabilities";
 
 
 function detectnewleaf(input: AgentStackFrame): boolean {
@@ -107,7 +108,13 @@ export class AgentOrchestrator {
   private async startNewExecution(input: RunAgentInput) {
     if (!input.message) { throw new Error('We are trying to start a new execution but a message is missing from the input') }
     const start = new VirtualFileSystem(this.appContainer.initConfig.podletDir, input.runId)
-    const blocks = await start.generateContentBlock(input.attachmentIds ?? [], input.message)
+    // Attachment rendering depends on what the agent's model can actually take
+    // in, so the model is resolved to its capabilities before the first turn.
+    const caps = await getCapabilities(
+      this.appContainer,
+      this.appContainer.agentManager.agents[input.agentId]?.model,
+    )
+    const blocks = await start.generateContentBlock(input.attachmentIds ?? [], input.message, caps)
 
     const frame = await this.initFrame(input.agentId, blocks, input.runId)
     const context: ExecutionContext = {

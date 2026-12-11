@@ -64,10 +64,18 @@ loadFileLimits().catch((err) => {
 
 // ─── Validation ─────────────────────────────────────────────────────────────
 
-type Category = "text" | "image";
+type Category = "text" | "image" | "audio" | "video";
 
+/**
+ * The label decides which native part the bubble renders and which streams the
+ * gateway may forward natively; it never gates the upload — unrecognised mimes
+ * fall through to "text" and the gateway routes them to the workspace.
+ */
 function categoryOf(file: File): Category {
-  return file.type.startsWith("image/") ? "image" : "text";
+  if (file.type.startsWith("image/")) return "image";
+  if (file.type.startsWith("audio/")) return "audio";
+  if (file.type.startsWith("video/")) return "video";
+  return "text";
 }
 
 /**
@@ -128,7 +136,7 @@ export async function processFile(files: File[]) {
 
     const newFile: Attachment = {
       name: uniqueName(file.name),
-      type: categoryOf(file) === "image" ? "image" : "text",
+      type: categoryOf(file),
       file,
     };
 

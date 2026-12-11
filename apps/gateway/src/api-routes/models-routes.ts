@@ -1,82 +1,21 @@
 import { Elysia, t } from 'elysia';
 import AppContainer from '../runtime';
-import type { Capabilities } from '../types';
+import {
+  fetchCapabilities,
+  getAllCapabilities,
+  litellmModelId,
+} from '../system/capabilities';
 
-// ===========================
-// Capabilities (litellm registry discovery, cached 10 min)
-// ===========================
+// The capabilities cache, the litellm id mapping and the discovery fetch live in
+// system/capabilities.ts so the agent path can share them; these routes are
+// only the HTTP surface over that module.
 const CAPABILITIES_TTL_MS = 10 * 60 * 1000;
 
-const unknownCapabilities = (modelId: string): Capabilities => ({
-  model: modelId,
-  provider: 'unknown',
-  max_input_tokens: null,
-  max_output_tokens: null,
-  supports_vision: false,
-  supports_audio_input: false,
-  supports_audio_output: false,
-  supports_pdf_input: false,
-  supports_video_input: false,
-  supports_reasoning: false,
-  supported_modalities: ['text'],
-  supported_endpoints: [],
-  source: 'unknown',
-});
-
-async function fetchCapabilities(
-  container: AppContainer,
-  modelId: string,
-): Promise<Capabilities> {
-  // Same base-URL convention as AgentClient: llmApiUrl points at the Python service.
-  const baseUrl = (container.initConfig.llmApiUrl ?? '').replace(/\/$/, '');
-  try {
-    const res = await fetch(
-      `${baseUrl}/capabilities?model=${encodeURIComponent(modelId)}`,
-      { headers: { Accept: 'application/json' } },
-    );
-    if (!res.ok) return unknownCapabilities(modelId);
-    return (await res.json()) as Capabilities;
-  } catch {
-    return unknownCapabilities(modelId);
-  }
-}
-
-/** litellm-prefixed id for a configured model (e.g. `openai/gpt-4o`). */
-function litellmModelId(container: AppContainer, name: string): string {
-  const config = container.modelManager.load(name);
-  if (!config) return name;
-  return `${config.provider}/${config.model}`;
-}
-
 function capabilitiesCache(container: AppContainer) {
-  const cache = new Map<string, { at: number; value: Capabilities }>();
+  const cache = new Map<string, { at: number; value: Awaited<ReturnType<typeof fetchCapabilities>> }>();
   const owner = container as AppContainer & { __capabilitiesCache?: typeof cache };
   if (!owner.__capabilitiesCache) owner.__capabilitiesCache = cache;
   return owner.__capabilitiesCache;
-}
-
-async function getAllCapabilities(
-  container: AppContainer,
-  refresh: boolean,
-): Promise<Record<string, Capabilities>> {
-  const cache = capabilitiesCache(container);
-  const now = Date.now();
-  const result: Record<string, Capabilities> = {};
-
-  await Promise.all(
-    Object.keys(container.modelManager.models).map(async (name) => {
-      const cached = cache.get(name);
-      if (!refresh && cached && now - cached.at < CAPABILITIES_TTL_MS) {
-        result[name] = cached.value;
-        return;
-      }
-      const value = await fetchCapabilities(container, litellmModelId(container, name));
-      cache.set(name, { at: Date.now(), value });
-      result[name] = value;
-    }),
-  );
-
-  return result;
 }
 
 export default function modelsRoutes(container: AppContainer) {

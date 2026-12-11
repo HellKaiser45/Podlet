@@ -7,12 +7,17 @@ import { prepareImage, normaliseMime, type PreparedImage } from '../../system/vi
 import { visionCache } from '../../system/vision-cache';
 import { probeLandlock, type LandlockStatus } from '../../system/landlock';
 import { checkShellCommand } from '../../system/shell_guard';
+import { generationModels } from '../../system/capabilities';
+// Type-only: importing the container value here would create a runtime cycle
+// (runtime -> routes -> tools -> runtime).
+import type AppContainer from '../../runtime';
 
 interface ITool {
   name: string;
   definition: ChatCompletionTool;
   execute(args: Record<string, unknown>): Promise<unknown>;
   setVfs?(vfs: VirtualFileSystem): void;
+  setContainer?(container: AppContainer): void;
 }
 
 // Extensions that read_file refuses. Binary content is unreadable as text and
@@ -756,8 +761,258 @@ class SeeImageTool implements ITool {
 }
 
 // ---------------------------------------------------------------------------
+// Generation tools (image / speech / video via the Python /generate route)
+// ---------------------------------------------------------------------------
+
+export type GenerationKind = 'image' | 'speech' | 'video';
+
+/** Which generation kinds the configured models can serve. */
+export interface GenerationFlags {
+  image: boolean;
+  speech: boolean;
+  video: boolean;
+}
+
+/** Result shape the model sees for a successful generation. */
+interface GenerationToolResult {
+  ok: true;
+  path: string;
+  mime: string;
+  bytes: number;
+  model: string;
+  artifacts: Array<{ path: string; mime: string }>;
+}
+
+interface GenerationResponseOk {
+  ok: true;
+  kind: string;
+  model: string;
+  mime: string;
+  format: string;
+  b64: string;
+}
+
+function optionalString(args: Record<string, unknown>, key: string): string | undefined {
+  const value = args[key];
+  return typeof value === 'string' && value.trim() !== '' ? value.trim() : undefined;
+}
+
+/**
+ * Shared body for the three generation tools: they differ only in `kind`, the
+ * tool schema and which optional arguments they forward. Everything else —
+ * model resolution, the POST, decoding and the VFS write — is identical, so it
+ * lives here once.
+ */
+abstract class GenerationTool implements ITool {
+  abstract readonly name: string;
+  abstract readonly definition: ChatCompletionTool;
+  protected abstract readonly kind: GenerationKind;
+
+  private vfs?: VirtualFileSystem;
+  private container?: AppContainer;
+
+  setVfs(vfs: VirtualFileSystem) { this.vfs = vfs; }
+  setContainer(container: AppContainer) { this.container = container; }
+
+  /** Kind-specific optional body fields (voice / size / seconds). */
+  protected abstract extraBody(args: Record<string, unknown>): Record<string, unknown>;
+
+  async execute(args: Record<string, unknown>): Promise<GenerationToolResult> {
+    if (!this.vfs) throw new Error('VirtualFileSystem not initialized');
+    const container = this.container;
+    if (!container) throw new Error('AppContainer not initialized');
+
+    const prompt = typeof args.prompt === 'string' ? args.prompt.trim() : '';
+    if (prompt === '') throw new Error('Missing required argument: prompt');
+
+    // Which models can serve this kind is a capability question, not a
+    // configured-list question: ask the same registry the UI reads.
+    const available = await generationModels(container, this.kind);
+    const requested = optionalString(args, 'model') ?? null;
+    if (requested !== null && !available.includes(requested)) {
+      throw new Error(`model "${requested}" is not configured for ${this.kind} generation`);
+    }
+
+    const modelName = requested ?? available[0];
+    if (!modelName) {
+      throw new Error(`no configured model supports ${this.kind} generation`);
+    }
+
+    const config = container.modelManager.load(modelName);
+    if (!config) throw new Error(`model "${modelName}" is not configured`);
+
+    const body = {
+      kind: this.kind,
+      provider: config.provider,
+      model: config.model,
+      configpath: container.initConfig.podletDir,
+      api_key_name: config.api_key_name,
+      base_url: config.base_url,
+      prompt,
+      ...this.extraBody(args),
+    };
+
+    const baseUrl = (container.initConfig.llmApiUrl ?? '').replace(/\/$/, '');
+    const response = await fetch(`${baseUrl}/generate`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(body),
+    });
+
+    const payload = await response.json() as GenerationResponseOk | { ok: false; error?: string };
+
+    if (!response.ok || payload.ok !== true) {
+      const reason = 'error' in payload && typeof payload.error === 'string'
+        ? payload.error
+        : `HTTP ${response.status}`;
+      throw new Error(`Generation failed: ${reason}`);
+    }
+
+    const bytes = Buffer.from(payload.b64, 'base64');
+    // The service reports the container format it actually produced, which is
+    // the only reliable source for the extension.
+    const ext = payload.format || this.kind;
+    const target = optionalString(args, 'path') ?? `artifacts/generated/${this.kind}-${Date.now()}.${ext}`;
+
+    await this.vfs.updateFile(
+      target,
+      bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer,
+    );
+
+    return {
+      ok: true,
+      path: target,
+      mime: payload.mime,
+      bytes: bytes.byteLength,
+      model: payload.model,
+      artifacts: [{ path: target, mime: payload.mime }],
+    };
+  }
+}
+
+class GenerateImageTool extends GenerationTool {
+  readonly name = 'generate_image';
+  protected readonly kind = 'image' as const;
+
+  readonly definition: ChatCompletionTool = {
+    type: 'function',
+    function: {
+      name: 'generate_image',
+      description: [
+        'Generate an image from a text prompt with a configured image model.',
+        'Use when the user asks for a picture, artwork, a photo-style image or a diagram.',
+        'Returns { ok, path, mime, bytes, model, artifacts }; the image is written under artifacts/.',
+        'The result is NOT shown to you — call see_image if you need to look at it.',
+      ].join('\n'),
+      parameters: {
+        type: 'object',
+        properties: {
+          prompt: { type: 'string', description: 'What to generate.' },
+          model: {
+            type: 'string',
+            description: 'configured model to use; defaults to the first configured model that supports this',
+          },
+          path: {
+            type: 'string',
+            description: 'Optional relative path under artifacts/; default artifacts/generated/<kind>-<timestamp>.<ext>',
+          },
+          size: { type: 'string', description: 'Optional size hint, e.g. 1024x1024.' },
+          seconds: { type: 'string', description: 'Optional duration hint.' },
+        },
+        required: ['prompt'],
+      },
+    },
+  };
+
+  protected extraBody(args: Record<string, unknown>): Record<string, unknown> {
+    return { size: optionalString(args, 'size'), seconds: optionalString(args, 'seconds') };
+  }
+}
+
+class GenerateSpeechTool extends GenerationTool {
+  readonly name = 'generate_speech';
+  protected readonly kind = 'speech' as const;
+
+  readonly definition: ChatCompletionTool = {
+    type: 'function',
+    function: {
+      name: 'generate_speech',
+      description: [
+        'Generate spoken audio from a text prompt with a configured text-to-speech model.',
+        'Returns { ok, path, mime, bytes, model, artifacts }; the audio is written under artifacts/.',
+        'The audio is NOT played or shown to you — do not try to transcribe it yourself.',
+      ].join('\n'),
+      parameters: {
+        type: 'object',
+        properties: {
+          prompt: { type: 'string', description: 'The text to speak.' },
+          model: {
+            type: 'string',
+            description: 'configured model to use; defaults to the first configured model that supports this',
+          },
+          path: {
+            type: 'string',
+            description: 'Optional relative path under artifacts/; default artifacts/generated/<kind>-<timestamp>.<ext>',
+          },
+          voice: { type: 'string', description: 'Optional voice name.' },
+        },
+        required: ['prompt'],
+      },
+    },
+  };
+
+  protected extraBody(args: Record<string, unknown>): Record<string, unknown> {
+    return { voice: optionalString(args, 'voice') };
+  }
+}
+
+class GenerateVideoTool extends GenerationTool {
+  readonly name = 'generate_video';
+  protected readonly kind = 'video' as const;
+
+  readonly definition: ChatCompletionTool = {
+    type: 'function',
+    function: {
+      name: 'generate_video',
+      description: [
+        'Generate a short video from a text prompt with a configured video model.',
+        'Returns { ok, path, mime, bytes, model, artifacts }; the video is written under artifacts/.',
+        'The video is NOT shown to you — it exists as a file the user can play.',
+      ].join('\n'),
+      parameters: {
+        type: 'object',
+        properties: {
+          prompt: { type: 'string', description: 'What the video should show.' },
+          model: {
+            type: 'string',
+            description: 'configured model to use; defaults to the first configured model that supports this',
+          },
+          path: {
+            type: 'string',
+            description: 'Optional relative path under artifacts/; default artifacts/generated/<kind>-<timestamp>.<ext>',
+          },
+          size: { type: 'string', description: 'Optional size hint.' },
+          seconds: { type: 'string', description: 'Optional duration hint.' },
+        },
+        required: ['prompt'],
+      },
+    },
+  };
+
+  protected extraBody(args: Record<string, unknown>): Record<string, unknown> {
+    return { size: optionalString(args, 'size'), seconds: optionalString(args, 'seconds') };
+  }
+}
+
+// ---------------------------------------------------------------------------
 // CoreToolsManager
 // ---------------------------------------------------------------------------
+
+// Every agent gets these six tools whatever the model can do. The generation
+// tools are added on top, only when a configured model can serve that kind.
+const CORE_TOOL_NAMES = [
+  'read_file', 'execute_shell', 'write_file', 'apply_diff', 'stage_files', 'see_image',
+];
 
 export class CoreToolsManager {
   private readonly tools: Map<string, ITool>;
@@ -770,16 +1025,26 @@ export class CoreToolsManager {
   private readonly applyDiffTool = new ApplyDiffTool();
   private readonly stageFilesTool = new StageFilesTool();
   private readonly seeImageTool = new SeeImageTool();
+  private readonly generateImageTool = new GenerateImageTool();
+  private readonly generateSpeechTool = new GenerateSpeechTool();
+  private readonly generateVideoTool = new GenerateVideoTool();
 
-  constructor(virtualFileSystem?: VirtualFileSystem) {
-    // Always register ALL tools so getToolDefinitions() works without VFS
+  constructor(
+    virtualFileSystem?: VirtualFileSystem,
+    options: { container?: AppContainer } = {},
+  ) {
+    // Always register ALL tools so an execute() can never miss a tool that a
+    // definition list offered; which DEFINITIONS are advertised is decided in
+    // getToolDefinitions().
     const allTools: ITool[] = [
       this.readFileTool, this.shellTool, this.writeFileTool,
       this.applyDiffTool, this.stageFilesTool, this.seeImageTool,
+      this.generateImageTool, this.generateSpeechTool, this.generateVideoTool,
     ];
     this.tools = new Map(allTools.map(tool => [tool.name, tool]));
 
     if (virtualFileSystem) this.setVirtualFileSystem(virtualFileSystem);
+    if (options.container) this.setContainer(options.container);
   }
 
   /**
@@ -793,8 +1058,24 @@ export class CoreToolsManager {
     }
   }
 
+  /** Inject the container the generation tools need before they execute. */
+  setContainer(container: AppContainer): void {
+    for (const tool of this.tools.values()) {
+      tool.setContainer?.(container);
+    }
+  }
+
   isCoreTool(toolName: string): boolean { return this.tools.has(toolName); }
-  getToolDefinitions(): ChatCompletionTool[] { return [...this.tools.values()].map(t => t.definition); }
+
+  getToolDefinitions(opts?: { generation?: GenerationFlags }): ChatCompletionTool[] {
+    const names = new Set<string>(CORE_TOOL_NAMES);
+    if (opts?.generation?.image) names.add('generate_image');
+    if (opts?.generation?.speech) names.add('generate_speech');
+    if (opts?.generation?.video) names.add('generate_video');
+    return [...this.tools.values()]
+      .filter(tool => names.has(tool.name))
+      .map(tool => tool.definition);
+  }
 
   async execute(
     toolName: string,
@@ -858,14 +1139,11 @@ export class CoreToolsManager {
   }
 }
 
-let cachedDefinitions: ChatCompletionTool[] | null = null;
-
 /**
- * Tool schemas for the current core tool set. Definitions do not depend on a
- * VFS, so they are built once instead of constructing a throwaway
- * CoreToolsManager on every request.
+ * Tool schemas for the current core tool set. Definitions cannot be cached:
+ * which ones are advertised now depends on the generation flags, so they are
+ * built per call.
  */
-export function getCoreToolDefinitions(): ChatCompletionTool[] {
-  cachedDefinitions ??= new CoreToolsManager().getToolDefinitions();
-  return cachedDefinitions;
+export function getCoreToolDefinitions(opts?: { generation?: GenerationFlags }): ChatCompletionTool[] {
+  return new CoreToolsManager().getToolDefinitions(opts);
 }
