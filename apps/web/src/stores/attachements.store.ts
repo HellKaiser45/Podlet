@@ -1,72 +1,170 @@
 import { createSignal } from "solid-js";
 import type { Attachment } from "../types/files";
 
+// ─── Limits ─────────────────────────────────────────────────────────────────
+//
+// The gateway owns these numbers (/api/files/limits, derived from what its
+// parsing branches actually accept). The web app keeps no copy of its own: it
+// fetches them once and validates against whatever the gateway reports.
 
+export interface FileLimits {
+  categories: {
+    text: { maxBytes: number; extensions: string; policy: string };
+    document: { maxBytes: number; extensions: string[] };
+    pdf: { maxBytes: number };
+    image: { maxBytes: number; mimes: string[] };
+  };
+  deny: { extensions: string[]; reason: string };
+  maxBytesDefault: number;
+}
 
-export const ALLOWED_MIME_TYPES = {
-  image: ["image/png", "image/jpeg", "image/gif", "image/webp"],
-  text: [
-    "text/plain", "text/markdown", "text/csv", "text/html",
-    "text/css", "text/javascript", "text/typescript",
-    "application/json", "application/xml",
-    "application/javascript", "application/typescript",
-  ],
-};
+const BASE = (import.meta.env.VITE_API_URL ?? "http://localhost:3000") + "/api";
 
-export const ALLOWED_EXTENSIONS = new Set([
-  "js", "jsx", "ts", "tsx", "html", "css", "scss", "sass", "less",
-  "py", "rb", "php", "go", "rs", "java", "kt", "swift", "cs",
-  "lua", "sh", "bash", "zsh", "fish", "ps1",
-  "json", "yaml", "yml", "toml", "env", "ini", "cfg",
-  "xml", "csv", "sql",
-  "md", "mdx", "txt", "rst", "pdf",
-  "c", "cpp", "h", "hpp", "zig", "ex", "exs", "erl",
-  "r", "jl", "dart", "scala", "clj",
-]);
+const [fileLimits, setFileLimits] = createSignal<FileLimits | null>(null);
+const [attachmentError, setAttachmentError] = createSignal<string | null>(null);
 
-export const MAX_FILE_SIZE = 10 * 1024 * 1024;
+let limitsRequest: Promise<FileLimits> | null = null;
+
+async function fetchFileLimits(): Promise<FileLimits> {
+  const res = await fetch(BASE + "/files/limits");
+  if (!res.ok) {
+    throw new Error(`Could not load upload limits from the gateway (HTTP ${res.status})`);
+  }
+  return (await res.json()) as FileLimits;
+}
+
+/**
+ * The gateway's limits, fetched once. A failure is thrown, never swallowed:
+ * without them there is no correct way to validate an upload.
+ */
+export async function loadFileLimits(): Promise<FileLimits> {
+  const cached = fileLimits();
+  if (cached) return cached;
+
+  if (limitsRequest === null) {
+    limitsRequest = fetchFileLimits().then(
+      (limits) => {
+        setFileLimits(limits);
+        limitsRequest = null;
+        return limits;
+      },
+      (err) => {
+        limitsRequest = null;
+        throw err;
+      },
+    );
+  }
+  return limitsRequest;
+}
+
+// Store init, same as the other stores loading their config on import.
+loadFileLimits().catch((err) => {
+  setAttachmentError(err instanceof Error ? err.message : String(err));
+});
+
+// ─── Validation ─────────────────────────────────────────────────────────────
+
+const IMAGE_EXTENSIONS = new Set(["png", "jpg", "jpeg", "webp", "gif"]);
+
+type Category = "text" | "document" | "pdf" | "image";
+
+function extensionOf(name: string): string {
+  const idx = name.lastIndexOf(".");
+  return idx <= 0 ? "" : name.slice(idx + 1).toLowerCase();
+}
+
+function categoryOf(file: File, limits: FileLimits): Category {
+  const ext = extensionOf(file.name);
+  if (limits.categories.image.mimes.includes(file.type) || IMAGE_EXTENSIONS.has(ext)) {
+    return "image";
+  }
+  if (ext === "pdf") return "pdf";
+  if (limits.categories.document.extensions.includes(ext)) return "document";
+  // Unknown extension and not denied: text-first. The gateway decodes it as
+  // UTF-8 or rejects it with a clear error.
+  return "text";
+}
+
+function maxBytesFor(category: Category, limits: FileLimits): number {
+  switch (category) {
+    case "document": return limits.categories.document.maxBytes;
+    case "pdf": return limits.categories.pdf.maxBytes;
+    case "image": return limits.categories.image.maxBytes;
+    case "text": return limits.categories.text.maxBytes;
+  }
+}
+
+/** Throws with a human-readable reason when the file may not be uploaded. */
+function assertWithinLimits(file: File, limits: FileLimits): void {
+  const ext = extensionOf(file.name);
+
+  // Deny-list by extension first: it overrides every category.
+  if (ext !== "" && limits.deny.extensions.includes(ext)) {
+    throw new Error(`"${file.name}" is ${limits.deny.reason} (.${ext})`);
+  }
+
+  const category = categoryOf(file, limits);
+  const maxBytes = maxBytesFor(category, limits);
+  if (file.size > maxBytes) {
+    throw new Error(
+      `"${file.name}" is ${(file.size / 1024 / 1024).toFixed(1)}MB — over the ` +
+      `${(maxBytes / 1024 / 1024).toFixed(0)}MB ${category} limit`,
+    );
+  }
+}
+
+// ─── Attachments ────────────────────────────────────────────────────────────
 
 export const [attachments, setAttachments] = createSignal<Attachment[]>([]);
 
+export { attachmentError, setAttachmentError };
 
-export function processFile(files: File[]) {
+function uniqueName(name: string): string {
+  if (!attachments().some(a => a.name === name)) return name;
+
+  const dot = name.lastIndexOf(".");
+  const ext = dot > 0 ? name.slice(dot) : "";
+  const base = name.slice(0, name.length - ext.length);
+
+  let candidate = name;
+  let counter = 1;
+  while (attachments().some(a => a.name === candidate)) {
+    candidate = `${base} (${counter})${ext}`;
+    counter++;
+  }
+  return candidate;
+}
+
+/**
+ * Validate and attach the picked files. Files that fail validation are not
+ * substituted or silently dropped — they are reported through
+ * `attachmentError`; a failure to load the limits throws.
+ */
+export async function processFile(files: File[]) {
+  setAttachmentError(null);
+  const limits = await loadFileLimits();
+
+  const rejected: string[] = [];
 
   for (const file of files) {
-    if (file.size > MAX_FILE_SIZE) {
-      console.warn(`File ${file.name} exceeds 10MB limit (${(file.size / 1024 / 1024).toFixed(1)}MB)`);
+    try {
+      assertWithinLimits(file, limits);
+    } catch (err) {
+      rejected.push(err instanceof Error ? err.message : String(err));
       continue;
     }
 
-    let filetype: "text" | "image" = "text"
-    if (file.type.startsWith("image/")) filetype = "image"
-
     const newFile: Attachment = {
-      name: file.name,
-      type: filetype,
-      file: file
-    }
+      name: uniqueName(file.name),
+      type: categoryOf(file, limits) === "image" ? "image" : "text",
+      file,
+    };
 
-    if (attachments().some(a => a.name === file.name)) {
-      const ext = file.name.includes('.') ? '.' + file.name.split('.').pop() : '';
-      const base = file.name.replace(ext, '');
-      let newName = file.name;
-      let counter = 1;
-      while (attachments().some(a => a.name === newName)) {
-        newName = `${base} (${counter})${ext}`;
-        counter++;
-      }
-      const renamedFile: Attachment = {
-        name: newName,
-        type: filetype,
-        file: file,
-      };
-      setAttachments(prev => [...prev, renamedFile]);
-    } else {
-      setAttachments(prev => [...prev, newFile]);
-    }
+    setAttachments(prev => [...prev, newFile]);
   }
+
+  if (rejected.length > 0) setAttachmentError(rejected.join(" · "));
 }
 
 export const removeAttachment = (name: string) =>
   setAttachments(prev => prev.filter(a => a.name !== name));
-

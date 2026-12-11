@@ -2,6 +2,7 @@ import { join, extname, dirname, basename, resolve, sep } from "path";
 import { realpathSync } from "node:fs";
 import {
   readdir, unlink, mkdir, rm, stat, rename, copyFile, chmod, symlink, lstat, readlink,
+  open,
 } from "node:fs/promises";
 import type { FileResponse, FileUpload } from "../types";
 import SkillsManager from "./skills";
@@ -32,8 +33,6 @@ const DOCUMENT_EXTENSIONS = new Set([
 // all speak this one form.
 
 export type VirtualRootName = "workspace" | "artifacts" | "skills";
-
-export const VIRTUAL_ROOTS: readonly VirtualRootName[] = ["workspace", "artifacts", "skills"];
 
 export class PathEscape extends Error {
   constructor(message: string) {
@@ -531,25 +530,71 @@ export class VirtualFileSystem {
   // Write / update / delete
   // ---------------------------------------------------------------------------
 
-  private assertWritableRoot(vpath: string, action: string): void {
+  /**
+   * `humanOverride` is the human UI's escape hatch for workspace/: the agent
+   * never passes it, and skills/ stays read-only for everyone.
+   */
+  private assertWritableRoot(vpath: string, action: string, humanOverride = false): void {
     const { root } = splitVirtual(vpath);
-    if (root !== "artifacts") {
-      throw new Error(
-        `Cannot ${action} to "${root}/" — it is read-only. Use artifacts/ for anything you produce.`,
-      );
+    if (root === "artifacts") return;
+    if (humanOverride && root === "workspace") return;
+    throw new Error(
+      `Cannot ${action} to "${root}/" — it is read-only. Use artifacts/ for anything you produce.`,
+    );
+  }
+
+  public async updateFile(
+    vpath: string,
+    content: string | Blob | ArrayBuffer,
+    humanOverride = false,
+  ): Promise<void> {
+    this.assertWritableRoot(vpath, "write", humanOverride);
+    const realPath = this.resolveVirtual(vpath);
+
+    if (!humanOverride || splitVirtual(vpath).root !== "workspace") {
+      await Bun.write(realPath, content);
+      return;
+    }
+
+    // workspace/ is locked to 0o555 (dirs) / 0o444 (files) so nobody — agent or
+    // human — can write it. A human edit unlocks the file just long enough to
+    // write it, then restores the same lock upload() puts in place.
+    const dir = dirname(realPath);
+    await chmod(dir, 0o755);
+    try {
+      try {
+        await chmod(realPath, 0o644);
+      } catch { /* new file */ }
+      await Bun.write(realPath, content);
+    } finally {
+      try {
+        await chmod(realPath, 0o444);
+      } catch { /* best effort */ }
+      try {
+        await chmod(dir, 0o555);
+      } catch { /* best effort */ }
     }
   }
 
-  public async updateFile(vpath: string, content: string | Blob | ArrayBuffer): Promise<void> {
-    this.assertWritableRoot(vpath, "write");
+  public async deleteFile(vpath: string, humanOverride = false): Promise<void> {
+    this.assertWritableRoot(vpath, "delete from", humanOverride);
     const realPath = this.resolveVirtual(vpath);
-    await Bun.write(realPath, content);
-  }
 
-  public async deleteFile(vpath: string): Promise<void> {
-    this.assertWritableRoot(vpath, "delete from");
-    const realPath = this.resolveVirtual(vpath);
-    await unlink(realPath);
+    if (!humanOverride || splitVirtual(vpath).root !== "workspace") {
+      await unlink(realPath);
+      return;
+    }
+
+    // Unlinking needs write permission on the containing directory, not the file.
+    const dir = dirname(realPath);
+    await chmod(dir, 0o755);
+    try {
+      await unlink(realPath);
+    } finally {
+      try {
+        await chmod(dir, 0o555);
+      } catch { /* best effort */ }
+    }
   }
 
   /**
@@ -925,29 +970,137 @@ ${tree}
     await rm(join(this.rootDir, "artifacts", runid), { recursive: true, force: true });
   }
 
+  /**
+   * Stream a directory as a ZIP archive, in constant memory.
+   *
+   * fflate's streaming `Zip` is driven from the ReadableStream's `pull`: one
+   * file chunk is read and deflated per pull, so peak memory is one chunk
+   * regardless of file or archive size, and no whole-file read ever blocks the
+   * event loop. A read or deflate error destroys the stream with that error, so
+   * the client sees a failed download instead of a plausible-looking truncated
+   * archive.
+   */
   public async streamFolderAsZip(vpath: string): Promise<Response> {
     const realPath = this.resolveVirtual(vpath);
     const info = await stat(realPath);
     if (!info.isDirectory()) throw new Error('Not a directory');
 
     const entries = await readdir(realPath, { recursive: true, withFileTypes: true });
-    const files: Record<string, Uint8Array> = {};
+    const filePaths = entries
+      .filter(entry => entry.isFile())
+      .map(entry => {
+        const relative = entry.parentPath.slice(realPath.length).replace(/^\//, '');
+        return relative ? `${relative}/${entry.name}` : entry.name;
+      })
+      .sort();
 
-    for (const entry of entries) {
-      if (!entry.isFile()) continue;
-      const relative = entry.parentPath.slice(realPath.length).replace(/^\//, '');
-      const filePath = relative ? `${relative}/${entry.name}` : entry.name;
-      const content = await Bun.file(join(realPath, filePath)).arrayBuffer();
-      files[filePath] = new Uint8Array(content);
+    const CHUNK = 1024 * 1024;
+    // One cursor per open entry. The object is only created once the handle is
+    // open, so every field below is non-null whenever the reader itself is: the
+    // null check on `reader` is the only guard the pull loop needs.
+    interface EntryReader {
+      readonly handle: Awaited<ReturnType<typeof open>>;
+      readonly deflate: fflate.ZipDeflate;
+      readonly buffer: Buffer;
+      readonly path: string;
+      readonly size: number;
+      position: number;
     }
 
-    const zipped = fflate.zipSync(files);
+    let zip: fflate.Zip | null = null;
+    let reader: EntryReader | null = null;
+    let index = 0;
+    let finished = false;
+    let failed = false;
+
+    const archive = new ReadableStream<Uint8Array>({
+      start(controller) {
+        zip = new fflate.Zip((err, chunk, final) => {
+          if (err) {
+            failed = true;
+            controller.error(err);
+            return;
+          }
+          controller.enqueue(chunk);
+          if (final) controller.close();
+        });
+      },
+
+      async pull(controller) {
+        const archiveWriter = zip;
+        if (finished || failed || archiveWriter === null) return;
+        try {
+          while (!failed && (controller.desiredSize === null || controller.desiredSize > 0)) {
+            let entry = reader;
+            if (entry === null) {
+              if (index >= filePaths.length) {
+                finished = true;
+                archiveWriter.end();
+                return;
+              }
+              const filePath = filePaths[index];
+              // The entry comes from readdir under realPath, but the lexical and
+              // symlink containment checks are re-run anyway.
+              const abs = resolveWithin(realPath, filePath);
+              const info = await stat(abs);
+              if (!info.isFile()) throw new Error(`Not a file: ${filePath}`);
+              const deflate = new fflate.ZipDeflate(filePath, { level: 6 });
+              archiveWriter.add(deflate);
+              entry = {
+                handle: await open(abs, 'r'),
+                deflate,
+                // At most one chunk: an empty file still gets a 1-byte buffer
+                // so the read loop never allocates a zero-length Buffer.
+                buffer: Buffer.alloc(Math.min(CHUNK, Math.max(info.size, 1))),
+                path: filePath,
+                size: info.size,
+                position: 0,
+              };
+              reader = entry;
+            }
+
+            if (entry.position >= entry.size) {
+              await entry.handle.close();
+              reader = null;
+              entry.deflate.push(new Uint8Array(0), true);
+              index++;
+              continue;
+            }
+
+            const want = Math.min(entry.buffer.byteLength, entry.size - entry.position);
+            const read = await entry.handle.read(entry.buffer, 0, want, entry.position);
+            if (read.bytesRead <= 0) {
+              throw new Error(`Short read on ${entry.path}: expected ${entry.size} bytes, stopped at ${entry.position}`);
+            }
+            entry.position += read.bytesRead;
+            entry.deflate.push(
+              new Uint8Array(entry.buffer.buffer, entry.buffer.byteOffset, read.bytesRead),
+              false,
+            );
+          }
+        } catch (err) {
+          failed = true;
+          controller.error(err);
+        }
+      },
+
+      cancel() {
+        finished = true;
+        const openEntry = reader;
+        reader = null;
+        openEntry?.handle.close().catch(() => { });
+      },
+    });
+
     const folderName = vpath.split('/').filter(Boolean).pop() || 'folder';
 
-    return new Response(zipped, {
+    return new Response(archive, {
       headers: {
         'Content-Type': 'application/zip',
         'Content-Disposition': `attachment; filename="${folderName}.zip"`,
+        // Deliberately no Content-Length: the archive size is unknown until it
+        // has been written.
+        'Cache-Control': 'no-store',
       },
     });
   }
