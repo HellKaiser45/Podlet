@@ -209,8 +209,8 @@ class ShellTool implements ITool {
         '- Shell output may leak real filesystem paths — always continue using relative paths in follow-up tool calls',
         '- Only workspace/, artifacts/ and skills/ are visible to the other tools. A bare `git clone <url>` creates a directory in the run root that NO tool can read — clone into artifacts/ instead (e.g. `git clone <url> artifacts/<name>`, or pass working_directory: "artifacts").',
         '- Anything created outside those three directories is invisible and does not appear in the file tree.',
-        '- Writes are confined to artifacts/ and a per-run scratch directory whenever the Landlock jail applies; writes anywhere else fail with EACCES.',
-        '- If Landlock is unavailable on this host the command still runs, but UNCONFINED: the result then carries a loud CONFINEMENT INACTIVE note. Read that note before trusting anything the command claims to have written.',
+        '- Writes are confined to artifacts/ and a per-run scratch directory by the Landlock jail.',
+        '- If Landlock is unavailable on this host the command is refused: it never runs. There is no unconfined execution.',
         '- Reading provider credentials from the environment, dumping the environment, and reading outside the run directory are blocked before execution and fail with a "Blocked:" message. Do not retry them or try to work around them.',
         '',
         'NOT FOR: long-running servers, interactive commands (vim/ssh), watch modes, background processes.',
@@ -246,9 +246,6 @@ class ShellTool implements ITool {
     const { command, working_directory, timeout = 30 } = args;
     const startTime = Date.now();
     let timedOut = false;
-    // Undefined until the command has a chance to run: a call that never
-    // spawned anything has no confinement to report.
-    let expected: ShellConfinement | undefined;
 
     try {
       const runRoot = this.vfs?.runRoot;
@@ -273,14 +270,22 @@ class ShellTool implements ITool {
         };
       }
 
-      // Advisory only: tells us what to expect from the launcher, and whether
-      // spawning it is even worthwhile.
+      // Fail closed. The jail is the only thing that keeps a command's writes
+      // inside artifacts/, so without it there is no sandbox to run in — and
+      // running unconfined anyway would give the shell rights the caller was
+      // promised it would never have. Refuse instead of substituting a weaker
+      // execution.
       const probe = probeLandlock();
-      const jailable = probe.applied;
-      // Only the unconfined case is knowable without the launcher's word: if
-      // Landlock is unavailable here, the command genuinely runs unconfined.
-      // When the launcher IS engaged, only its own status line may speak.
-      expected = jailable ? undefined : { mode: 'none', reason: probe.message };
+      if (!probe.applied) {
+        return {
+          success: false,
+          stdout: '',
+          stderr: 'execute_shell refused: Landlock jail unavailable on this host (kernel/seccomp). No unconfined execution.',
+          exitCode: null,
+          timedOut: false,
+          duration: Date.now() - startTime,
+        };
+      }
 
       const cwd = typeof working_directory === 'string' && working_directory.trim() !== ''
         ? resolveWithin(runRoot, working_directory)
@@ -303,9 +308,7 @@ class ShellTool implements ITool {
         writableFiles: ['/dev/null', '/dev/tty', '/dev/stdout', '/dev/stderr'],
       });
 
-      const spawnArgv = jailable
-        ? [process.execPath, JAIL_LAUNCHER, jailSpec, '--', 'bash', '-c', command]
-        : ['bash', '-c', command];
+      const spawnArgv = [process.execPath, JAIL_LAUNCHER, jailSpec, '--', 'bash', '-c', command];
       const proc = Bun.spawn(spawnArgv, {
         cwd,
         stdout: 'pipe',
@@ -347,9 +350,7 @@ class ShellTool implements ITool {
         proc.exited,
       ]);
 
-      const { stderr, confinement } = jailable
-        ? extractConfinement(rawStderr)
-        : { stderr: rawStderr, confinement: expected as ShellConfinement };
+      const { stderr, confinement } = extractConfinement(rawStderr);
 
       clearTimeout(killTimer);
       const duration = Date.now() - startTime;
@@ -390,7 +391,6 @@ class ShellTool implements ITool {
         success: false, stdout: '',
         stderr: error instanceof Error ? error.message : String(error),
         exitCode: null, timedOut, duration: Date.now() - startTime,
-        ...(expected ? { confinement: expected } : {}),
       };
     }
   }

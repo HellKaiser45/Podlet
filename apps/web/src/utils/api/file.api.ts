@@ -23,66 +23,66 @@ export function groupFilesByOrigin(files: FileItem[]): FilesByOrigin {
   );
 }
 
-export async function fetchFileContent(
-  runId: string,
-  filePath: string
-): Promise<string> {
-  const { data, error } = await api
-    .file({ runid: runId })({ fileid: encodeURIComponent(filePath) })
-    .get();
-  if (error || !data) return "";
-  return data;
+function fileUrl(runId: string, filePath: string, humanOverride: boolean): string {
+  const url = `${BASE_URL}/api/file/${encodeURIComponent(runId)}/${encodeURIComponent(filePath)}`;
+  return humanOverride ? `${url}?override=1` : url;
 }
 
+/**
+ * Navigate to the download URL instead of fetching it.
+ *
+ * The browser streams the response straight to disk, so a large file never sits
+ * in page memory and never needs a blob URL. The gateway sets
+ * Content-Disposition, and its Range support makes the download resumable.
+ */
 export async function downloadFile(
   runId: string,
   filePath: string,
   fileName: string
 ): Promise<void> {
-  const res = await fetch(`${BASE_URL}/api/file/download/${runId}/${encodeURIComponent(filePath)}`);
-  if (!res.ok) throw new Error('Failed to download file');
-  const blob = await res.blob();
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement("a");
-  a.href = url;
-  a.download = fileName;
-  a.click();
-  URL.revokeObjectURL(url);
+  const anchor = document.createElement("a");
+  anchor.href = `${BASE_URL}/api/file/download/${encodeURIComponent(runId)}/${encodeURIComponent(filePath)}`;
+  anchor.download = fileName;
+  anchor.rel = "noopener";
+  document.body.appendChild(anchor);
+  anchor.click();
+  anchor.remove();
 }
 
 export async function deleteFile(
   runId: string,
-  filePath: string
+  filePath: string,
+  humanOverride = false
 ): Promise<boolean> {
-  const { error } = await api
-    .file({ runid: runId })({ fileid: encodeURIComponent(filePath) })
-    .delete();
-  return !error;
+  const res = await fetch(fileUrl(runId, filePath, humanOverride), { method: "DELETE" });
+  return res.ok;
 }
 
 export async function updateFileContent(
   runId: string,
   filePath: string,
-  content: string
+  content: string,
+  humanOverride = false
 ): Promise<boolean> {
-  const { error } = await api
-    .file({ runid: runId })({ fileid: encodeURIComponent(filePath) })
-    .patch(content);
-  return !error;
+  const res = await fetch(fileUrl(runId, filePath, humanOverride), {
+    method: "PATCH",
+    headers: { "Content-Type": "text/plain;charset=UTF-8" },
+    body: content,
+  });
+  return res.ok;
 }
 
+/** Same anchor navigation as a single file; the ZIP is streamed by the gateway. */
 export async function downloadFolder(
   runId: string,
   folderPath: string,
   folderName: string
 ): Promise<void> {
-  const res = await fetch(`${BASE_URL}/api/file/download-zip/${runId}/${encodeURIComponent(folderPath)}`);
-  if (!res.ok) throw new Error('Failed to download folder');
-  const blob = await res.blob();
-  const url = URL.createObjectURL(blob);
-  const a = document.createElement('a');
-  a.href = url;
-  a.download = `${folderName}.zip`;
-  a.click();
-  URL.revokeObjectURL(url);
+  const anchor = document.createElement("a");
+  anchor.href = `${BASE_URL}/api/file/download-zip/${encodeURIComponent(runId)}/${encodeURIComponent(folderPath)}`;
+  anchor.download = `${folderName}.zip`;
+  anchor.rel = "noopener";
+  document.body.appendChild(anchor);
+  anchor.click();
+  anchor.remove();
 }
