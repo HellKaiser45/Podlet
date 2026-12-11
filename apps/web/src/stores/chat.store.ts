@@ -4,7 +4,7 @@ import type { ChatCompletionMessageParam } from "@podlet/types";
 import { api } from "../utils/api/share.api";
 
 import { createSignal } from "solid-js";
-import { attachments } from "./attachements.store";
+import { attachments, loadFileLimits } from "./attachements.store";
 import { selectedAgent } from "./chatInput.store";
 import { revalidate } from "@solidjs/router";
 
@@ -54,8 +54,9 @@ export interface ChatState {
 }
 
 // ─── Environment & State ─────────────────────────────────────────────────────
-export const MAX_FILE_SIZE = 1024 * 1024 * 10;
 
+// No upload size cap lives here: the gateway's /api/files/limits is the single
+// source of truth and attachements.store holds the fetched copy.
 export const [state, setState] = createStore<ChatState>({
   status: 'loading',
   messages: [],
@@ -199,12 +200,17 @@ export function callstreamandhandleevents(message: string) {
 
   const fileAttachments = attachments();
 
-  // Upload files to backend (backend reconstructs base64 for the LLM)
+  // Upload files to backend (backend reconstructs base64 for the LLM).
+  // Limits come from the gateway (/api/files/limits) and are loaded through
+  // attachements.store, which already validated these files against them when
+  // they were attached. Awaiting the same fetch keeps this path gated on those
+  // limits instead of re-validating against a private cap of its own.
   setUploading(true);
-  api.file.upload.post({
-    runId: id,
-    files: fileAttachments.map(a => a.file)
-  })
+  loadFileLimits()
+    .then(() => api.file.upload.post({
+      runId: id,
+      files: fileAttachments.map(a => a.file)
+    }))
     .then(({ data: uploadData, error: uploadError }) => {
       setUploading(false);
       if (uploadError) {
@@ -327,6 +333,16 @@ export function callstreamandhandleevents(message: string) {
             }
           }
         })();
+      });
+    })
+    .catch((err) => {
+      // Either the limits fetch or the upload itself failed; neither is
+      // recoverable here, so surface it and drop the optimistic message.
+      setUploading(false);
+      setState({
+        status: 'idle',
+        error: 'File upload failed: ' + (err instanceof Error ? err.message : String(err)),
+        messages: state.messages.slice(0, -1),
       });
     });
 }

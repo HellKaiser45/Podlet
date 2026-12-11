@@ -1,6 +1,7 @@
 import { Elysia, t } from 'elysia';
 import AppContainer from '../runtime';
 import { VirtualFileSystem } from '../system/sandbox';
+import { FILE_LIMITS, checkUploadBytes } from '../system/file-limits';
 import { FileUploadSchema } from '../types';
 
 const vfsCache = new Map<string, VirtualFileSystem>();
@@ -32,9 +33,34 @@ function decodePath(raw: string): string {
   }
 }
 
+/**
+ * The gateway's upload limits, served so the web app has none of its own.
+ * Mounted at /api/files/limits (this router's own prefix is /file).
+ */
+export function filesLimitsRoutes() {
+  return new Elysia({ prefix: '/files' }).get('/limits', function () {
+    return FILE_LIMITS;
+  });
+}
+
 export default function filesRoutes(container: AppContainer) {
   return new Elysia({ prefix: '/file' })
-    .post('/upload', async function ({ body }) {
+    .post('/upload', async function ({ body, set }) {
+      const files = Array.isArray(body.files) ? body.files : [body.files];
+
+      // Magic-byte guard: runs before anything touches the workspace, so a
+      // rejected upload leaves no partial tree behind.
+      for (const file of files) {
+        const rejection = checkUploadBytes(
+          new Uint8Array(await file.arrayBuffer()),
+          file.name,
+        );
+        if (rejection !== null) {
+          set.status = 400;
+          return { error: rejection };
+        }
+      }
+
       const virtualManager = getVFS(container.initConfig.podletDir, body.runId)
 
       const result = await virtualManager.upload(body)
@@ -67,24 +93,61 @@ export default function filesRoutes(container: AppContainer) {
       const virtualManager = getVFS(container.initConfig.podletDir, params.runid);
       return virtualManager.streamFolderAsZip(folderPath);
     })
-    .get('download/:runid/:fileid', function ({ params }) {
+    .get('download/:runid/:fileid', async function ({ params, request, set }) {
       const virtualManager = getVFS(container.initConfig.podletDir, params.runid)
-      return virtualManager.getFile(decodePath(params.fileid))
+      const file = virtualManager.getFile(decodePath(params.fileid))
+
+      // Resumable downloads: advertise byte ranges and honour a single-range
+      // request. Anything else is served whole, exactly as before.
+      set.headers['Accept-Ranges'] = 'bytes'
+
+      const range = request.headers.get('range')
+      if (range === null) return file
+
+      const size = file.size
+      const match = /^bytes=(\d*)-(\d*)$/.exec(range.trim())
+      if (match === null || (match[1] === '' && match[2] === '')) {
+        set.status = 416
+        set.headers['Content-Range'] = `bytes */${size}`
+        return { error: `Unsupported Range header: "${range}"` }
+      }
+
+      const [, startRaw, endRaw] = match
+      const start = startRaw === '' ? size - Number(endRaw) : Number(startRaw)
+      const end = startRaw === '' || endRaw === '' ? size - 1 : Math.min(Number(endRaw), size - 1)
+
+      if (!Number.isFinite(start) || !Number.isFinite(end) || start < 0 || start > end || start >= size) {
+        set.status = 416
+        set.headers['Content-Range'] = `bytes */${size}`
+        return { error: `Range "${range}" is not satisfiable for a ${size}-byte file` }
+      }
+
+      set.status = 206
+      set.headers['Content-Range'] = `bytes ${start}-${end}/${size}`
+      set.headers['Content-Length'] = String(end - start + 1)
+      set.headers['Content-Type'] = file.type
+
+      return file.slice(start, end + 1)
     })
     .get(':runid/:fileid', async function ({ params }) {
       const virtualManager = getVFS(container.initConfig.podletDir, params.runid)
       return virtualManager.readFileText(decodePath(params.fileid))
     })
-    .delete('/:runid/:fileid', async function ({ params }) {
+    .delete('/:runid/:fileid', async function ({ params, query }) {
       const virtualManager = getVFS(container.initConfig.podletDir, params.runid)
-      return virtualManager.deleteFile(decodePath(params.fileid))
+      // `?override=1` is the human UI's escape hatch for workspace/; without it
+      // the route keeps refusing workspace/ and skills/ exactly as before.
+      return virtualManager.deleteFile(decodePath(params.fileid), query.override === '1')
+    }, {
+      query: t.Object({ override: t.Optional(t.String()) }),
     })
-    .patch('/:runid/:fileid', async function ({ params, body }) {
+    .patch('/:runid/:fileid', async function ({ params, body, query }) {
       const virtualManager = getVFS(container.initConfig.podletDir, params.runid);
-      await virtualManager.updateFile(decodePath(params.fileid), body);
+      await virtualManager.updateFile(decodePath(params.fileid), body, query.override === '1');
       return { success: true };
     }, {
-      body: t.String()
+      body: t.String(),
+      query: t.Object({ override: t.Optional(t.String()) }),
     })
 
 
