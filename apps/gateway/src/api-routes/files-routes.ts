@@ -34,6 +34,20 @@ function decodePath(raw: string): string {
 }
 
 /**
+ * A synthetic directory row carries `isDir`, `fileCount` and `bytes`; a plain
+ * file leaves them absent.
+ */
+const fileEntrySchema = t.Object({
+  name: t.String(),
+  vpath: t.String(),
+  id: t.String(),
+  type: t.UnionEnum(['text', 'image']),
+  isDir: t.Optional(t.Boolean()),
+  fileCount: t.Optional(t.Number()),
+  bytes: t.Optional(t.Number()),
+})
+
+/**
  * The gateway's upload limits, served so the web app has none of its own.
  * Mounted at /api/files/limits (this router's own prefix is /file).
  */
@@ -48,15 +62,15 @@ export default function filesRoutes(container: AppContainer) {
     .post('/upload', async function ({ body, set }) {
       const files = Array.isArray(body.files) ? body.files : [body.files];
 
-      // Magic-byte guard: runs before anything touches the workspace, so a
-      // rejected upload leaves no partial tree behind.
+      // Operational guard (empty / over-size only): runs before anything
+      // touches the workspace, so a rejected upload leaves no partial tree
+      // behind.
       for (const file of files) {
         const rejection = checkUploadBytes(
           new Uint8Array(await file.arrayBuffer()),
-          file.name,
         );
         if (rejection !== null) {
-          set.status = 400;
+          set.status = 413;
           return { error: rejection };
         }
       }
@@ -78,16 +92,28 @@ export default function filesRoutes(container: AppContainer) {
         return ws.concat(art)
       },
       {
-        response: t.Array(
-          t.Object({
-            name: t.String(),
-            vpath: t.String(),
-            id: t.String(),
-            type: t.UnionEnum(['text', 'image'])
-          })
-        )
+        response: t.Array(fileEntrySchema)
       }
     )
+    /**
+     * One directory level, for the drawer's lazy loading. `:root` is
+     * `workspace` or `artifacts`; the rest of the path travels percent-encoded
+     * in `?path=` because a nested path is not reliably a single URL segment.
+     * `?includeIgnored=1` re-admits gitignored entries (NOISE stays hidden).
+     * `?includeNoise=1` re-admits NOISE entries too (the drawer's show-ignored
+     * toggle); HEAVY stays a single synthetic row either way.
+     */
+    .get('/tree/:runid/:root', async ({ params, query }) => {
+      const vm = getVFS(container.initConfig.podletDir, params.runid)
+      const root = params.root === 'artifacts' ? 'artifacts' : 'workspace'
+      const rel = typeof query.path === 'string' ? decodePath(query.path) : ''
+      const includeIgnored = query.includeIgnored === '1'
+      const includeNoise = query.includeNoise === '1'
+      const entries = await vm.listTreeLevel(root, rel, includeIgnored, includeNoise)
+      return { entries }
+    }, {
+      response: t.Object({ entries: t.Array(fileEntrySchema) })
+    })
     .get('download-zip/:runid/:folderid', async function ({ params }) {
       const folderPath = decodePath(params.folderid);
       const virtualManager = getVFS(container.initConfig.podletDir, params.runid);
@@ -133,21 +159,19 @@ export default function filesRoutes(container: AppContainer) {
       const virtualManager = getVFS(container.initConfig.podletDir, params.runid)
       return virtualManager.readFileText(decodePath(params.fileid))
     })
-    .delete('/:runid/:fileid', async function ({ params, query }) {
+    // Delete and edit are the HUMAN's routes, not the agent's: the agent's
+    // tools go through updateFile/deleteFile and stay workspace-read-only.
+    .delete('/:runid/:fileid', async function ({ params }) {
       const virtualManager = getVFS(container.initConfig.podletDir, params.runid)
-      // `?override=1` is the human UI's escape hatch for workspace/; without it
-      // the route keeps refusing workspace/ and skills/ exactly as before.
-      return virtualManager.deleteFile(decodePath(params.fileid), query.override === '1')
-    }, {
-      query: t.Object({ override: t.Optional(t.String()) }),
+      await virtualManager.deleteFileAsHuman(decodePath(params.fileid))
+      return { success: true }
     })
-    .patch('/:runid/:fileid', async function ({ params, body, query }) {
+    .patch('/:runid/:fileid', async function ({ params, body }) {
       const virtualManager = getVFS(container.initConfig.podletDir, params.runid);
-      await virtualManager.updateFile(decodePath(params.fileid), body, query.override === '1');
+      await virtualManager.updateFileAsHuman(decodePath(params.fileid), body);
       return { success: true };
     }, {
       body: t.String(),
-      query: t.Object({ override: t.Optional(t.String()) }),
     })
 
 

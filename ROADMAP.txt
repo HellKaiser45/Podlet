@@ -37,6 +37,17 @@ CLEANUP (landed)
 [x] XS     tsconfig downlevelIteration (TS5101); skills-routes named import   tsconfig.json
 [x] P2 XS  orphaned cwd plumbing (schema -> VFS, ignored)                     gateway
 
+IN PROGRESS (branch feat/files-drawer-tree)
+-------------------------------------------
+[ ] P1 S   attachments: every file type -> workspace raw bytes + [ATTACHED] notice   sandbox.ts
+[ ] P1 XS  binary deny-list removed (exe/zip/sqlite/psd/blender all accepted)          file-limits.ts
+[ ] P1 XS  ?override=1 machinery removed; workspace dirs 0755, agent still read-only  sandbox.ts files-routes.ts
+[x] P1 S   drawer: workspace + artifacts as two labeled sections                      sidedrawer.tsx
+[x] P1 M   tree: NOISE/HEAVY exclusion + gitignore-aware; .out/bin/obj HEAVY (visible, downloadable)  new
+[x] P1 M   tree: lazy UI load + "show ignored" toggle                                fileTree.tsx
+[x] P1 M   tree: adaptive context (small repo unchanged; big repo -> token-budgeted map + omitted counts)  sandbox.ts
+[ ] P2 S   tree: scout subagent for deep exploration                                 new
+
 TODO
 ----
 SECURITY
@@ -44,21 +55,35 @@ P0  XS   auth token OR bind 127.0.0.1 by default                              co
 P0  XS   python: CORS allow_origins=["*"] + allow_credentials=True            main.py
 P0  XS   HIL: gate apply_diff + stage_files                                   hil-manager.ts
 
-CAPABILITIES  (new — single source of truth for what a model can do)
+RELIABILITY
+P1  XS   fallback/retries via litellm: num_retries + fallbacks in acompletion  core.py
+           (one 429/5xx currently kills the run; litellm implements the machinery)
+P1  XS   core.py: omit api_key when unset; explicit timeout + num_retries      core.py
+
+CAPABILITIES (approved, queued)
 P1  M    capabilities discovery endpoint (/api/capabilities + per-model)      new
-P1  M    multimodal input/output gated by capabilities, not hardcoded lists   vision-hydrate.ts new
-P1  S    provider builtin-tool toggles (web search, code exec, ...)           system/providers.ts
-P2  S    server-side whisper mic (upload audio -> transcript)                 new
+P1  M    multimodal input/output gated by capabilities                         vision-hydrate.ts new
+           -- audio/video INPUT: native part if model supports; otherwise the file
+              still lands in workspace + [ATTACHED] notice (never silently ASR'd)
+           -- generation tools (image/video/audio) write to artifacts/ AND emit an
+              artifact event rendered inline in the chat
+P1  S    provider builtin-tool toggles, per-agent `builtin_tools: {name: bool}`,   system/providers.ts
+           discovery-prefilled to true, user unchecks; UI/CLI/channels read the same field
+P2  S    server-side whisper mic: faster-whisper base int8 in python service     new
+           (MediaRecorder -> /api/transcribe; Firefox-safe; ~99 languages)
 
 CONTEXT ECONOMY
 P0  M    context compaction: drop oldest turns when over budget               new
 P1  M    token/usage accounting per msg + per run + per subagent              agent_client.ts
-           -- TODO (owner: user, will redo himself). Reference impl
-              on feat/llm-switcher-migration: db_usage_client.ts,
-              drizzle 0005 (llm_usage table), GET /history/:runid/usage.
-              On dev, capture from litellm usage chunks, not AI-SDK parts.
+           -- TODO (owner: user, will redo himself). Reference impl on
+              feat/llm-switcher-migration: db_usage_client.ts, drizzle 0005,
+              GET /history/:runid/usage. On dev capture from litellm usage chunks.
 P2  S    read_file offset/limit + truncation notice                           core_tools.ts
 P2  XS   delete response cache from core.py                                   core.py
+P2  S    solutions memory (distilled fixes per agent)                         new
+           -- OPEN DECISION: scope per-agent vs per-run vs per-user vs global.
+              per-agent compounds expertise but silos; per-user shares across
+              agents but risks cross-contamination; per-run is ephemeral.
 
 CRASH / CORRECTNESS
 P0  XS   guard eventManager[runId]                                            orchestrator.ts
@@ -72,7 +97,6 @@ P1  S    restartLeaves: returns on first satisfied leaf, skips siblings;
 P1  XS   types.ts signature "string" -> string; drop status cast              types.ts db_client.ts
 P1  XS   getByStatus explicit lambda; sqlite WAL + busy_timeout               db_client.ts db.ts
 P1  XS   conversation title lock after rename                                 db/history
-P1  XS   core.py: omit api_key when unset; explicit timeout + num_retries     core.py
 P1  XS   DEFAULT_MAX_ITERATIONS 1000 -> 25                                    types.ts
 P2  XS   buildMessage: don't drop tool calls without id                       agent_client.ts
 P2  XS   sanitizeErrorMessage rewrites errors, not file content               core_tools.ts
@@ -87,22 +111,32 @@ CLEANUP / THINNING
 P2  XS   delete agent-events.log writer                                       stream_handler.ts
 P2  S    sandbox.upload(): drop chmod dance, keep final 0444                  sandbox.ts
 P2  XS   getContextTree(): move prompt prose out of the class                 sandbox.ts
+P2  S    knip dead-code sweep (3 exports removed in #9; full pass pending)  repo
 P3  M    generic CRUD route factory (6 files -> 1)                            api-routes
 P3  S    trim redundant comments                                              gateway
 
 DOCS / OPS
+P1  ?    DOCKER: broken on dev. Fail-closed jail may refuse execute_shell under default seccomp (no Landlock). DECISION NEEDED: kernel/seccomp allowance vs documented limitation.  compose.yml README.md
 P2  XS   README prereqs + "native = trusted shell" statement                  README.md
 P2  XS   compose.yml: --user, no ~/.ssh, no full env, workspace ro            compose.yml
 P2  XS   lazy run-dir creation (empty chat = no dir), GC as backstop          sandbox.ts
 
 FEATURES
 P1  M    MCP over HTTPS (Streamable HTTP transport)                           mcp/client.ts
-P2  M    CLI: podlet run / --detach / runs tail                               new
+P2  M    CLI: podlet run / --detach / runs tail                               new  (parked by owner; growth vehicle)
+P2  S    MCP-server exposure of Podlet agents (transport-agnostic)      new
 P3  L    async child agents                                                   gateway
      -    DECISION: bounded tree vs no tree injection
+
+DESIGN NOTES
+------------
+- Skills symlink: per-run symlink works; OPEN challenge is live-edit (same agent evolves, user adds/removes skills at runtime). Watcher already handles add/delete; copy-vs-symlink undecided.
+- Growth (owner's task): zero-key Ollama quickstart, jail demo GIF, Show HN / r/LocalLLaMA / r/selfhosted.
+- Declined: Olas integration (FSM rewrite + signing wallet). Later optional layers: x402 payment middleware, Agentverse wrapper.
 
 DEFERRED (rejected)
 -------------------
 -   nested docker / DinD per run        (socket = host root, second image)
 -   per-request image byte caps and manual crop/edge knobs
                                         (dual-constraint resize + compaction supersede)
+-   tree-sitter / symbol index for context (Claude Code-style agentic retrieval chosen instead)
