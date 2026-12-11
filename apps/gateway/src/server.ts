@@ -6,6 +6,7 @@ import { AgentEventStream } from './stream_handler';
 import { openapi } from '@elysiajs/openapi';
 import agentsRoutes from './api-routes/agents-routes';
 import modelsRoutes from './api-routes/models-routes';
+import secretsRoutes from './api-routes/secrets-routes';
 import mcpsRoutes from './api-routes/mcps-routes';
 import transcribeRoutes from './api-routes/transcribe-routes';
 import filesRoutes, { filesLimitsRoutes } from './api-routes/files-routes';
@@ -145,6 +146,7 @@ export async function createServer(container: AppContainer) {
     .use(chatRoutes(container))
     .use(agentsRoutes(container))
     .use(modelsRoutes(container))
+    .use(secretsRoutes(container))
     .use(mcpsRoutes(container))
     .use(promptsRoutes(container))
     .use(filesRoutes(container))

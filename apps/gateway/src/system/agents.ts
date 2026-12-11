@@ -29,7 +29,7 @@ export default class AgentsManager {
         try {
           // Bun caches import()ed modules by path, so in-place rewrites (the
           // rename cascade) would stay invisible to this reload
-          return (await Bun.file(join(this.agentsDir, filePath)).json()) as Agent;
+          return (await Bun.file(join(this.agentsDir, filePath)).json()) as Record<string, any>;
         } catch (e) {
           console.warn(`[AgentsManager] skipping unreadable agent file: ${filePath}`, e);
           return null;
@@ -38,14 +38,22 @@ export default class AgentsManager {
     );
 
     for (let i = 0; i < results.length; i++) {
-      const agent = results[i];
-      if (!agent) continue;
-      if (typeof agent.agentId !== 'string' || !/^[a-zA-Z0-9_-]{1,58}$/.test(agent.agentId)) {
+      const raw = results[i];
+      if (!raw) continue;
+      if (typeof raw.agentId !== 'string' || !/^[a-zA-Z0-9_-]{1,58}$/.test(raw.agentId)) {
         console.warn(`[AgentsManager] skipping agent file with invalid agent id: ${filePaths[i]}`);
         continue;
       }
+      const filename = filePaths[i];
+      // legacy files stored the per-agent provider-tool map as `builtin_tools`
+      if (raw.builtin_tools && typeof raw.builtin_tools === 'object' && raw.provider_tools === undefined) {
+        raw.provider_tools = raw.builtin_tools;
+        delete raw.builtin_tools;
+      }
+      const agent = raw as Agent;
+
       this.agents[agent.agentId] = agent;
-      this.agentIdToFilename.set(agent.agentId, filePaths[i]);
+      this.agentIdToFilename.set(agent.agentId, filename);
     }
   }
 

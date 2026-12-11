@@ -117,6 +117,21 @@ export default function Sidebar(props: { children: any }) {
                 <span class="is-drawer-close:hidden">Homepage</span>
               </button>
             </li>
+            <li>
+              <button
+                class="flex items-center gap-2"
+                onClick={() => navigate("/models")}
+                onMouseEnter={(e) => showTooltip(e, "Models")}
+                onMouseLeave={hideTooltip}
+              >
+                <svg xmlns="http://www.w3.org/2000/svg" class="size-4 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                  <path d="M12 3 4 7l8 4 8-4-8-4z" />
+                  <path d="M4 12l8 4 8-4" />
+                  <path d="M4 17l8 4 8-4" />
+                </svg>
+                <span class="is-drawer-close:hidden">Models</span>
+              </button>
+            </li>
           </ul>
 
           <div class="is-drawer-close:hidden px-4 py-1">

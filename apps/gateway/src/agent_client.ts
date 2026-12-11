@@ -4,7 +4,7 @@ import AppContainer from './runtime';
 import { getCoreToolDefinitions } from './tools/core/core_tools';
 import { VirtualFileSystem } from './system/sandbox';
 import { hydrateVisionHistory } from './system/vision-hydrate';
-import { generationModels, getCapabilities } from './system/capabilities';
+import { modelCapabilities } from './system/capabilities';
 
 export class AgentClient {
   private readonly streamEndpoint = '/chat/stream'
@@ -17,32 +17,20 @@ export class AgentClient {
   private async buildRequest(agentId: string, history: LiteLLMMessage[], vfileSystem: VirtualFileSystem): Promise<AgentRequest> {
     const agent = this.appContainer.agentManager.agents[agentId];
     const model = this.appContainer.modelManager.models[agent.model];
-    // Which generation tools to advertise depends on whether a configured model
-    // can actually serve that kind, so it is resolved before building the list.
-    const [imageGeneration, speechGeneration, videoGeneration, caps] = await Promise.all([
-      generationModels(this.appContainer, 'image').then(l => l.length > 0),
-      generationModels(this.appContainer, 'speech').then(l => l.length > 0),
-      generationModels(this.appContainer, 'video').then(l => l.length > 0),
-      getCapabilities(this.appContainer, agent.model),
-    ]);
+    const caps = modelCapabilities(this.appContainer, agent.model);
 
-    const tools = [
+    const functionTools: any[] = [
       ...this.appContainer.mcpManager.getTools(agent.mcps || []),
-      ...getCoreToolDefinitions({
-        generation: { image: imageGeneration, speech: speechGeneration, video: videoGeneration },
-      }),
+      ...getCoreToolDefinitions(),
       ...await this.appContainer.agentToolsManager.getAgentAsToolDefinition(agent.subAgents || []),
     ];
 
     const visionEnabled = this.appContainer.initConfig.vision?.enabled !== false;
-    // A model that positively reports no vision must not be offered see_image,
-    // because the tool would only inject images it cannot read. Unknown
-    // capabilities (null) keep the tool: hiding what the model may well support
-    // is the worse failure.
-    const capabilitiesAllowVision = caps === null || caps.supports_vision !== false;
-    const gatedTools = visionEnabled && capabilitiesAllowVision
-      ? tools
-      : tools.filter((tool: any) => tool?.function?.name !== 'see_image');
+    // see_image injects images into the conversation, so it is only offered when
+    // vision is enabled for the instance AND the bound model declares image input.
+    const gatedTools = visionEnabled && caps.image
+      ? functionTools
+      : functionTools.filter((tool: any) => tool?.function?.name !== 'see_image');
 
     const cleanedTools = gatedTools.map((tool: any) => {
       if (tool?.type === "function" && tool.function) {
@@ -50,6 +38,14 @@ export class AgentClient {
       }
       return tool;
     });
+
+    // Provider tools are the model's own server-side tools: they carry no schema
+    // and no `strict` flag, and they are appended after the function tools.
+    for (const name of model.provider_tools ?? []) {
+      if (agent.provider_tools?.[name] !== false) {
+        cleanedTools.push({ type: name });
+      }
+    }
 
     const systemPrompt = await this.appContainer.skillManager.injectSkills(agent.skills || [], await this.appContainer.agentManager.getAgentprompt(agentId), vfileSystem);
     const updatedSystemPrompt = await vfileSystem.getContextTree()
@@ -70,7 +66,6 @@ export class AgentClient {
       history: hydrated as AgentRequest['history'],
       tools: cleanedTools.length > 0 ? cleanedTools : undefined,
       response_format: agent.response_format,
-      builtin_tools: agent.builtin_tools,
     }
   }
 

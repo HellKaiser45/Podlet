@@ -2,6 +2,23 @@ import { join } from 'node:path'
 import { ModelConfig } from "../types"
 import { SerialQueue } from "../utils/serial-queue"
 
+const CAPABILITY_FLAGS = ["image", "video", "audio", "file"] as const;
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+/**
+ * Capabilities are all-or-nothing on load: either the entry is a plain object
+ * carrying exactly the four boolean flags, or the field is dropped. A
+ * hand-edited models.json must never crash the gateway.
+ */
+function hasValidCapabilities(value: unknown): boolean {
+  if (!isPlainObject(value)) return false;
+  if (Object.keys(value).length !== CAPABILITY_FLAGS.length) return false;
+  return CAPABILITY_FLAGS.every((flag) => typeof value[flag] === "boolean");
+}
+
 
 export default class ModelsManager {
   private filepath: string;
@@ -23,7 +40,11 @@ export default class ModelsManager {
     // Legacy: reasoning_effort used to live on the model config. It is now an
     // agent-level setting, so drop any value still present in models.json.
     for (const config of Object.values(this.models)) {
-      delete (config as unknown as Record<string, unknown>).reasoning_effort;
+      const raw = config as unknown as Record<string, unknown>;
+      delete raw.reasoning_effort;
+      if ("capabilities" in raw && !hasValidCapabilities(raw.capabilities)) {
+        delete raw.capabilities;
+      }
     }
   }
 

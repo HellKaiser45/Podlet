@@ -3,13 +3,12 @@ from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
-from typing import Literal, Optional, List
+from typing import Literal, Optional, List, Union
 
 from core import (
     AgentConstructor,
     AgentRequest,
     LLMConfig,
-    capabilities_router,
     generation_router,
     transcription_router,
 )
@@ -17,7 +16,6 @@ from openai.types.chat import ChatCompletionFunctionTool
 
 app = FastAPI()
 
-app.include_router(capabilities_router)
 app.include_router(generation_router)
 app.include_router(transcription_router)
 
@@ -37,14 +35,12 @@ class WebChatRequest(BaseModel):
     system_prompt: str
     history: List[dict]
     configpath: str = "./config"
-    tools: Optional[List[ChatCompletionFunctionTool]] = None
+    tools: Optional[List[Union[ChatCompletionFunctionTool, dict]]] = None
     temperature: Optional[float] = None
     base_url: Optional[str] = None
     api_key_name: Optional[str] = None
     reasoning_effort: Optional[Literal["low", "medium", "high", "none"]] = None
     response_format: Optional[dict] = None
-    # Provider-executed tools to enable (web_search / code_interpreter).
-    builtin_tools: Optional[dict[str, bool]] = None
 
 
 @app.post("/chat/stream")
@@ -62,7 +58,6 @@ async def chat_stream(req: WebChatRequest):
         api_key_name=req.api_key_name,
         reasoning_effort=req.reasoning_effort,
         base_url=req.base_url,
-        builtin_tools=req.builtin_tools,
     )
 
     agent_params = AgentRequest(

@@ -5,9 +5,9 @@ import os
 import tempfile
 from datetime import datetime
 from pathlib import Path
-from typing import AsyncGenerator, Literal, Optional, Any
+from typing import AsyncGenerator, Literal, Optional, Any, Union
 from dotenv import load_dotenv
-from fastapi import APIRouter, File, Form, HTTPException, Query, UploadFile
+from fastapi import APIRouter, File, Form, HTTPException, UploadFile
 from fastapi.responses import JSONResponse
 import httpx
 from pydantic import BaseModel
@@ -36,16 +36,14 @@ class LLMConfig(BaseModel):
     temperature: Optional[float] = None
     api_key_name: Optional[str] = None
     reasoning_effort: Optional[Literal["low", "medium", "high", "none"]] = None
-    # Provider-executed tools (web search / code interpreter) requested by the
-    # caller. None means "do not touch the provider payload" -- distinct from an
-    # explicit False, which is only used as a lookup miss here.
-    builtin_tools: Optional[dict[str, bool]] = None
 
 
 class AgentRequest(BaseModel):
     system_prompt: str
     history: list[dict]
-    tools: Optional[list[ChatCompletionFunctionTool]] = None
+    # Function tools are coerced to ChatCompletionFunctionTool; provider-executed
+    # tools ({ "type": "<name>" }) pass through to litellm unchanged.
+    tools: Optional[list[Union[ChatCompletionFunctionTool, dict]]] = None
     response_format: Optional[dict] = None
     config: LLMConfig
 
@@ -68,7 +66,8 @@ class AgentConstructor:
 
     # ---- helpers -----------------------------------------------------------
     def _setup_environment(self) -> None:
-        load_dotenv(Path(self.parameters.config.configpath) / ".env")
+        # override=True: a key changed in .env applies without a service restart.
+        load_dotenv(Path(self.parameters.config.configpath) / ".env", override=True)
 
     def _compute_conversation_id(self) -> str:
         """Stable 32-char hex id derived from the first non-system message.
@@ -149,14 +148,14 @@ class AgentConstructor:
         with no hashing and no internal collision risk.
         """
         # reasoning_effort is part of the key: identical messages at different
-        # effort levels must not share a cached response. builtin_tools too:
-        # toggling web search must not return the cached no-search answer.
+        # effort levels must not share a cached response. tools too: toggling a
+        # provider tool must not return the cached no-tool answer.
         fingerprint = hashlib.sha256(
             json.dumps(
                 [
                     self._strip_image_parts(messages),
                     self.parameters.config.reasoning_effort,
-                    self.parameters.config.builtin_tools,
+                    self.parameters.tools,
                 ],
                 sort_keys=True,
                 default=str,
@@ -299,40 +298,6 @@ class AgentConstructor:
         if cfg.api_key_name:
             completion_kwargs["api_key"] = os.getenv(cfg.api_key_name, "")
 
-        # Builtin provider tools ---------------------------------------------
-        # DropScope (Alibaba) exposes web search and a code interpreter only via
-        # extra_body flags; the registry never advertises them, so the caller
-        # has to ask explicitly. Everything else goes through the OpenAI-style
-        # native params.
-        builtin_tools = cfg.builtin_tools or {}
-        if builtin_tools.get("web_search"):
-            if cfg.provider == "dashscope":
-                completion_kwargs.setdefault("extra_body", {})["enable_search"] = True
-                print(
-                    f"Builtin tool applied: web_search via extra_body.enable_search "
-                    f"({cfg.provider}/{cfg.model})"
-                )
-            else:
-                completion_kwargs["web_search_options"] = {}
-                print(
-                    f"Builtin tool applied: web_search via web_search_options "
-                    f"({cfg.provider}/{cfg.model})"
-                )
-        if builtin_tools.get("code_interpreter"):
-            if cfg.provider == "dashscope":
-                completion_kwargs.setdefault("extra_body", {})[
-                    "enable_code_interpreter"
-                ] = True
-                print(
-                    f"Builtin tool applied: code_interpreter via "
-                    f"extra_body.enable_code_interpreter ({cfg.provider}/{cfg.model})"
-                )
-            else:
-                print(
-                    f"code_interpreter requested but not wired for provider "
-                    f"{cfg.provider} -- not sent"
-                )
-
         # Provider identification headers -----------------------------------
         extra_headers: dict[str, str] = {}
         if cfg.provider == "openrouter":
@@ -387,148 +352,6 @@ class AgentConstructor:
 
 
 # ---------------------------------------------------------------------------
-# Model capabilities discovery (litellm registry only -- never a provider call)
-# ---------------------------------------------------------------------------
-capabilities_router = APIRouter()
-
-
-# litellm helper -> registry key it mirrors
-_CAPABILITY_HELPERS: dict[str, tuple[str, str]] = {
-    "supports_vision": ("supports_vision", "supports_vision"),
-    "supports_audio_input": ("supports_audio_input", "supports_audio_input"),
-    "supports_audio_output": ("supports_audio_output", "supports_audio_output"),
-    "supports_pdf_input": ("supports_pdf_input", "supports_pdf_input"),
-    "supports_video_input": ("supports_video_input", "supports_video_input"),
-    "supports_reasoning": ("supports_reasoning", "supports_reasoning"),
-}
-
-
-def _split_model_id(model_id: str) -> tuple[str, Optional[str]]:
-    """Split a litellm-prefixed id (``openai/gpt-4o``) into (bare, provider).
-
-    Custom model names may themselves contain slashes (``openrouter/a/b``), so
-    only the first segment is treated as the provider prefix.
-    """
-    provider, sep, rest = model_id.partition("/")
-    if not sep:
-        return model_id, None
-    return rest or model_id, provider or None
-
-
-def _lookup_model_info(model_id: str) -> Optional[dict]:
-    """Resolve registry info, tolerating custom/unknown providers.
-
-    Unknown models raise, and models reached through a custom provider often
-    need ``custom_llm_provider`` passed explicitly -- hence the fallbacks.
-    """
-    bare, prefix = _split_model_id(model_id)
-    candidates: list[tuple[str, Optional[str]]] = [(model_id, None)]
-    if prefix:
-        candidates.append((bare, prefix))
-        candidates.append((bare, None))
-    for name, provider in candidates:
-        try:
-            info = litellm.get_model_info(name, custom_llm_provider=provider)
-        except Exception:
-            continue
-        if info:
-            return dict(info)
-    return None
-
-
-def _resolve_flag(
-    helper_name: str, info: dict, bare: str, provider: Optional[str]
-) -> bool:
-    """Ask litellm's helper, falling back to the raw registry entry."""
-    fn_key, info_key = _CAPABILITY_HELPERS[helper_name]
-    fn = getattr(litellm, fn_key, None)
-    if fn is not None:
-        try:
-            return bool(fn(model=bare, custom_llm_provider=provider))
-        except Exception:
-            pass
-    return bool(info.get(info_key))
-
-
-# Image/speech/video generation endpoint -> generation kind it enables
-def _generation_payload(info: dict) -> dict:
-    endpoints = info.get("supported_endpoints") or []
-    return {
-        "image": "/v1/images/generations" in endpoints,
-        "speech": "/v1/audio/speech" in endpoints,
-        "video": "/v1/videos" in endpoints,
-    }
-
-
-def _builtin_tools_payload(info: dict, provider: Optional[str]) -> list[str]:
-    """Names of provider-executed tools this model can use.
-
-    DashScope chat models are reported here unconditionally because the
-    registry does not flag them, yet they expose web search (``enable_search``)
-    and a code interpreter (``enable_code_interpreter``) through extra_body.
-    """
-    tools: list[str] = []
-    if info.get("supports_web_search") is True or provider == "dashscope":
-        tools.append("web_search")
-    if provider == "dashscope":
-        tools.append("code_interpreter")
-    return tools
-
-
-def _capabilities_payload(model_id: str) -> dict:
-    bare, prefix = _split_model_id(model_id)
-    info = _lookup_model_info(model_id)
-
-    if info is None:
-        return {
-            "model": model_id,
-            "provider": prefix or "unknown",
-            "max_input_tokens": None,
-            "max_output_tokens": None,
-            "supports_vision": False,
-            "supports_audio_input": False,
-            "supports_audio_output": False,
-            "supports_pdf_input": False,
-            "supports_video_input": False,
-            "supports_reasoning": False,
-            "supported_modalities": ["text"],
-            "supported_endpoints": [],
-            "generation": {"image": False, "speech": False, "video": False},
-            "builtin_tools": [],
-            "source": "unknown",
-        }
-
-    provider = info.get("litellm_provider") or prefix or "unknown"
-    flags = {
-        name: _resolve_flag(name, info, bare, provider)
-        for name in _CAPABILITY_HELPERS
-    }
-
-    modalities: list[str] = ["text"]
-    if flags["supports_vision"]:
-        modalities.append("image")
-    if flags["supports_audio_input"]:
-        modalities.append("audio")
-    if flags["supports_pdf_input"]:
-        modalities.append("pdf")
-    if flags["supports_video_input"]:
-        modalities.append("video")
-
-    return {
-        "model": model_id,
-        "provider": provider,
-        "max_input_tokens": info.get("max_input_tokens"),
-        "max_output_tokens": info.get("max_output_tokens"),
-        **flags,
-        "supported_modalities": modalities,
-        "supported_endpoints": list(info.get("supported_endpoints") or []),
-        "generation": _generation_payload(info),
-        "builtin_tools": _builtin_tools_payload(info, provider),
-        "source": "registry",
-    }
-
-
-# ---------------------------------------------------------------------------
 # Media generation (image / speech / video) -- one endpoint, three kinds
 # ---------------------------------------------------------------------------
 generation_router = APIRouter()
@@ -567,7 +390,7 @@ def _image_format(mime: str) -> str:
 
 @generation_router.post("/generate")
 async def generate(req: GenerateRequest):
-    load_dotenv(Path(req.configpath) / ".env")
+    load_dotenv(Path(req.configpath) / ".env", override=True)
 
     model = f"{req.provider}/{req.model}"
 
@@ -766,28 +589,3 @@ async def transcribe(
         "duration_seconds": info.duration,
     }
 
-
-@capabilities_router.get("/capabilities")
-def model_capabilities(model: str = Query(..., description="litellm-prefixed model id")) -> dict:
-    """Return registry-derived capabilities for one model. Never raises."""
-    try:
-        return _capabilities_payload(model)
-    except Exception as e:
-        print(f"Capabilities error [{model}]: {type(e).__name__}: {e}")
-        return {
-            "model": model,
-            "provider": "unknown",
-            "max_input_tokens": None,
-            "max_output_tokens": None,
-            "supports_vision": False,
-            "supports_audio_input": False,
-            "supports_audio_output": False,
-            "supports_pdf_input": False,
-            "supports_video_input": False,
-            "supports_reasoning": False,
-            "supported_modalities": ["text"],
-            "supported_endpoints": [],
-            "generation": {"image": False, "speech": False, "video": False},
-            "builtin_tools": [],
-            "source": "unknown",
-        }
