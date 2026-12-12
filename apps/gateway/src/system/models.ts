@@ -20,6 +20,14 @@ function hasValidCapabilities(value: unknown): boolean {
 }
 
 
+/**
+ * A patch field may be an explicit `null`, which means "remove this field"
+ * rather than "store null" (that is how the model editor clears a field).
+ */
+export type ModelPatch = {
+  [K in keyof ModelConfig]?: ModelConfig[K] | null;
+};
+
 export default class ModelsManager {
   private filepath: string;
   models: Record<string, ModelConfig> = {};
@@ -63,12 +71,19 @@ export default class ModelsManager {
     });
   }
 
-  async update(name: string, partial: Partial<ModelConfig>): Promise<ModelConfig> {
+  async update(name: string, partial: ModelPatch): Promise<ModelConfig> {
     return this.serialQueue.enqueue(async () => {
       if (!this.models[name]) {
         throw new Error('Model not found: ' + name);
       }
-      this.models[name] = { ...this.models[name], ...partial };
+      this.models[name] = { ...this.models[name], ...partial } as ModelConfig;
+      // Merge semantics: a top-level null means "remove this field", not
+      // "store null". The UI clears a base_url / api_key_name / temperature
+      // by sending null, and the saved entry must not keep the stale value.
+      const merged = this.models[name] as unknown as Record<string, unknown>;
+      for (const key of Object.keys(merged)) {
+        if (merged[key] === null) delete merged[key];
+      }
       await this.save();
       return this.models[name];
     });

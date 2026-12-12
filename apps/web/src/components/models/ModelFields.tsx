@@ -1,4 +1,5 @@
-import { type Component, Show } from "solid-js";
+import { type Component, Show, createSignal } from "solid-js";
+import { keyNameForProvider } from "@podlet/types";
 import type {
   ModelConfig,
   ModelCapabilities,
@@ -75,7 +76,16 @@ interface ModelFieldsProps {
 }
 
 const ModelFields: Component<ModelFieldsProps> = (props) => {
-  const currentKey = () => props.draft.api_key_name.trim();
+  const [advanced, setAdvanced] = createSignal(false);
+
+  // The variable litellm reads for this provider, e.g. openrouter ->
+  // OPENROUTER_API_KEY. Empty while the provider field is empty.
+  const derivedKey = () => {
+    const provider = props.draft.provider.trim();
+    return provider === "" ? "" : keyNameForProvider(provider);
+  };
+  const overrideKey = () => props.draft.api_key_name.trim();
+  const targetKey = () => overrideKey() || derivedKey();
 
   return (
     <div class="px-4 py-3 flex flex-col gap-3 border-b border-base-content/10">
@@ -125,60 +135,27 @@ const ModelFields: Component<ModelFieldsProps> = (props) => {
       </div>
 
       <Field
-        label="API_KEY_NAME"
+        label="API_KEY"
         extra={
-          <Show when={props.editing && currentKey() !== ""}>
+          <Show when={targetKey() !== ""}>
             <span
               class={`text-[10px] font-bold uppercase ${
-                props.keyStatus[currentKey()]
+                props.keyStatus[targetKey()]
                   ? "text-success"
                   : "text-base-content/40"
               }`}
             >
-              {props.keyStatus[currentKey()] ? "KEY_SET" : "KEY_NOT_SET"}
+              {props.keyStatus[targetKey()] ? "KEY_SET" : "KEY_NOT_SET"}
             </span>
           </Show>
         }
       >
-        <input
-          class={INPUT_CLS}
-          aria-label="API key env var name"
-          placeholder="ALIBABA_API_KEY"
-          spellcheck={false}
-          value={props.draft.api_key_name}
-          onInput={(e) => props.patch({ api_key_name: e.currentTarget.value })}
+        <ApiKeyField
+          name={targetKey()}
+          disabled={targetKey() === ""}
+          onSaved={props.onKeySaved}
         />
       </Field>
-
-      <Show when={currentKey() !== ""}>
-        <ApiKeyField name={currentKey()} onSaved={props.onKeySaved} />
-      </Show>
-
-      <div class="grid grid-cols-2 gap-3">
-        <Field label="BASE_URL">
-          <input
-            class={INPUT_CLS}
-            aria-label="Base URL"
-            placeholder="https://api.example.com/v1"
-            spellcheck={false}
-            value={props.draft.base_url}
-            onInput={(e) => props.patch({ base_url: e.currentTarget.value })}
-          />
-        </Field>
-        <Field label="TEMPERATURE">
-          <input
-            type="number"
-            step="0.1"
-            min="0"
-            max="2"
-            class={INPUT_CLS}
-            aria-label="Temperature"
-            placeholder="0.7"
-            value={props.draft.temperature}
-            onInput={(e) => props.patch({ temperature: e.currentTarget.value })}
-          />
-        </Field>
-      </div>
 
       <Field label="INPUTS">
         <CapabilitiesInput
@@ -193,6 +170,62 @@ const ModelFields: Component<ModelFieldsProps> = (props) => {
           onChange={(provider_tools) => props.patch({ provider_tools })}
         />
       </Field>
+
+      <div class="flex flex-col gap-2">
+        <button
+          type="button"
+          class="text-[10px] font-bold uppercase tracking-widest text-base-content/40 hover:text-primary text-left"
+          onClick={() => setAdvanced(!advanced())}
+        >
+          {advanced() ? "▾" : "▸"} ADVANCED
+        </button>
+
+        <Show when={advanced()}>
+          <div class="flex flex-col gap-3">
+            <Field label="BASE_URL">
+              <input
+                class={INPUT_CLS}
+                aria-label="Base URL"
+                placeholder="https://api.example.com/v1"
+                spellcheck={false}
+                value={props.draft.base_url}
+                onInput={(e) =>
+                  props.patch({ base_url: e.currentTarget.value })
+                }
+              />
+            </Field>
+            <Field label="KEY VARIABLE">
+              <input
+                class={INPUT_CLS}
+                aria-label="API key env var override"
+                placeholder={
+                  derivedKey() === "" ? "OPENROUTER_API_KEY" : derivedKey()
+                }
+                spellcheck={false}
+                value={props.draft.api_key_name}
+                onInput={(e) =>
+                  props.patch({ api_key_name: e.currentTarget.value })
+                }
+              />
+            </Field>
+            <Field label="TEMPERATURE">
+              <input
+                type="number"
+                step="0.1"
+                min="0"
+                max="2"
+                class={INPUT_CLS}
+                aria-label="Temperature"
+                placeholder="0.7"
+                value={props.draft.temperature}
+                onInput={(e) =>
+                  props.patch({ temperature: e.currentTarget.value })
+                }
+              />
+            </Field>
+          </div>
+        </Show>
+      </div>
     </div>
   );
 };

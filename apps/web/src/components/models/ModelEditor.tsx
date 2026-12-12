@@ -15,7 +15,9 @@ import {
   fetchSecretStatus,
 } from "../../stores/models.store";
 import { loadAll } from "../../stores/agent-builder.store";
+import type { ModelPatch } from "../../stores/models.store";
 import type { ModelConfig } from "../../stores/agent-builder.store";
+import { keyNameForProvider } from "@podlet/types";
 import ModelFields, {
   type Draft,
   emptyDraft,
@@ -82,27 +84,40 @@ const ModelEditor: Component = () => {
       return;
     }
     const d = draft();
-    const keyName = d.api_key_name.trim();
-    if (!d.provider.trim() || !d.model.trim()) {
+    const provider = d.provider.trim();
+    const override = d.api_key_name.trim();
+    if (!provider || !d.model.trim()) {
       setStatus("ERROR");
       setMessage("provider and model are required");
       return;
     }
-    if (keyName && !KEY_RE.test(keyName)) {
+
+    // Only a variable that differs from the one derived off the provider is
+    // worth storing; litellm reads the derived one on its own otherwise.
+    const derived = keyNameForProvider(provider);
+    const hasOverride = override !== "" && override !== derived;
+    if (hasOverride && !KEY_RE.test(override)) {
       setStatus("ERROR");
-      setMessage("api key name must look like ALIBABA_API_KEY");
+      setMessage("key variable must look like ALIBABA_API_KEY");
       return;
     }
 
-    const config: ModelConfig = {
-      provider: d.provider.trim(),
+    const config: ModelPatch = {
+      provider,
       model: d.model.trim(),
     };
-    if (keyName) config.api_key_name = keyName;
-    if (d.base_url.trim()) config.base_url = d.base_url.trim();
+    if (hasOverride) config.api_key_name = override;
+    else if (wasEdit) config.api_key_name = null;
+
+    const baseUrl = d.base_url.trim();
+    if (baseUrl !== "") config.base_url = baseUrl;
+    else if (wasEdit) config.base_url = null;
+
     const temp = d.temperature.trim();
     if (temp !== "" && !Number.isNaN(Number(temp))) {
       config.temperature = Number(temp);
+    } else if (wasEdit) {
+      config.temperature = null;
     }
     const anyCap = Object.values(d.capabilities).some((v) => v === true);
     if (wasEdit ? anyCap || hadCapabilities() : anyCap) {
@@ -112,9 +127,10 @@ const ModelEditor: Component = () => {
     if (wasEdit || tools.length > 0) config.provider_tools = tools;
 
     setStatus("SAVING");
+    // Never any nulls on create: they are only produced for edits above.
     const result = wasEdit
       ? await updateModel(name, config)
-      : await createModel(name, config);
+      : await createModel(name, config as ModelConfig);
     if (!result.ok) {
       setStatus("ERROR");
       setMessage(result.error);

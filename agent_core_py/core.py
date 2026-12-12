@@ -38,6 +38,22 @@ class LLMConfig(BaseModel):
     reasoning_effort: Optional[Literal["low", "medium", "high", "none"]] = None
 
 
+def _resolve_api_key(api_key_name: Optional[str]) -> Optional[str]:
+    """api_key to pass to litellm, or None to let litellm resolve its own.
+
+    No api_key_name -> None: litellm looks up the provider's own env var
+    (e.g. OPENROUTER_API_KEY) when no api_key is passed. A named variable that
+    is missing or empty raises instead of handing litellm an empty string,
+    which would surface as an opaque provider 401.
+    """
+    if not api_key_name:
+        return None
+    value = os.getenv(api_key_name, "")
+    if not value:
+        raise ValueError(f"API key variable {api_key_name} is not set in .env")
+    return value
+
+
 class AgentRequest(BaseModel):
     system_prompt: str
     history: list[dict]
@@ -296,7 +312,9 @@ class AgentConstructor:
         if cfg.reasoning_effort is not None and not self._is_opencode():
             completion_kwargs["reasoning_effort"] = cfg.reasoning_effort
         if cfg.api_key_name:
-            completion_kwargs["api_key"] = os.getenv(cfg.api_key_name, "")
+            api_key = _resolve_api_key(cfg.api_key_name)
+            if api_key is not None:
+                completion_kwargs["api_key"] = api_key
 
         # Provider identification headers -----------------------------------
         extra_headers: dict[str, str] = {}
@@ -399,10 +417,9 @@ async def generate(req: GenerateRequest):
         common["api_base"] = req.base_url
     # Only pass an api_key when the configured env var actually resolves --
     # litellm should fall back to its own env lookup rather than receive "".
-    if req.api_key_name:
-        api_key = os.getenv(req.api_key_name, "")
-        if api_key:
-            common["api_key"] = api_key
+    api_key = _resolve_api_key(req.api_key_name)
+    if api_key is not None:
+        common["api_key"] = api_key
     if req.extra_body:
         common["extra_body"] = req.extra_body
 

@@ -2,8 +2,9 @@ import { type Component, Show, createSignal } from "solid-js";
 import { saveSecret } from "../../stores/models.store";
 
 interface ApiKeyFieldProps {
-  /** The api_key_name the value is written to. */
+  /** The env var the value is written to. Empty when no provider is set yet. */
   name: string;
+  disabled?: boolean;
   onSaved: () => void;
 }
 
@@ -64,13 +65,16 @@ const ApiKeyField: Component<ApiKeyFieldProps> = (props) => {
         <button
           type="button"
           class="btn btn-ghost btn-sm text-xs border border-base-content/20 hover:border-primary hover:text-primary"
+          disabled={props.disabled}
           onClick={submit}
         >
           SET_KEY
         </button>
       </div>
       <div class="text-[10px] text-base-content/40 font-mono">
-        written to .env as {props.name}
+        {props.disabled
+          ? "enter a provider first"
+          : `saved to .env as ${props.name}`}
       </div>
     </div>
   );

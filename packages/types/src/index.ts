@@ -19,6 +19,15 @@ export type PodletContentPart =
   | ChatCompletionContentPart
   | { type: 'video_url'; video_url: { url: string } }
 
+/**
+ * Env var litellm reads for a provider: "openrouter" -> "OPENROUTER_API_KEY".
+ * Trimmed, uppercased, every char outside A-Z0-9 replaced with `_`, then
+ * `_API_KEY` appended.
+ */
+export function keyNameForProvider(provider: string): string {
+  return provider.trim().toUpperCase().replace(/[^A-Z0-9]/g, '_') + '_API_KEY'
+}
+
 //==============================
 // CONFIG
 // =============================

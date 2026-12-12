@@ -130,7 +130,7 @@ The compose file maps the gateway as `3000:3000`. To expose Podlet on a differen
 
 ### `.env`
 
-API keys live in `~/.podlet/.env`, one per provider (`OPENAI_API_KEY=...`, `ANTHROPIC_API_KEY=...`, ...). The Python core reads this file on every request — edits apply without restarting.
+API keys live in `~/.podlet/.env`, one per provider (`OPENAI_API_KEY=...`, `ANTHROPIC_API_KEY=...`, ...). The variable name is derived from the provider — `openrouter` → `OPENROUTER_API_KEY` — so the model editor writes the value you paste there for you. The Python core reads this file on every request — edits apply without restarting.
 
 ### `models.json`
 
@@ -138,12 +138,12 @@ Maps the model ids used by agents to actual provider models:
 
 ```json
 {
-  "fast": { "provider": "openrouter", "model": "zai/glm-4.6", "api_key_name": "OPENROUTER_API_KEY" },
-  "smart": { "provider": "anthropic", "model": "claude-sonnet-4-20250514", "api_key_name": "ANTHROPIC_API_KEY" }
+  "fast": { "provider": "openrouter", "model": "zai/glm-4.6" },
+  "smart": { "provider": "anthropic", "model": "claude-sonnet-4-20250514" }
 }
 ```
 
-The `api_key_name` field is only necessary if the provider is a "small, recent, or niche" provider not officially supported by [litellm](https://docs.litellm.ai/docs/providers), or if you want a custom `api_key_name`.
+For a provider litellm knows, `provider` + `model` is all that is needed: litellm resolves the key itself from `<PROVIDER>_API_KEY`. `base_url` and `api_key_name` are for custom endpoints only — a provider not officially supported by [litellm](https://docs.litellm.ai/docs/providers), or a provider whose variable name differs (`fireworks_ai` → `FIREWORKS_AI_API_KEY`, `cohere` → `CO_API_KEY`).
 
 Agent files reference these entries by key (`"model": "smart"`) — see [Agent Configuration](#agent-configuration) below.
 
