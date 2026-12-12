@@ -116,6 +116,42 @@ export class AgentChatLoop {
 
 
   private async callLLM() {
+    // Silence watchdog: while the model produces nothing the browser is told
+    // how long it has been silent, so the UI can show "Waiting for the model,
+    // 0:07" instead of a blank screen. The clock starts with the call, every
+    // output chunk resets it, and the signal is closed exactly once when output
+    // resumes or the call ends (see the finally below).
+    const SILENCE_AFTER_MS = 5000;
+    const SILENCE_REPEAT_MS = 1000;
+    let silenceStart = Date.now();
+    let waitingActive = false;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    const endWaiting = () => {
+      if (!waitingActive) return;
+      waitingActive = false;
+      this.emit({
+        AgentId: this.agentDef.agentId,
+        type: "CUSTOM" as any,
+        name: "LLM_WAITING",
+        data: { waiting: false },
+      } as any)
+    }
+    const schedule = (delay: number) => {
+      if (timer !== null) clearTimeout(timer);
+      timer = setTimeout(() => {
+        timer = null;
+        waitingActive = true;
+        this.emit({
+          AgentId: this.agentDef.agentId,
+          type: "CUSTOM" as any,
+          name: "LLM_WAITING",
+          data: { waiting: true, elapsedMs: Date.now() - silenceStart },
+        } as any)
+        schedule(SILENCE_REPEAT_MS);
+      }, delay);
+    }
+    schedule(SILENCE_AFTER_MS);
+
     try {
       const accu = new MessageAccumulator();
       let terminalFinishReason: "stop" | "tool_calls" | null = null;
@@ -155,6 +191,18 @@ export class AgentChatLoop {
           }
         }
 
+        const hasAnswerDelta =
+          (typeof chunk.delta.content === "string" && chunk.delta.content.length > 0) ||
+          (Array.isArray(chunk.delta.tool_calls) && chunk.delta.tool_calls.length > 0);
+
+        // Any chunk that actually carries output restarts the silence clock and
+        // closes an open waiting signal (before its content is emitted).
+        if (reasoningDeltas.length > 0 || hasAnswerDelta) {
+          silenceStart = Date.now();
+          endWaiting();
+          schedule(SILENCE_AFTER_MS);
+        }
+
         for (const reasoningDelta of reasoningDeltas) {
           if (thinkingMessageId === null) {
             thinkingMessageId = randomUUIDv7();
@@ -172,9 +220,6 @@ export class AgentChatLoop {
           } as any)
         }
 
-        const hasAnswerDelta =
-          (typeof chunk.delta.content === "string" && chunk.delta.content.length > 0) ||
-          (Array.isArray(chunk.delta.tool_calls) && chunk.delta.tool_calls.length > 0);
         if (hasAnswerDelta) endThinking();
 
         this.emit({
@@ -302,6 +347,10 @@ export class AgentChatLoop {
       });
       this.transitionTo(AgentState.FAILED);
       return;
+    } finally {
+      // No timer may outlive the call, on any path.
+      if (timer !== null) clearTimeout(timer);
+      endWaiting();
     }
   }
   private async executeTools(calls: ChatCompletionMessageToolCall[]) {

@@ -67,14 +67,17 @@ export class AgentClient {
     const baseUrl = this.appContainer.initConfig.llmApiUrl.replace(/\/$/, '');
     const url = baseUrl + this.streamEndpoint;
 
-    const response = await fetch(url, {
+    // Bun's fetch takes a timeout in ms; it is not part of the DOM RequestInit type.
+    const init: RequestInit & { timeout?: number } = {
       method: 'POST',
       headers: {
         "Content-Type": "application/json",
         "Accept": "text/event-stream",
       },
       body: JSON.stringify(request),
-    });
+      timeout: 30 * 60_000,
+    };
+    const response = await fetch(url, init);
 
     if (!response.ok) {
       const errorText = await response.text();

@@ -131,6 +131,36 @@ function ThinkingRow(props: { entry: ThinkingEntry }) {
   );
 }
 
+// ─── Waiting Row ─────────────────────────────────────────────────────────────
+
+// Elapsed wait as m:ss, e.g. 7000 -> "0:07".
+function formatElapsed(ms: number): string {
+  const total = Math.max(0, Math.floor(ms / 1000));
+  const minutes = Math.floor(total / 60);
+  const seconds = total % 60;
+  return `${minutes}:${seconds.toString().padStart(2, '0')}`;
+}
+
+// Read-only status line: it reports that the model has gone silent, nothing
+// to expand or click.
+function WaitingRow(props: { agentId: string; elapsedMs: number }) {
+  return (
+    <div class="rounded-lg border border-base-300 text-sm overflow-hidden">
+      <div class="w-full flex items-center gap-2 px-3 py-2">
+        <span class="size-2 rounded-full shrink-0 bg-base-content/40 animate-pulse" />
+        <span class="text-xs font-mono text-base-content/50">waiting</span>
+        <span class="text-base-content/60">Waiting for the model</span>
+        <Show when={props.agentId !== mainInstanceId()}>
+          <span class="badge badge-ghost badge-xs font-mono text-[10px] text-base-content/40 max-w-[10rem] truncate">
+            {props.agentId}
+          </span>
+        </Show>
+        <span class="ml-auto shrink-0 text-xs font-mono text-base-content/40">{formatElapsed(props.elapsedMs)}</span>
+      </div>
+    </div>
+  );
+}
+
 // ─── Subagent Section ─────────────────────────────────────────────────────────
 
 function SubagentRow(props: { agentId: string; messages: ChatCompletionMessageParam[] }) {
@@ -185,9 +215,11 @@ export default function ActivityPanel() {
   const toolCount = () => state.tools.length;
   const thinkingCount = () => state.thinking.length;
   const subagentIds = () => Object.keys(state.subagents);
+  const waitingEntries = () => Object.entries(state.llmWaits);
   // Reasoning alone is activity: the panel must not stay hidden while the
   // model thinks and no tool has been called yet.
-  const hasActivity = () => toolCount() > 0 || thinkingCount() > 0 || subagentIds().length > 0;
+  const hasActivity = () => toolCount() > 0 || thinkingCount() > 0 || subagentIds().length > 0
+    || waitingEntries().length > 0;
   const pendingTools = () => state.tools.filter(t => t.result === undefined).length;
 
   return (
@@ -224,6 +256,14 @@ export default function ActivityPanel() {
         {/* Body */}
         <Show when={open()}>
           <div class="px-3 pb-3 space-y-1.5 border-t border-base-300">
+            {/* silent model */}
+            <Show when={waitingEntries().length > 0}>
+              <p class="text-xs text-base-content/40 pt-2 pb-1 uppercase tracking-wide">Waiting</p>
+              <For each={waitingEntries()}>
+                {([agentId, elapsedMs]) => <WaitingRow agentId={agentId} elapsedMs={elapsedMs} />}
+              </For>
+            </Show>
+
             {/* reasoning */}
             <Show when={thinkingCount() > 0}>
               <p class="text-xs text-base-content/40 pt-2 pb-1 uppercase tracking-wide">Thinking</p>
