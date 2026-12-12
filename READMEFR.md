@@ -130,7 +130,7 @@ Le fichier compose mappe la gateway en `3000:3000`. Pour exposer Podlet sur un a
 
 ### `.env`
 
-Les clés d'API se trouvent dans `~/.podlet/.env`, une par fournisseur (`OPENAI_API_KEY=...`, `ANTHROPIC_API_KEY=...`, ...). Le core Python lit ce fichier à chaque requête — les modifications s'appliquent sans redémarrage.
+Les clés d'API se trouvent dans `~/.podlet/.env`, une par fournisseur (`OPENAI_API_KEY=...`, `ANTHROPIC_API_KEY=...`, ...). Le nom de la variable est dérivé du fournisseur — `openrouter` → `OPENROUTER_API_KEY` — l'éditeur de modèles y écrit donc la valeur que vous collez. Le core Python lit ce fichier à chaque requête — les modifications s'appliquent sans redémarrage.
 
 ### `models.json`
 
@@ -138,12 +138,12 @@ Fait correspondre les identifiants de modèles utilisés par les agents aux mod�
 
 ```json
 {
-  "fast": { "provider": "openrouter", "model": "zai/glm-4.6", "api_key_name": "OPENROUTER_API_KEY" },
-  "smart": { "provider": "anthropic", "model": "claude-sonnet-4-20250514", "api_key_name": "ANTHROPIC_API_KEY" }
+  "fast": { "provider": "openrouter", "model": "zai/glm-4.6" },
+  "smart": { "provider": "anthropic", "model": "claude-sonnet-4-20250514" }
 }
 ```
 
-Le champ `api_key_name` n'est nécessaire que si le fournisseur est « petit, récent ou de niche » et n'est pas officiellement pris en charge par [litellm](https://docs.litellm.ai/docs/providers), ou si vous souhaitez un `api_key_name` personnalisé.
+Pour un fournisseur connu de litellm, `provider` + `model` suffisent : litellm résout lui-même la clé depuis `<PROVIDER>_API_KEY`. `base_url` et `api_key_name` ne servent qu'aux endpoints personnalisés — un fournisseur non pris en charge officiellement par [litellm](https://docs.litellm.ai/docs/providers), ou dont le nom de variable diffère (`fireworks_ai` → `FIREWORKS_AI_API_KEY`, `cohere` → `CO_API_KEY`).
 
 Les fichiers d'agents référencent ces entrées par leur clé (`"model": "smart"`) — voir [Configuration des agents](#configuration-des-agents) ci-dessous.
 

@@ -81,12 +81,14 @@ export default function modelsRoutes(container: AppContainer) {
         return { error: e.message };
       }
     }, {
+      // Nullable: an explicit null is how the client clears a field. The
+      // manager drops null keys after merging the patch.
       body: t.Object({
         provider: t.Optional(t.String()),
         model: t.Optional(t.String()),
-        api_key_name: t.Optional(t.String()),
-        temperature: t.Optional(t.Number()),
-        base_url: t.Optional(t.String()),
+        api_key_name: t.Optional(t.Nullable(t.String())),
+        temperature: t.Optional(t.Nullable(t.Number())),
+        base_url: t.Optional(t.Nullable(t.String())),
         capabilities: t.Optional(capabilitiesSchema),
         provider_tools: t.Optional(providerToolsSchema),
       })

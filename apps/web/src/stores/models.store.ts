@@ -18,6 +18,18 @@ export type ModelMutation =
   | { ok: true; model: ModelConfig }
   | { ok: false; error: string };
 
+/**
+ * A PUT body. `null` on a clearable field tells the gateway to drop it from
+ * the saved entry; omitting it leaves the stored value untouched.
+ */
+export type ModelPatch = Partial<
+  Omit<ModelConfig, "api_key_name" | "base_url" | "temperature">
+> & {
+  api_key_name?: string | null;
+  base_url?: string | null;
+  temperature?: number | null;
+};
+
 // ─── Helpers ─────────────────────────────────────────────────────────────────
 
 async function readBody(res: Response): Promise<any> {
@@ -78,7 +90,7 @@ export async function createModel(
 
 export async function updateModel(
   name: string,
-  patch: Partial<ModelConfig>
+  patch: ModelPatch
 ): Promise<ModelMutation> {
   try {
     const res = await fetch(BASE + "/models/" + encodeURIComponent(name), {
@@ -91,7 +103,7 @@ export async function updateModel(
     const current = models()[name] ?? ({} as ModelConfig);
     const model = {
       ...current,
-      ...((body && body.config ? body.config : patch) as ModelConfig),
+      ...((body && body.config ? body.config : patch) as unknown as ModelConfig),
     } as ModelConfig;
     setModels((prev) => ({ ...prev, [name]: model }));
     return { ok: true, model };

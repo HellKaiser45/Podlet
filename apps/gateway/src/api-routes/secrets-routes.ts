@@ -1,4 +1,5 @@
 import { Elysia, t } from 'elysia';
+import { keyNameForProvider } from '@podlet/types';
 import AppContainer from '../runtime';
 import { SecretsManager } from '../system/secrets';
 
@@ -10,11 +11,17 @@ export default function secretsRoutes(container: AppContainer) {
   const secrets = new SecretsManager(container.initConfig.podletDir);
 
   return new Elysia({ prefix: '/secrets' })
-    // GET which api_key_name entries are set
+    // GET which api_key_name entries are set. A model without an explicit
+    // api_key_name is covered by the env var litellm itself reads for its
+    // provider, so that derived name is what the UI reports.
     .get('/', async () => {
       const names = Object.values(container.modelManager.models)
-        .map((model) => model?.api_key_name)
-        .filter((name): name is string => typeof name === 'string');
+        .map((model) =>
+          model?.api_key_name
+            ? model.api_key_name
+            : keyNameForProvider(model?.provider ?? '')
+        )
+        .filter((name): name is string => typeof name === 'string' && name !== '_API_KEY');
 
       return { secrets: await secrets.list(names) };
     })
