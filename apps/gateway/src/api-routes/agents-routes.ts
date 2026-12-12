@@ -72,7 +72,6 @@ export default function agentsRoutes(container: AppContainer) {
         subAgents: t.Optional(t.Array(t.String())),
         response_format: t.Optional(t.Record(t.String(), t.Any())),
         thinking: AgentThinkingSchema,
-        web_search: t.Optional(t.Boolean()),
       })
     })
     
@@ -115,7 +114,6 @@ export default function agentsRoutes(container: AppContainer) {
         subAgents: t.Optional(t.Array(t.String())),
         response_format: t.Optional(t.Record(t.String(), t.Any())),
         thinking: AgentThinkingSchema,
-        web_search: t.Optional(t.Boolean()),
       })
     })
     

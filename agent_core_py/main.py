@@ -1,3 +1,4 @@
+import asyncio
 import json
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
@@ -13,6 +14,12 @@ from core import (
     transcription_router,
 )
 from openai.types.chat import ChatCompletionFunctionTool
+
+# Idle timeout guard: the gateway reads this stream with Bun's fetch, whose
+# default idle timeout is 300s. A slow model (or a long provider wait before
+# the first chunk) would otherwise kill a healthy stream, so a comment frame
+# is emitted when nothing else goes out for this long.
+KEEPALIVE_SECONDS = 15
 
 app = FastAPI()
 
@@ -41,7 +48,6 @@ class WebChatRequest(BaseModel):
     api_key_name: Optional[str] = None
     reasoning_effort: Optional[Literal["low", "medium", "high", "none"]] = None
     response_format: Optional[dict] = None
-    web_search: Optional[bool] = None
     request_body: Optional[dict] = None
 
 
@@ -60,7 +66,6 @@ async def chat_stream(req: WebChatRequest):
         api_key_name=req.api_key_name,
         reasoning_effort=req.reasoning_effort,
         base_url=req.base_url,
-        web_search=req.web_search,
         request_body=req.request_body,
     )
 
@@ -77,15 +82,26 @@ async def chat_stream(req: WebChatRequest):
 
     async def event_generator():
         try:
-            # We pass the history from the request to run_streaming
-            async for item in agent.run_streaming(req.history):
-                # LiteLLM's chunk is a Pydantic model; model_dump_json is standard
-                # Provider-executed tools (web search) come through as plain
-                # dicts describing the tool call rather than a model chunk, so
-                # they are forwarded as their own SSE event for the UI.
-                if isinstance(item, dict) and item.get("type") == "provider_tool":
-                    yield f"data: {json.dumps(item)}\n\n"
-                    continue
+            # We pass the history from the request to run_streaming.
+            # Each __anext__() is driven as a Task so a keep-alive frame can be
+            # sent while it is still pending. wait_for() would be wrong here:
+            # it cancels the pending await on timeout, aborting the litellm
+            # call mid-flight.
+            iterator = agent.run_streaming(req.history).__aiter__()
+            while True:
+                pending_item = asyncio.ensure_future(iterator.__anext__())
+                while True:
+                    done, _ = await asyncio.wait(
+                        {pending_item}, timeout=KEEPALIVE_SECONDS
+                    )
+                    if done:
+                        break
+                    # SSE comment frame: ignored by the client's parser.
+                    yield ": keep-alive\n\n"
+                try:
+                    item = pending_item.result()
+                except StopAsyncIteration:
+                    break
                 # LiteLLM's chunk is a Pydantic model; model_dump_json is standard
                 event_data = json.dumps({"type": "chunk", "chunk": item.model_dump()})
                 yield f"data: {event_data}\n\n"

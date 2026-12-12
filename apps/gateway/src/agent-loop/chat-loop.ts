@@ -1,5 +1,5 @@
 import { MessageAccumulator } from "../agent_client";
-import { AgentStackFrame, Agent, ExecutionContext, AgentState, AgentToolSuspended, LiteLLMMessage, isAssistantWithToolCalls, isProviderToolEvent, CustomBaseEvent } from "../types";
+import { AgentStackFrame, Agent, ExecutionContext, AgentState, AgentToolSuspended, LiteLLMMessage, isAssistantWithToolCalls, CustomBaseEvent } from "../types";
 import { ChatCompletionMessageToolCall } from "openai/resources/index";
 import { CoreToolsManager } from "../tools/core/core_tools";
 import AppContainer from "../runtime";
@@ -122,48 +122,61 @@ export class AgentChatLoop {
 
       const messageId = randomUUIDv7()
 
+      // Reasoning is streamed as its own message so the UI is not blank while the
+      // model thinks. One thinking message per LLM call: it starts lazily at the
+      // first reasoning delta and is closed exactly once, on the first answer or
+      // tool-call delta or when the stream ends.
+      let thinkingMessageId: string | null = null;
+      let thinkingEnded = false;
+      const endThinking = () => {
+        if (thinkingMessageId === null || thinkingEnded) return;
+        thinkingEnded = true;
+        this.emit({
+          AgentId: this.agentDef.agentId,
+          type: EventType.THINKING_TEXT_MESSAGE_END,
+          messageId: thinkingMessageId,
+        } as any)
+      }
+
       for await (const choice of this.appContainer.agentClient.chatStream(this.agentDef.agentId, this.context.frame.history, this.vfs)) {
-        // A provider-executed tool (e.g. web_search) already ran upstream: there
-        // is nothing to execute, so it becomes a synthetic timeline entry and
-        // never enters history or the accumulator.
-        if (isProviderToolEvent(choice)) {
-          const providerToolId = `provider-${randomUUIDv7()}`;
-
-          this.emit({
-            AgentId: this.agentDef.agentId,
-            type: EventType.TOOL_CALL_START,
-            toolCallId: providerToolId,
-            toolCallName: `provider:${choice.name}`,
-          });
-          this.emit({
-            AgentId: this.agentDef.agentId,
-            type: EventType.TOOL_CALL_ARGS,
-            toolCallId: providerToolId,
-            delta: JSON.stringify(choice.citations),
-          });
-          this.emit({
-            AgentId: this.agentDef.agentId,
-            type: EventType.TOOL_CALL_END,
-            toolCallId: providerToolId,
-          });
-          this.emit({
-            AgentId: this.agentDef.agentId,
-            type: EventType.TOOL_CALL_RESULT,
-            messageId: crypto.randomUUID(),
-            toolCallId: providerToolId,
-            role: "tool",
-            content: JSON.stringify({
-              provider_executed: true,
-              name: choice.name,
-              citations: choice.citations,
-            }),
-          });
-          continue;
-        }
-
         if (!choice.choices || choice.choices.length === 0) continue;
 
         const chunk = choice.choices[0];
+
+        // Reasoning sources: litellm's reasoning_content plus Anthropic-style
+        // thinking_blocks. Empty strings carry nothing and are skipped.
+        const reasoningDeltas: string[] = [];
+        if (typeof chunk.delta.reasoning_content === "string" && chunk.delta.reasoning_content.length > 0) {
+          reasoningDeltas.push(chunk.delta.reasoning_content);
+        }
+        for (const block of chunk.delta.thinking_blocks ?? []) {
+          if (typeof block?.thinking === "string" && block.thinking.length > 0) {
+            reasoningDeltas.push(block.thinking);
+          }
+        }
+
+        for (const reasoningDelta of reasoningDeltas) {
+          if (thinkingMessageId === null) {
+            thinkingMessageId = randomUUIDv7();
+            this.emit({
+              AgentId: this.agentDef.agentId,
+              type: EventType.THINKING_TEXT_MESSAGE_START,
+              messageId: thinkingMessageId,
+            } as any)
+          }
+          this.emit({
+            AgentId: this.agentDef.agentId,
+            type: EventType.THINKING_TEXT_MESSAGE_CONTENT,
+            messageId: thinkingMessageId,
+            delta: reasoningDelta,
+          } as any)
+        }
+
+        const hasAnswerDelta =
+          (typeof chunk.delta.content === "string" && chunk.delta.content.length > 0) ||
+          (Array.isArray(chunk.delta.tool_calls) && chunk.delta.tool_calls.length > 0);
+        if (hasAnswerDelta) endThinking();
+
         this.emit({
           AgentId: this.agentDef.agentId,
           type: EventType.TEXT_MESSAGE_CHUNK,
@@ -226,6 +239,8 @@ export class AgentChatLoop {
           }
         }
       }
+
+      endThinking();
 
       const terminalMessage = accu.buildMessage();
 

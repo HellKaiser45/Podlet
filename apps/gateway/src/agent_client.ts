@@ -1,5 +1,5 @@
 import type { ChatCompletionChunk, ChatCompletionMessage, ChatCompletionMessageToolCall } from 'openai/resources/chat/completions';
-import type { AgentRequest, AgentStreamEvent, LiteLLMStreamedChunk, ThinkingAnthropic, LiteLLMDelta, LiteLLMMessage, ProviderToolEvent } from './types';
+import type { AgentRequest, AgentStreamEvent, LiteLLMStreamedChunk, ThinkingAnthropic, LiteLLMDelta, LiteLLMMessage } from './types';
 import AppContainer from './runtime';
 import { getCoreToolDefinitions } from './tools/core/core_tools';
 import { VirtualFileSystem } from './system/sandbox';
@@ -59,11 +59,10 @@ export class AgentClient {
       tools: cleanedTools.length > 0 ? cleanedTools : undefined,
       response_format: agent.response_format,
       request_body: model.request_body,
-      web_search: agent.web_search === true ? true : undefined,
     }
   }
 
-  async *chatStream(agentId: string, history: LiteLLMMessage[], vfileSystem: VirtualFileSystem): AsyncGenerator<LiteLLMStreamedChunk | ProviderToolEvent, void, unknown> {
+  async *chatStream(agentId: string, history: LiteLLMMessage[], vfileSystem: VirtualFileSystem): AsyncGenerator<LiteLLMStreamedChunk, void, unknown> {
     const request = await this.buildRequest(agentId, history, vfileSystem)
     const baseUrl = this.appContainer.initConfig.llmApiUrl.replace(/\/$/, '');
     const url = baseUrl + this.streamEndpoint;
@@ -127,17 +126,6 @@ export class AgentClient {
             ? ` [${event.error_type}]`
             : "";
           throw new Error(errorMessage + errorType);
-        }
-
-        // A provider-executed tool (e.g. web_search) reports its citations in a
-        // dedicated event; it carries no choices, so it is yielded as-is.
-        if (typedEvent.type === "provider_tool") {
-          const providerEvent = event as ProviderToolEvent;
-          if (typeof providerEvent.name !== "string" || !Array.isArray(providerEvent.citations)) {
-            throw new Error("Agent Server Error: invalid provider_tool SSE event");
-          }
-          yield providerEvent;
-          continue;
         }
 
         if (typedEvent.type !== "chunk" || !("chunk" in event) || !event.chunk) {

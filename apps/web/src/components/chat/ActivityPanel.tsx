@@ -1,6 +1,6 @@
 import { createSignal, For, Show } from "solid-js";
 import { state, mainInstanceId } from "../../stores/chat.store";
-import type { ToolCall } from "../../stores/chat.store";
+import type { ToolCall, ThinkingEntry } from "../../stores/chat.store";
 import type { ChatCompletionMessageParam } from "@podlet/types";
 
 // ─── Tool Call Row ────────────────────────────────────────────────────────────
@@ -76,6 +76,61 @@ function ToolRow(props: { tool: ToolCall }) {
   );
 }
 
+// ─── Reasoning Row ────────────────────────────────────────────────────────────
+
+function ThinkingRow(props: { entry: ThinkingEntry }) {
+  // Open while the model is still thinking, so the wait is visibly doing
+  // something; once done it collapses to a preview the user can reopen.
+  const [openWhenDone, setOpenWhenDone] = createSignal(false);
+  const open = () => !props.entry.done || openWhenDone();
+
+  const preview = () => {
+    const text = props.entry.text.replace(/\s+/g, ' ').trim();
+    return text.length > 80 ? text.slice(0, 80) + '…' : text;
+  };
+
+  return (
+    <div class="rounded-lg border border-base-300 text-sm overflow-hidden">
+      <button
+        class="w-full flex items-center gap-2 px-3 py-2 hover:bg-base-300/40 transition-colors text-left"
+        aria-expanded={open()}
+        onClick={() => props.entry.done && setOpenWhenDone(o => !o)}
+      >
+        {/* status dot */}
+        <span
+          class={`size-2 rounded-full shrink-0 ${props.entry.done
+            ? 'bg-info'
+            : 'bg-info animate-pulse'
+            }`}
+        />
+        <span class="text-xs font-mono text-base-content/50">thinking</span>
+        <Show when={!open()}>
+          <span class="text-xs text-base-content/40 truncate flex-1 ml-1">
+            {preview()}
+          </span>
+        </Show>
+        <Show when={props.entry.agentId && props.entry.agentId !== mainInstanceId()}>
+          <span class="badge badge-ghost badge-xs font-mono text-[10px] text-base-content/40 max-w-[10rem] truncate">
+            {props.entry.agentId}
+          </span>
+        </Show>
+        <Show when={!props.entry.done}>
+          <span class="loading loading-dots loading-xs ml-1 text-base-content/40" />
+        </Show>
+        <span class="ml-auto shrink-0 text-base-content/30 text-xs">{open() ? '▲' : '▼'}</span>
+      </button>
+
+      <Show when={open()}>
+        <div class="border-t border-base-300 px-3 py-2">
+          <div class="max-h-40 overflow-y-auto text-xs text-base-content/60 whitespace-pre-wrap leading-relaxed">
+            {props.entry.text}
+          </div>
+        </div>
+      </Show>
+    </div>
+  );
+}
+
 // ─── Subagent Section ─────────────────────────────────────────────────────────
 
 function SubagentRow(props: { agentId: string; messages: ChatCompletionMessageParam[] }) {
@@ -128,8 +183,11 @@ export default function ActivityPanel() {
   const [open, setOpen] = createSignal(true);
 
   const toolCount = () => state.tools.length;
+  const thinkingCount = () => state.thinking.length;
   const subagentIds = () => Object.keys(state.subagents);
-  const hasActivity = () => toolCount() > 0 || subagentIds().length > 0;
+  // Reasoning alone is activity: the panel must not stay hidden while the
+  // model thinks and no tool has been called yet.
+  const hasActivity = () => toolCount() > 0 || thinkingCount() > 0 || subagentIds().length > 0;
   const pendingTools = () => state.tools.filter(t => t.result === undefined).length;
 
   return (
@@ -166,6 +224,14 @@ export default function ActivityPanel() {
         {/* Body */}
         <Show when={open()}>
           <div class="px-3 pb-3 space-y-1.5 border-t border-base-300">
+            {/* reasoning */}
+            <Show when={thinkingCount() > 0}>
+              <p class="text-xs text-base-content/40 pt-2 pb-1 uppercase tracking-wide">Thinking</p>
+              <For each={state.thinking}>
+                {(entry) => <ThinkingRow entry={entry} />}
+              </For>
+            </Show>
+
             {/* tools */}
             <Show when={toolCount() > 0}>
               <p class="text-xs text-base-content/40 pt-2 pb-1 uppercase tracking-wide">Tools</p>
