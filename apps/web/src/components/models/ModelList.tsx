@@ -22,8 +22,6 @@ const ModelRow: Component<{ name: string; config: ModelConfig }> = (props) => {
     );
   });
 
-  const tools = createMemo(() => props.config.provider_tools ?? []);
-
   const remove = async () => {
     setBusy(true);
     const error = await deleteModel(props.name);
@@ -90,19 +88,12 @@ const ModelRow: Component<{ name: string; config: ModelConfig }> = (props) => {
         {props.config.provider}
       </div>
 
-      <Show when={flags().length > 0 || tools().length > 0}>
+      <Show when={flags().length > 0}>
         <div class="flex flex-wrap gap-1 mt-1">
           <For each={flags()}>
             {(flag) => (
               <span class="border border-primary/40 px-1 text-[9px] font-bold uppercase tracking-wider text-primary">
                 {flag}
-              </span>
-            )}
-          </For>
-          <For each={tools()}>
-            {(tool) => (
-              <span class="border border-base-content/20 px-1 text-[9px] font-bold uppercase tracking-wider text-base-content/50">
-                {tool}
               </span>
             )}
           </For>

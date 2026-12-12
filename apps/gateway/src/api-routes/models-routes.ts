@@ -1,16 +1,6 @@
 import { Elysia, t } from 'elysia';
 import AppContainer from '../runtime';
-
-/** Provider tool names must be non-empty strings; anything else is a 400. */
-function invalidProviderTools(tools: unknown): string | null {
-  if (!Array.isArray(tools)) return null;
-  for (const entry of tools) {
-    if (typeof entry !== 'string' || entry.trim() === '') {
-      return 'provider_tools entries must be non-empty strings';
-    }
-  }
-  return null;
-}
+import { validateRequestBody } from '../system/models';
 
 const capabilitiesSchema = t.Object({
   image: t.Boolean(),
@@ -18,8 +8,6 @@ const capabilitiesSchema = t.Object({
   audio: t.Boolean(),
   file: t.Boolean(),
 });
-
-const providerToolsSchema = t.Array(t.String());
 
 export default function modelsRoutes(container: AppContainer) {
   return new Elysia({ prefix: '/models' })
@@ -38,10 +26,12 @@ export default function modelsRoutes(container: AppContainer) {
 
     // POST create model
     .post('/', async ({ body, set }) => {
-      const toolsError = invalidProviderTools(body.config.provider_tools);
-      if (toolsError) {
-        set.status = 400;
-        return { error: toolsError };
+      if (body.config.request_body !== undefined) {
+        const requestBodyError = validateRequestBody(body.config.request_body);
+        if (requestBodyError) {
+          set.status = 422;
+          return { error: requestBodyError };
+        }
       }
       try {
         const config = await container.modelManager.create(body.name, body.config);
@@ -61,17 +51,21 @@ export default function modelsRoutes(container: AppContainer) {
           temperature: t.Optional(t.Number()),
           base_url: t.Optional(t.String()),
           capabilities: t.Optional(capabilitiesSchema),
-          provider_tools: t.Optional(providerToolsSchema),
+          request_body: t.Optional(t.Any()),
         })
       })
     })
 
     // PUT update model
     .put('/:name', async ({ params, body, set }) => {
-      const toolsError = invalidProviderTools(body.provider_tools);
-      if (toolsError) {
-        set.status = 400;
-        return { error: toolsError };
+      // An explicit null clears the field (see ModelsManager.update), so only a
+      // real value is validated here.
+      if (body.request_body !== undefined && body.request_body !== null) {
+        const requestBodyError = validateRequestBody(body.request_body);
+        if (requestBodyError) {
+          set.status = 422;
+          return { error: requestBodyError };
+        }
       }
       try {
         const config = await container.modelManager.update(params.name, body);
@@ -90,7 +84,7 @@ export default function modelsRoutes(container: AppContainer) {
         temperature: t.Optional(t.Nullable(t.Number())),
         base_url: t.Optional(t.Nullable(t.String())),
         capabilities: t.Optional(capabilitiesSchema),
-        provider_tools: t.Optional(providerToolsSchema),
+        request_body: t.Optional(t.Nullable(t.Any())),
       })
     })
 

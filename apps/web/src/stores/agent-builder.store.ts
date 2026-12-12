@@ -13,8 +13,8 @@ export interface Agent {
   skills: string[];
   subAgents: string[];
   thinking?: AgentThinking;
-  /** Provider-executed tools (web_search, …) by name; missing means ON. */
-  provider_tools?: Record<string, boolean>;
+  /** Adds LiteLLM's web_search_options to every request for this agent. */
+  web_search?: boolean;
 }
 
 export interface ModelCapabilities {
@@ -31,8 +31,8 @@ export interface ModelConfig {
   temperature?: number;
   base_url?: string;
   capabilities?: ModelCapabilities;
-  /** Tools the provider runs itself, declared on the model. */
-  provider_tools?: string[];
+  /** Extra JSON merged into every request body for this model. */
+  request_body?: Record<string, unknown>;
 }
 
 export interface MCPServerConfig {
@@ -219,22 +219,6 @@ export function otherAgents(): Agent[] {
   return Object.values(agents()).filter((a) => a.agentId !== sel);
 }
 
-/**
- * The full tool map the gateway should see: every provider tool the model
- * declares, with the agent's explicit choice where it has one. A declared tool
- * defaults to ON, so a fresh agent gets the provider tools its model can run.
- */
-export function effectiveProviderTools(
-  agent: Agent | undefined,
-  modelConfig: ModelConfig | undefined
-): Record<string, boolean> {
-  const out: Record<string, boolean> = {};
-  for (const tool of modelConfig?.provider_tools ?? []) {
-    out[tool] = agent?.provider_tools?.[tool] ?? true;
-  }
-  return out;
-}
-
 /** The stored capability object, or all-false when the model declares none. */
 export function modelInputs(
   config: ModelConfig | undefined
@@ -328,20 +312,6 @@ export async function updateAgentField(
   } else {
     await doSave();
   }
-}
-
-/**
- * Flips one provider tool and persists the FULL effective map: an absent entry
- * means "default ON" to the gateway, so sending only the flipped key would make
- * every other tool silently unset on reload.
- */
-export async function toggleProviderTools(name: string): Promise<void> {
-  const agent = selectedAgent();
-  if (!agent) return;
-
-  const effective = effectiveProviderTools(agent, models()[agent.model]);
-  effective[name] = !(effective[name] ?? true);
-  await updateAgentField({ provider_tools: effective });
 }
 
 /**

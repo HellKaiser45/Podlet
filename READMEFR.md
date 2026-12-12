@@ -145,6 +145,20 @@ Fait correspondre les identifiants de modèles utilisés par les agents aux mod�
 
 Pour un fournisseur connu de litellm, `provider` + `model` suffisent : litellm résout lui-même la clé depuis `<PROVIDER>_API_KEY`. `base_url` et `api_key_name` ne servent qu'aux endpoints personnalisés — un fournisseur non pris en charge officiellement par [litellm](https://docs.litellm.ai/docs/providers), ou dont le nom de variable diffère (`fireworks_ai` → `FIREWORKS_AI_API_KEY`, `cohere` → `CO_API_KEY`).
 
+**`request_body`** — optionnel, par modèle. Un objet JSON simple fusionné en surface (shallow merge) dans l'appel LiteLLM à chaque requête : une clé que vous définissez remplace celle envoyée par Podlet, et les objets imbriqués (`extra_body`, `extra_headers`, …) sont transmis tels quels. C'est l'échappatoire pour les options propres à un fournisseur que litellm n'expose pas :
+
+```json
+{
+  "fast": {
+    "provider": "openai",
+    "model": "gpt-5",
+    "request_body": { "extra_body": { "enable_search": true } }
+  }
+}
+```
+
+Les clés réservées à Podlet — `model`, `messages`, `stream`, `tools`, `functions`, `input`, `api_key`, `api_base` — sont rejetées (422) pour qu'une entrée de modèle ne puisse pas casser la requête, tout comme un `request_body` dépassant 8 Ko une fois sérialisé.
+
 Les fichiers d'agents référencent ces entrées par leur clé (`"model": "smart"`) — voir [Configuration des agents](#configuration-des-agents) ci-dessous.
 
 ### `mcp.json`
@@ -181,6 +195,7 @@ Les agents sont des fichiers JSON dans `~/.podlet/agents/`, chargés au démarra
 - **`system_prompt`** — le nom de fichier d'un fichier Markdown (un prompt par fichier) dans `~/.podlet/prompts/`. `"backend_architect.md"` correspond à `~/.podlet/prompts/backend_architect.md`.
 - **`mcps`** — suit la même convention que Claude Code : une liste de noms de serveurs déclarés dans `mcp.json` auxquels cet agent doit avoir accès. Laisser vide pour aucun accès MCP.
 - **`subAgents`** — une liste d'`agentId` auxquels cet agent peut déléguer. Chaque identifiant devient un outil `agent_<id>` appelable depuis le contexte de cet agent, selon la même règle de nommage que les agents de premier niveau.
+- **`web_search`** — `true` envoie `web_search_options: {}` dans l'appel LiteLLM de cet agent, ce qui active la recherche côté fournisseur (le `web_search` d'OpenAI, par exemple). Omis (ou `false`), le paramètre n'est pas envoyé du tout.
 
 ---
 

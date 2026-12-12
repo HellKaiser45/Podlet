@@ -14,7 +14,7 @@ import {
 import ModelSelector from "./ModelSelector";
 import CapabilityToggles from "./CapabilityToggles";
 import ThinkingSelector from "./ThinkingSelector";
-import ProviderToolsSelector from "./ProviderToolsSelector";
+import WebSearchToggle from "./WebSearchToggle";
 import PromptEditor from "./PromptEditor";
 import SkillPicker from "./SkillPicker";
 import McpPicker from "./McpPicker";
@@ -198,12 +198,11 @@ const AgentDetail: Component = () => {
           <ThinkingSelector />
         </div>
 
-        {/* Provider tools */}
+        {/* Web search */}
         <div class="px-4 py-3 border-b border-base-content/10">
-          <SectionLabel label="PROVIDER TOOLS" />
-          <ProviderToolsSelector />
+          <SectionLabel label="WEB SEARCH" />
+          <WebSearchToggle />
         </div>
-
         {/* Core Directives */}
         <div class="px-4 py-3 border-b border-base-content/10">
           <PromptEditor />

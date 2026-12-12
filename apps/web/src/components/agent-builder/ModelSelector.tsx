@@ -6,7 +6,7 @@ import {
   type ModelConfig,
 } from "../../stores/agent-builder.store";
 
-/** Input flags and provider tools of one model, rendered as tiny mono badges. */
+/** Input flags of one model, rendered as tiny mono badges. */
 function modelBadges(config: ModelConfig): string[] {
   const out: string[] = [];
   const caps = config.capabilities;
@@ -14,7 +14,6 @@ function modelBadges(config: ModelConfig): string[] {
   if (caps?.video) out.push("VIDEO");
   if (caps?.audio) out.push("AUDIO");
   if (caps?.file) out.push("FILE");
-  for (const tool of config.provider_tools ?? []) out.push(tool);
   return out;
 }
 const ModelSelector: Component = () => {
