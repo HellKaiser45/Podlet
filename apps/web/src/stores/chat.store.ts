@@ -68,6 +68,9 @@ export interface ChatState {
   subagents: Record<string, ChatCompletionMessageParam[]>;
   media: GeneratedMedia[];
   thinking: ThinkingEntry[];
+  // AgentId -> latest elapsedMs while the model is silent. Cleared when the
+  // wait ends so the Activity panel's waiting line cannot linger.
+  llmWaits: Record<string, number>;
   pendingApprovals: PendingApproval[];
   error?: string;
   [key: string]: unknown;
@@ -84,6 +87,7 @@ export const [state, setState] = createStore<ChatState>({
   subagents: {},
   media: [],
   thinking: [],
+  llmWaits: {},
   pendingApprovals: [],
 });
 
@@ -126,6 +130,7 @@ export function clearConversation() {
     subagents: {},
     media: [],
     thinking: [],
+    llmWaits: {},
     pendingApprovals: [],
     error: undefined,
   })
@@ -271,6 +276,7 @@ export function callstreamandhandleevents(message: string) {
     subagents: {},
     media: [],
     thinking: [],
+    llmWaits: {},
     error: undefined,
   })
   setMainInstanceId(agent)
@@ -384,6 +390,16 @@ export function callstreamandhandleevents(message: string) {
                   if (chunk.data.name === "ARTIFACT_CREATED" && chunk.data.data?.artifacts) {
                     appendGeneratedMedia(chunk.data.data.toolCallId, chunk.data.data.artifacts);
                   }
+                  if (chunk.data.name === "LLM_WAITING") {
+                    const agentId: string | undefined = chunk.data.AgentId;
+                    if (agentId) {
+                      if (chunk.data.data?.waiting) {
+                        setState('llmWaits', agentId, chunk.data.data.elapsedMs);
+                      } else {
+                        setState(produce(conv => { delete conv.llmWaits[agentId]; }));
+                      }
+                    }
+                  }
                   break;
                 }
                 case "RUN_ERROR": {
@@ -411,6 +427,7 @@ export function callstreamandhandleevents(message: string) {
               _activeAbortController = null;
             }
             finishOpenThinking();
+            setState({ llmWaits: {} });
             if (isStreamAlive(myVersion) && state.status !== 'awaiting_approval' && !state.error) {
               setState({ status: 'idle' });
             }
@@ -525,6 +542,16 @@ export function resumeWithDecision(decisions: Record<string, { approved: boolean
               if (chunk.data.name === "ARTIFACT_CREATED" && chunk.data.data?.artifacts) {
                 appendGeneratedMedia(chunk.data.data.toolCallId, chunk.data.data.artifacts);
               }
+              if (chunk.data.name === "LLM_WAITING") {
+                const agentId: string | undefined = chunk.data.AgentId;
+                if (agentId) {
+                  if (chunk.data.data?.waiting) {
+                    setState('llmWaits', agentId, chunk.data.data.elapsedMs);
+                  } else {
+                    setState(produce(conv => { delete conv.llmWaits[agentId]; }));
+                  }
+                }
+              }
               break;
             }
             case "RUN_ERROR": {
@@ -552,6 +579,7 @@ export function resumeWithDecision(decisions: Record<string, { approved: boolean
           _activeAbortController = null;
         }
         finishOpenThinking();
+        setState({ llmWaits: {} });
         if (isStreamAlive(myVersion) && state.status !== 'awaiting_approval' && !state.error) {
           setState({ status: 'idle' });
         }
