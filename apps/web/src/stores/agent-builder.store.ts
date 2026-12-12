@@ -13,8 +13,6 @@ export interface Agent {
   skills: string[];
   subAgents: string[];
   thinking?: AgentThinking;
-  /** Adds LiteLLM's web_search_options to every request for this agent. */
-  web_search?: boolean;
 }
 
 export interface ModelCapabilities {

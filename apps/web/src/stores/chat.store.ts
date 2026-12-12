@@ -25,6 +25,15 @@ export interface ToolCall {
   agentId: string;
 }
 
+// Reasoning text streamed while a reasoning model thinks. Kept beside the
+// transcript so the Activity panel can show progress during the wait.
+export interface ThinkingEntry {
+  messageId: string;
+  agentId: string;
+  text: string;
+  done: boolean;
+}
+
 export interface PendingApproval {
   tool_call: {
     id: string;
@@ -58,6 +67,7 @@ export interface ChatState {
   tools: ToolCall[];
   subagents: Record<string, ChatCompletionMessageParam[]>;
   media: GeneratedMedia[];
+  thinking: ThinkingEntry[];
   pendingApprovals: PendingApproval[];
   error?: string;
   [key: string]: unknown;
@@ -73,6 +83,7 @@ export const [state, setState] = createStore<ChatState>({
   tools: [],
   subagents: {},
   media: [],
+  thinking: [],
   pendingApprovals: [],
 });
 
@@ -114,6 +125,7 @@ export function clearConversation() {
     tools: [],
     subagents: {},
     media: [],
+    thinking: [],
     pendingApprovals: [],
     error: undefined,
   })
@@ -159,6 +171,46 @@ function routeTextDelta(delta: string, instanceId: string | undefined, mainInsta
       }
     }
   }));
+}
+
+// Reasoning arrives as START / CONTENT / END, keyed by messageId. Both stream
+// handlers share this so a HIL resume shows exactly what a fresh turn shows.
+function applyThinkingEvent(type: string, data: any) {
+  const messageId: string | undefined = data?.messageId;
+  if (!messageId) return;
+
+  if (type === 'THINKING_TEXT_MESSAGE_START') {
+    if (state.thinking.some(t => t.messageId === messageId)) return;
+    setState('thinking', list => [
+      ...list,
+      { messageId, agentId: data.AgentId ?? '', text: '', done: false },
+    ]);
+    return;
+  }
+
+  const idx = state.thinking.findIndex(t => t.messageId === messageId);
+
+  if (type === 'THINKING_TEXT_MESSAGE_CONTENT') {
+    // A dropped START must not lose text: create the row on first delta.
+    if (idx === -1) {
+      setState('thinking', list => [
+        ...list,
+        { messageId, agentId: data.AgentId ?? '', text: data.delta ?? '', done: false },
+      ]);
+      return;
+    }
+    setState('thinking', idx, 'text', t => (t ?? '') + (data.delta ?? ''));
+    return;
+  }
+
+  if (type === 'THINKING_TEXT_MESSAGE_END' && idx !== -1) {
+    setState('thinking', idx, 'done', true);
+  }
+}
+
+// A turn that ends mid-thought must not leave a row spinning forever.
+function finishOpenThinking() {
+  setState('thinking', entry => !entry.done, 'done', true);
 }
 
 // One ARTIFACT_CREATED event can carry several files; all of them belong to
@@ -218,6 +270,7 @@ export function callstreamandhandleevents(message: string) {
     tools: [],
     subagents: {},
     media: [],
+    thinking: [],
     error: undefined,
   })
   setMainInstanceId(agent)
@@ -310,6 +363,11 @@ export function callstreamandhandleevents(message: string) {
                   setState('tools', t => t.id === chunk.data.toolCallId, 'args',
                     (a) => (a ?? '') + (chunk.data.delta ?? ''));
                   break;
+                case "THINKING_TEXT_MESSAGE_START":
+                case "THINKING_TEXT_MESSAGE_CONTENT":
+                case "THINKING_TEXT_MESSAGE_END":
+                  applyThinkingEvent(chunk.data.type, chunk.data);
+                  break;
                 case "TOOL_CALL_END":
                   break;
                 case "TOOL_CALL_RESULT":
@@ -352,6 +410,7 @@ export function callstreamandhandleevents(message: string) {
             if (_activeAbortController === abortController) {
               _activeAbortController = null;
             }
+            finishOpenThinking();
             if (isStreamAlive(myVersion) && state.status !== 'awaiting_approval' && !state.error) {
               setState({ status: 'idle' });
             }
@@ -446,6 +505,11 @@ export function resumeWithDecision(decisions: Record<string, { approved: boolean
             case "TOOL_CALL_ARGS":
               setState('tools', t => t.id === chunk.data.toolCallId, 'args', (a) => (a ?? '') + (chunk.data.delta ?? ''));
               break;
+            case "THINKING_TEXT_MESSAGE_START":
+            case "THINKING_TEXT_MESSAGE_CONTENT":
+            case "THINKING_TEXT_MESSAGE_END":
+              applyThinkingEvent(chunk.data.type, chunk.data);
+              break;
             case "TOOL_CALL_END":
               break;
             case "TOOL_CALL_RESULT":
@@ -487,6 +551,7 @@ export function resumeWithDecision(decisions: Record<string, { approved: boolean
         if (_activeAbortController === abortController) {
           _activeAbortController = null;
         }
+        finishOpenThinking();
         if (isStreamAlive(myVersion) && state.status !== 'awaiting_approval' && !state.error) {
           setState({ status: 'idle' });
         }

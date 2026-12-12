@@ -53,8 +53,6 @@ class LLMConfig(BaseModel):
     temperature: Optional[float] = None
     api_key_name: Optional[str] = None
     reasoning_effort: Optional[Literal["low", "medium", "high", "none"]] = None
-    # Per-agent toggle: when true the litellm call carries web_search_options.
-    web_search: Optional[bool] = None
     # Model-level escape hatch: extra litellm kwargs, shallow-merged per request.
     request_body: Optional[dict] = None
 
@@ -182,15 +180,14 @@ class AgentConstructor:
         with no hashing and no internal collision risk.
         """
         # reasoning_effort is part of the key: identical messages at different
-        # effort levels must not share a cached response. tools too: toggling a
-        # provider tool must not return the cached no-tool answer.
+        # effort levels must not share a cached response. tools too: toggling
+        # tool definitions must not return the cached tool-less answer.
         fingerprint = hashlib.sha256(
             json.dumps(
                 [
                     self._strip_image_parts(messages),
                     self.parameters.config.reasoning_effort,
                     self.parameters.tools,
-                    self.parameters.config.web_search,
                     self.parameters.config.request_body,
                 ],
                 sort_keys=True,
@@ -223,59 +220,6 @@ class AgentConstructor:
         if len(messages) > 2:
             points.append({"location": "message", "index": 1})
         return points
-
-    # ---- provider tool detection -------------------------------------------
-    @staticmethod
-    def _detect_provider_tool(chunk: Any) -> Optional[dict]:
-        """Detect provider-executed tool usage (web search) inside one chunk.
-
-        Two shapes are handled because two families of providers report it:
-        OpenAI-style ``delta.annotations`` url_citations, and DashScope-style
-        ``search_info`` on the chunk or choice extra fields. Returns the event
-        payload when the chunk carries tool output, else ``None``.
-        """
-        def _as_dict(obj: Any) -> dict:
-            if isinstance(obj, dict):
-                return obj
-            dump = getattr(obj, "model_dump", None)
-            return dump() if callable(dump) else {}
-
-        # OpenAI-style annotations ------------------------------------------
-        choices = getattr(chunk, "choices", None) or []
-        if choices:
-            delta = getattr(choices[0], "delta", None)
-            annotations = getattr(delta, "annotations", None)
-            if not annotations:
-                annotations = (getattr(delta, "model_extra", None) or {}).get(
-                    "annotations"
-                )
-            if annotations:
-                citations = [
-                    {
-                        "url": (a.get("url_citation") or {}).get("url"),
-                        "title": (a.get("url_citation") or {}).get("title"),
-                    }
-                    for a in (_as_dict(a) for a in annotations)
-                ]
-                return {"name": "web_search", "citations": citations}
-
-        # DashScope-style search_info ---------------------------------------
-        search_info = (getattr(chunk, "model_extra", None) or {}).get("search_info")
-        if not search_info:
-            for choice in choices:
-                search_info = (getattr(choice, "model_extra", None) or {}).get(
-                    "search_info"
-                )
-                if search_info:
-                    break
-        if search_info:
-            citations = [
-                {"url": _as_dict(s).get("url"), "title": _as_dict(s).get("title")}
-                for s in (search_info.get("search_results") or [])
-            ]
-            return {"name": "web_search", "citations": citations}
-
-        return None
 
     # ---- main entry point --------------------------------------------------
     async def run_streaming(
@@ -355,11 +299,6 @@ class AgentConstructor:
         if extra_headers:
             completion_kwargs["extra_headers"] = extra_headers
 
-        # Per-agent web search: litellm's documented opt-in parameter. Absent or
-        # false sends nothing at all, so the provider default applies.
-        if cfg.web_search:
-            completion_kwargs["web_search_options"] = {}
-
         # Model-level escape hatch, applied last so it can override what Podlet
         # sends: a top-level shallow merge, nested objects (extra_body) passed
         # through as given. Reserved keys are skipped here as defence in depth;
@@ -381,7 +320,6 @@ class AgentConstructor:
             f"msg_count={len(messages)}"
         )
 
-        emitted_tools: set[str] = set()
         try:
             response = await acompletion(**completion_kwargs)
             if not isinstance(response, CustomStreamWrapper):
@@ -389,13 +327,6 @@ class AgentConstructor:
                     f"Expected CustomStreamWrapper, got {type(response).__name__}"
                 )
             async for chunk in response:
-                # Provider-executed tools (web search) arrive as extra fields on
-                # an otherwise normal chunk; surface each tool at most once per
-                # stream so the UI renders citations exactly once.
-                tool_event = self._detect_provider_tool(chunk)
-                if tool_event and tool_event["name"] not in emitted_tools:
-                    emitted_tools.add(tool_event["name"])
-                    yield {"type": "provider_tool", **tool_event}
                 yield chunk
         except Exception as e:
             print(f"Stream error [{cfg.provider}/{cfg.model}]: {type(e).__name__}: {e}")

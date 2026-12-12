@@ -98,8 +98,6 @@ export interface AgentRequest {
 
   /** Model-level escape hatch, shallow-merged into the LiteLLM kwargs. */
   request_body?: Record<string, unknown>;
-  /** When true the LiteLLM call carries `web_search_options: {}`. */
-  web_search?: boolean;
 }
 
 //=======================================================================================
@@ -157,21 +155,10 @@ export interface Skillneeded extends SkillFrontmatter {
   location: string;
 }
 
-/**
- * A tool the PROVIDER executed itself (e.g. web_search): the search ran upstream
- * and the result arrives as citations, not as a tool call we can execute.
- */
-export interface ProviderToolEvent {
-  type: "provider_tool";
-  name: string;
-  citations: Array<Record<string, unknown>>;
-}
-
 /** SSE events emitted by the Python LLM service. */
 export type AgentStreamEvent =
   | { type: "chunk"; chunk: LiteLLMStreamedChunk }
-  | { type: "error"; error: string; error_type?: string }
-  | ProviderToolEvent;
+  | { type: "error"; error: string; error_type?: string };
 
 /** Attachment kinds a model may accept. Nothing is discovered; the user sets these. */
 export type CapabilityFlag = 'image' | 'video' | 'audio' | 'file';
@@ -231,11 +218,6 @@ export interface Agent {
    * absent field) sends nothing and lets the provider decide.
    */
   thinking?: AgentThinking;
-  /**
-   * Provider-run web search. When true, the LiteLLM call is made with
-   * `web_search_options: {}`; when false or absent nothing is sent.
-   */
-  web_search?: boolean;
 }
 
 export type AgentThinking = 'default' | 'none' | 'low' | 'medium' | 'high';
@@ -303,15 +285,6 @@ export function isAssistantWithToolCalls(
 ): msg is Extract<LiteLLMMessage, { role: 'assistant' }> & { tool_calls: ChatCompletionMessageToolCall[] } {
   return msg.role === 'assistant' && Array.isArray(msg.tool_calls) && msg.tool_calls.length > 0;
 }
-
-/**
- * Narrows a stream item to the provider-executed-tool event, so the consuming
- * loop can `continue` and leave the remaining code typed as a streamed chunk.
- */
-export function isProviderToolEvent(e: unknown): e is ProviderToolEvent {
-  return !!e && typeof e === 'object' && (e as { type?: unknown }).type === 'provider_tool';
-}
-
 
 export interface AgentStackFrame {
   frame_id: string;
