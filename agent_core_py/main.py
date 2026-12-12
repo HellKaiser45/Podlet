@@ -41,6 +41,8 @@ class WebChatRequest(BaseModel):
     api_key_name: Optional[str] = None
     reasoning_effort: Optional[Literal["low", "medium", "high", "none"]] = None
     response_format: Optional[dict] = None
+    web_search: Optional[bool] = None
+    request_body: Optional[dict] = None
 
 
 @app.post("/chat/stream")
@@ -58,6 +60,8 @@ async def chat_stream(req: WebChatRequest):
         api_key_name=req.api_key_name,
         reasoning_effort=req.reasoning_effort,
         base_url=req.base_url,
+        web_search=req.web_search,
+        request_body=req.request_body,
     )
 
     agent_params = AgentRequest(

@@ -45,10 +45,18 @@ export default class AgentsManager {
         continue;
       }
       const filename = filePaths[i];
-      // legacy files stored the per-agent provider-tool map as `builtin_tools`
-      if (raw.builtin_tools && typeof raw.builtin_tools === 'object' && raw.provider_tools === undefined) {
-        raw.provider_tools = raw.builtin_tools;
-        delete raw.builtin_tools;
+      // Legacy migration: agents used to carry a provider-tool on/off map
+      // (`provider_tools`, or the older `builtin_tools`). Only web search
+      // survives, as a plain boolean; the old key is removed on load so the next
+      // save writes the new shape.
+      const legacyTools = raw.provider_tools ?? raw.builtin_tools;
+      delete raw.provider_tools;
+      delete raw.builtin_tools;
+      if (legacyTools && typeof legacyTools === 'object' && legacyTools.web_search === true) {
+        raw.web_search = true;
+      }
+      if (raw.web_search !== true) {
+        delete raw.web_search;
       }
       const agent = raw as Agent;
 

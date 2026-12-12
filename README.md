@@ -145,6 +145,20 @@ Maps the model ids used by agents to actual provider models:
 
 For a provider litellm knows, `provider` + `model` is all that is needed: litellm resolves the key itself from `<PROVIDER>_API_KEY`. `base_url` and `api_key_name` are for custom endpoints only — a provider not officially supported by [litellm](https://docs.litellm.ai/docs/providers), or a provider whose variable name differs (`fireworks_ai` → `FIREWORKS_AI_API_KEY`, `cohere` → `CO_API_KEY`).
 
+**`request_body`** — optional, per model. A plain JSON object merged shallowly into the LiteLLM call on every request: a key you set replaces the one Podlet sends, and nested objects (`extra_body`, `extra_headers`, …) are passed through untouched. It is the escape hatch for provider switches litellm has no parameter for:
+
+```json
+{
+  "fast": {
+    "provider": "openai",
+    "model": "gpt-5",
+    "request_body": { "extra_body": { "enable_search": true } }
+  }
+}
+```
+
+Keys Podlet owns — `model`, `messages`, `stream`, `tools`, `functions`, `input`, `api_key`, `api_base` — are rejected with a 422 so a model entry cannot break the request, and so is anything over 8 KB once serialized.
+
 Agent files reference these entries by key (`"model": "smart"`) — see [Agent Configuration](#agent-configuration) below.
 
 ### `mcp.json`
@@ -181,6 +195,7 @@ Agents are JSON files in `~/.podlet/agents/`, loaded at gateway start.
 - **`system_prompt`** — the filename of a Markdown file (one prompt per file) in `~/.podlet/prompts/`. `"backend_architect.md"` resolves to `~/.podlet/prompts/backend_architect.md`.
 - **`mcps`** — follows the same convention as Claude Code: a list of server names declared in `mcp.json` that this agent should have access to. Leave empty for no MCP access.
 - **`subAgents`** — a list of `agentId`s this agent may delegate to. Each id becomes an `agent_<id>` tool callable from within that agent's context, subject to the same naming rule as top-level agents.
+- **`web_search`** — `true` sends `web_search_options: {}` on this agent's LiteLLM call, which turns on provider-side search (OpenAI's `web_search`, for example). Leave it out (or `false`) and the parameter is not sent at all.
 
 ---
 

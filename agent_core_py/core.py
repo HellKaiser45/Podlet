@@ -26,6 +26,23 @@ litellm.cache = Cache(type=LiteLLMCacheType.LOCAL, ttl=600)
 
 
 # ---------------------------------------------------------------------------
+# Reserved request_body keys
+# ---------------------------------------------------------------------------
+# Keys Podlet owns on the litellm call: a model's request_body may not set them,
+# since overriding (say) messages or stream builds a request litellm cannot run.
+RESERVED_REQUEST_BODY_KEYS = (
+    "model",
+    "messages",
+    "stream",
+    "tools",
+    "functions",
+    "input",
+    "api_key",
+    "api_base",
+)
+
+
+# ---------------------------------------------------------------------------
 # Pydantic models
 # ---------------------------------------------------------------------------
 class LLMConfig(BaseModel):
@@ -36,7 +53,10 @@ class LLMConfig(BaseModel):
     temperature: Optional[float] = None
     api_key_name: Optional[str] = None
     reasoning_effort: Optional[Literal["low", "medium", "high", "none"]] = None
-
+    # Per-agent toggle: when true the litellm call carries web_search_options.
+    web_search: Optional[bool] = None
+    # Model-level escape hatch: extra litellm kwargs, shallow-merged per request.
+    request_body: Optional[dict] = None
 
 def _resolve_api_key(api_key_name: Optional[str]) -> Optional[str]:
     """api_key to pass to litellm, or None to let litellm resolve its own.
@@ -57,8 +77,6 @@ def _resolve_api_key(api_key_name: Optional[str]) -> Optional[str]:
 class AgentRequest(BaseModel):
     system_prompt: str
     history: list[dict]
-    # Function tools are coerced to ChatCompletionFunctionTool; provider-executed
-    # tools ({ "type": "<name>" }) pass through to litellm unchanged.
     tools: Optional[list[Union[ChatCompletionFunctionTool, dict]]] = None
     response_format: Optional[dict] = None
     config: LLMConfig
@@ -172,6 +190,8 @@ class AgentConstructor:
                     self._strip_image_parts(messages),
                     self.parameters.config.reasoning_effort,
                     self.parameters.tools,
+                    self.parameters.config.web_search,
+                    self.parameters.config.request_body,
                 ],
                 sort_keys=True,
                 default=str,
@@ -334,6 +354,24 @@ class AgentConstructor:
             })
         if extra_headers:
             completion_kwargs["extra_headers"] = extra_headers
+
+        # Per-agent web search: litellm's documented opt-in parameter. Absent or
+        # false sends nothing at all, so the provider default applies.
+        if cfg.web_search:
+            completion_kwargs["web_search_options"] = {}
+
+        # Model-level escape hatch, applied last so it can override what Podlet
+        # sends: a top-level shallow merge, nested objects (extra_body) passed
+        # through as given. Reserved keys are skipped here as defence in depth;
+        # the gateway already rejects them with a 422.
+        for key, value in (cfg.request_body or {}).items():
+            if key in RESERVED_REQUEST_BODY_KEYS:
+                print(
+                    f"Ignoring reserved request_body key {key!r} "
+                    f"for {cfg.provider}/{cfg.model}"
+                )
+                continue
+            completion_kwargs[key] = value
 
         # Logging ------------------------------------------------------------
         print(

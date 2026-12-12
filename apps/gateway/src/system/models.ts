@@ -19,12 +19,45 @@ function hasValidCapabilities(value: unknown): boolean {
   return CAPABILITY_FLAGS.every((flag) => typeof value[flag] === "boolean");
 }
 
+/** Keys Podlet owns on the LiteLLM call; a model's `request_body` may not set them. */
+export const RESERVED_REQUEST_BODY_KEYS = [
+  'model',
+  'messages',
+  'stream',
+  'tools',
+  'functions',
+  'input',
+  'api_key',
+  'api_base',
+] as const;
+
+/** Max serialized size of one model's `request_body`. */
+export const MAX_REQUEST_BODY_BYTES = 8 * 1024;
+
+/**
+ * Returns an error message for an unusable `request_body`, or null when it is
+ * a plain JSON object within the reserved-key and size limits.
+ */
+export function validateRequestBody(value: unknown): string | null {
+  if (!isPlainObject(value)) {
+    return 'request_body must be a JSON object';
+  }
+  const reserved = RESERVED_REQUEST_BODY_KEYS.find((key) => key in value);
+  if (reserved) {
+    return `request_body may not set the reserved key "${reserved}"`;
+  }
+  const size = new TextEncoder().encode(JSON.stringify(value)).length;
+  if (size > MAX_REQUEST_BODY_BYTES) {
+    return `request_body is ${size} bytes when serialized (max ${MAX_REQUEST_BODY_BYTES})`;
+  }
+  return null;
+}
+
 
 /**
  * A patch field may be an explicit `null`, which means "remove this field"
  * rather than "store null" (that is how the model editor clears a field).
- */
-export type ModelPatch = {
+ */export type ModelPatch = {
   [K in keyof ModelConfig]?: ModelConfig[K] | null;
 };
 
@@ -52,6 +85,13 @@ export default class ModelsManager {
       delete raw.reasoning_effort;
       if ("capabilities" in raw && !hasValidCapabilities(raw.capabilities)) {
         delete raw.capabilities;
+      }
+      // Legacy: provider-run tool names used to live on the model entry. Nothing
+      // in the request path reads them any more, so an old entry loads with the
+      // key ignored (and it is dropped the next time the entry is saved).
+      delete raw.provider_tools;
+      if ("request_body" in raw && validateRequestBody(raw.request_body) !== null) {
+        delete raw.request_body;
       }
     }
   }

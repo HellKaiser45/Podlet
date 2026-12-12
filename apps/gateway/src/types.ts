@@ -95,6 +95,11 @@ export interface AgentRequest {
   // Advanced
   tools?: any[];
   response_format?: Record<string, any>;
+
+  /** Model-level escape hatch, shallow-merged into the LiteLLM kwargs. */
+  request_body?: Record<string, unknown>;
+  /** When true the LiteLLM call carries `web_search_options: {}`. */
+  web_search?: boolean;
 }
 
 //=======================================================================================
@@ -195,7 +200,11 @@ export interface ModelConfig {
   temperature?: number;
   base_url?: string;
   capabilities?: ModelCapabilities;
-  provider_tools?: string[];
+  /**
+   * Extra LiteLLM kwargs for this model, merged shallowly into every request
+   * (a key here replaces the one Podlet sends). Reserved keys are rejected.
+   */
+  request_body?: Record<string, unknown>;
 }
 
 /** ~/.podelet/agents/*.json */
@@ -223,10 +232,10 @@ export interface Agent {
    */
   thinking?: AgentThinking;
   /**
-   * Per-agent on/off for each name in the bound model's `provider_tools`
-   * (the provider-run tools such as web_search); a name with no entry is ON.
+   * Provider-run web search. When true, the LiteLLM call is made with
+   * `web_search_options: {}`; when false or absent nothing is sent.
    */
-  provider_tools?: Record<string, boolean>;
+  web_search?: boolean;
 }
 
 export type AgentThinking = 'default' | 'none' | 'low' | 'medium' | 'high';

@@ -39,14 +39,6 @@ export class AgentClient {
       return tool;
     });
 
-    // Provider tools are the model's own server-side tools: they carry no schema
-    // and no `strict` flag, and they are appended after the function tools.
-    for (const name of model.provider_tools ?? []) {
-      if (agent.provider_tools?.[name] !== false) {
-        cleanedTools.push({ type: name });
-      }
-    }
-
     const systemPrompt = await this.appContainer.skillManager.injectSkills(agent.skills || [], await this.appContainer.agentManager.getAgentprompt(agentId), vfileSystem);
     const updatedSystemPrompt = await vfileSystem.getContextTree()
 
@@ -66,6 +58,8 @@ export class AgentClient {
       history: hydrated as AgentRequest['history'],
       tools: cleanedTools.length > 0 ? cleanedTools : undefined,
       response_format: agent.response_format,
+      request_body: model.request_body,
+      web_search: agent.web_search === true ? true : undefined,
     }
   }
 

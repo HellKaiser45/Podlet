@@ -5,7 +5,6 @@ import type {
   ModelCapabilities,
 } from "../../stores/agent-builder.store";
 import CapabilitiesInput from "./CapabilitiesInput";
-import ProviderToolsInput from "./ProviderToolsInput";
 import ApiKeyField from "./ApiKeyField";
 
 export const INPUT_CLS =
@@ -18,7 +17,7 @@ export interface Draft {
   base_url: string;
   temperature: string;
   capabilities: ModelCapabilities;
-  provider_tools: string[];
+  request_body: string;
 }
 
 export const emptyDraft = (): Draft => ({
@@ -28,7 +27,7 @@ export const emptyDraft = (): Draft => ({
   base_url: "",
   temperature: "",
   capabilities: { image: false, video: false, audio: false, file: false },
-  provider_tools: [],
+  request_body: "",
 });
 
 export function fromConfig(cfg: ModelConfig | undefined): Draft {
@@ -46,8 +45,33 @@ export function fromConfig(cfg: ModelConfig | undefined): Draft {
       audio: cfg.capabilities?.audio ?? false,
       file: cfg.capabilities?.file ?? false,
     },
-    provider_tools: [...(cfg.provider_tools ?? [])],
+    request_body: cfg.request_body ? JSON.stringify(cfg.request_body, null, 2) : "",
   };
+}
+
+export type RequestBodyParse =
+  | { ok: true; value: Record<string, unknown> | null }
+  | { ok: false; error: string };
+
+/**
+ * The request body textarea holds free-form JSON. Empty means "no field at
+ * all", so it parses to null rather than {}. Anything that is not a JSON
+ * object is rejected: the value is merged into a request body.
+ */
+export function parseRequestBody(raw: string): RequestBodyParse {
+  const text = raw.trim();
+  if (text === "") return { ok: true, value: null };
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(text);
+  } catch (err) {
+    const detail = err instanceof Error ? err.message : String(err);
+    return { ok: false, error: "invalid JSON: " + detail };
+  }
+  if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) {
+    return { ok: false, error: "request body must be a JSON object" };
+  }
+  return { ok: true, value: parsed as Record<string, unknown> };
 }
 
 const Field: Component<{ label: string; extra?: any; children: any }> = (
@@ -77,6 +101,11 @@ interface ModelFieldsProps {
 
 const ModelFields: Component<ModelFieldsProps> = (props) => {
   const [advanced, setAdvanced] = createSignal(false);
+
+  const requestBodyError = () => {
+    const result = parseRequestBody(props.draft.request_body);
+    return result.ok ? "" : result.error;
+  };
 
   // The variable litellm reads for this provider, e.g. openrouter ->
   // OPENROUTER_API_KEY. Empty while the provider field is empty.
@@ -164,11 +193,26 @@ const ModelFields: Component<ModelFieldsProps> = (props) => {
         />
       </Field>
 
-      <Field label="PROVIDER_TOOLS">
-        <ProviderToolsInput
-          tools={props.draft.provider_tools}
-          onChange={(provider_tools) => props.patch({ provider_tools })}
+      <Field label="REQUEST BODY">
+        <textarea
+          class="textarea textarea-bordered w-full bg-base-100 font-mono text-xs min-h-[72px]"
+          aria-label="Request body JSON"
+          aria-invalid={requestBodyError() !== ""}
+          spellcheck={false}
+          placeholder={'{"extra_body": {"enable_search": true}}'}
+          value={props.draft.request_body}
+          onInput={(e) =>
+            props.patch({ request_body: e.currentTarget.value })
+          }
         />
+        <Show when={requestBodyError()}>
+          <div class="text-[10px] font-bold uppercase text-error">
+            {requestBodyError()}
+          </div>
+        </Show>
+        <div class="text-[10px] text-base-content/40 font-mono mt-1">
+          {'optional JSON merged into each request — e.g. {"extra_body": {"enable_search": true}}; empty leaves it unset'}
+        </div>
       </Field>
 
       <div class="flex flex-col gap-2">

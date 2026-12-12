@@ -22,6 +22,7 @@ import ModelFields, {
   type Draft,
   emptyDraft,
   fromConfig,
+  parseRequestBody,
 } from "./ModelFields";
 
 const NAME_RE = /^[a-zA-Z0-9_-]{1,64}$/;
@@ -123,8 +124,16 @@ const ModelEditor: Component = () => {
     if (wasEdit ? anyCap || hadCapabilities() : anyCap) {
       config.capabilities = { ...d.capabilities };
     }
-    const tools = d.provider_tools.filter((t) => t.length > 0);
-    if (wasEdit || tools.length > 0) config.provider_tools = tools;
+
+    // Empty textarea means the field is absent; on edit that clears it.
+    const body = parseRequestBody(d.request_body);
+    if (!body.ok) {
+      setStatus("ERROR");
+      setMessage(body.error);
+      return;
+    }
+    if (body.value !== null) config.request_body = body.value;
+    else if (wasEdit) config.request_body = null;
 
     setStatus("SAVING");
     // Never any nulls on create: they are only produced for edits above.

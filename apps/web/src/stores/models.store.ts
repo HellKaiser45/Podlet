@@ -23,11 +23,12 @@ export type ModelMutation =
  * the saved entry; omitting it leaves the stored value untouched.
  */
 export type ModelPatch = Partial<
-  Omit<ModelConfig, "api_key_name" | "base_url" | "temperature">
+  Omit<ModelConfig, "api_key_name" | "base_url" | "temperature" | "request_body">
 > & {
   api_key_name?: string | null;
   base_url?: string | null;
   temperature?: number | null;
+  request_body?: Record<string, unknown> | null;
 };
 
 // ─── Helpers ─────────────────────────────────────────────────────────────────
