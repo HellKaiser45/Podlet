@@ -1,5 +1,6 @@
 import { type Component, createSignal, Show, For } from "solid-js";
-import { selectedAgent, mcps, updateAgentField } from "../../stores/agent-builder.store";
+import { selectedAgent, updateAgentField } from "../../stores/agent-builder.store";
+import { mcps } from "../../stores/resources.store";
 import PillTag from "./PillTag";
 
 const McpPicker: Component = () => {

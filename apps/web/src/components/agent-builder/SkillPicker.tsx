@@ -1,5 +1,6 @@
 import { type Component, createSignal, Show, For } from "solid-js";
-import { selectedAgent, skills, updateAgentField } from "../../stores/agent-builder.store";
+import { selectedAgent, updateAgentField } from "../../stores/agent-builder.store";
+import { skills } from "../../stores/resources.store";
 import PillTag from "./PillTag";
 
 const SkillPicker: Component = () => {

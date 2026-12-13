@@ -1,9 +1,9 @@
 import { type Component, createMemo } from "solid-js";
 import {
-  models,
   selectedAgentId,
   selectAgent,
 } from "../../stores/agent-builder.store";
+import { models } from "../../stores/models.store";
 import type { Agent } from "../../stores/agent-builder.store";
 
 interface AgentRowProps {

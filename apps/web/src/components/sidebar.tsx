@@ -54,7 +54,7 @@ export default function Sidebar(props: { children: any }) {
         {(t) => <SidebarTooltip text={t().text} x={t().x} y={t().y} />}
       </Show>
 
-      <div class="drawer-content flex flex-col">
+      <div class="drawer-content flex h-dvh min-h-0 flex-col">
         <header class="navbar bg-base-100 border-b border-base-300 lg:hidden">
           <label for="sidebar-drawer" class="btn btn-ghost btn-square">
             <svg xmlns="http://www.w3.org/2000/svg" fill="none" viewBox="0 0 24 24" class="inline-block w-6 h-6 stroke-current">
@@ -63,7 +63,7 @@ export default function Sidebar(props: { children: any }) {
           </label>
           <span class="flex-1 px-2 font-bold tracking-tighter">PODLET</span>
         </header>
-        <main class="flex-1 overflow-auto">{props.children}</main>
+        <main class="flex-1 min-h-0 overflow-auto">{props.children}</main>
       </div>
 
       <div class="drawer-side z-20">

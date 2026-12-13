@@ -14,7 +14,6 @@ import {
   updateModel,
   fetchSecretStatus,
 } from "../../stores/models.store";
-import { loadAll } from "../../stores/agent-builder.store";
 import type { ModelPatch } from "../../stores/models.store";
 import type { ModelConfig } from "../../stores/agent-builder.store";
 import { keyNameForProvider } from "@podlet/types";
@@ -148,7 +147,7 @@ const ModelEditor: Component = () => {
     await loadModels();
     if (!wasEdit) selectModel(name);
     setStatus("SAVED");
-    loadAll();
+    loadModels();
     refreshKeyStatus();
   };
 

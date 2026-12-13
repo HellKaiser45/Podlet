@@ -14,7 +14,7 @@ import {
 import ModelSelector from "./ModelSelector";
 import CapabilityToggles from "./CapabilityToggles";
 import ThinkingSelector from "./ThinkingSelector";
-import PromptEditor from "./PromptEditor";
+import { PromptSection } from "./PromptSection";
 import SkillPicker from "./SkillPicker";
 import McpPicker from "./McpPicker";
 import SubAgentPicker from "./SubAgentPicker";
@@ -123,9 +123,9 @@ const AgentDetail: Component = () => {
       when={selectedAgentId() !== null}
       fallback={<EmptyDetailState />}
     >
-      <div class="h-full overflow-y-auto flex flex-col bg-base-100 border border-base-content/10">
-        {/* Header */}
-        <div class="flex items-center justify-between px-4 py-3 border-b border-base-content/10">
+      <div class="flex h-full min-h-0 flex-col bg-base-100 border border-base-content/10">
+        {/* Header: pinned, never scrolls */}
+        <div class="flex shrink-0 items-center justify-between px-4 py-3 border-b border-base-content/10">
           <div class="flex flex-col min-w-0 flex-1">
             <Show when={idError()}>
               <div id="agent-id-error" class="text-[10px] font-bold uppercase text-error leading-none mb-1">
@@ -168,6 +168,9 @@ const AgentDetail: Component = () => {
           </div>
         </div>
 
+        {/* Body: the only scroller of this column */}
+        <div class="flex-1 min-h-0 overflow-y-auto overscroll-contain">
+
         {/* Description */}
         <div class="px-4 py-3 border-b border-base-content/10">
           <textarea
@@ -197,9 +200,9 @@ const AgentDetail: Component = () => {
           <ThinkingSelector />
         </div>
 
-        {/* Core Directives */}
+        {/* System prompt */}
         <div class="px-4 py-3 border-b border-base-content/10">
-          <PromptEditor />
+          <PromptSection />
         </div>
 
         {/* Skills */}
@@ -227,9 +230,11 @@ const AgentDetail: Component = () => {
           </div>
         </Show>
 
-        {/* Save status */}
+        </div>
+
+        {/* Save status: pinned footer, sibling of the scroller */}
         <Show when={saveStatus() !== "IDLE"}>
-          <div class="px-4 py-2 flex justify-end">
+          <div class="shrink-0 border-t border-base-content/10 px-4 py-2 flex justify-end">
             <span class={`text-[10px] font-bold uppercase ${statusColor()}`}>
               {statusText()}
             </span>

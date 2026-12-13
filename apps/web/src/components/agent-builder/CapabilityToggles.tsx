@@ -1,11 +1,14 @@
 import { type Component, For, Show } from "solid-js";
 import {
   selectedAgent,
+  setSaveStatus,
+  type ModelCapabilities,
+} from "../../stores/agent-builder.store";
+import {
   models,
   modelInputs,
   setModelCapability,
-  type ModelCapabilities,
-} from "../../stores/agent-builder.store";
+} from "../../stores/models.store";
 
 const FLAGS: { flag: keyof ModelCapabilities; label: string; aria: string }[] = [
   { flag: "image", label: "IMAGE", aria: "Model accepts images" },
@@ -41,13 +44,13 @@ const CapabilityToggles: Component = () => {
                 class="checkbox checkbox-xs checkbox-primary"
                 aria-label={entry.aria}
                 checked={inputs()[entry.flag]}
-                onChange={(e) =>
-                  setModelCapability(
-                    modelName(),
-                    entry.flag,
-                    e.currentTarget.checked
-                  )
-                }
+                onChange={(e) => {
+                  const checked = e.currentTarget.checked;
+                  setSaveStatus("SAVING");
+                  void setModelCapability(modelName(), entry.flag, checked).then(
+                    (result) => setSaveStatus(result.ok ? "SAVED" : "ERROR")
+                  );
+                }}
               />
               <span class="text-[10px] font-bold uppercase tracking-widest font-mono text-base-content/70">
                 {entry.label}
