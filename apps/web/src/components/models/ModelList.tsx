@@ -4,13 +4,14 @@ import {
   selectedModelName,
   selectModel,
   deleteModel,
+  loadModels,
 } from "../../stores/models.store";
-import { loadAll } from "../../stores/agent-builder.store";
 import type { ModelConfig } from "../../stores/agent-builder.store";
 
 const ModelRow: Component<{ name: string; config: ModelConfig }> = (props) => {
   const [confirming, setConfirming] = createSignal(false);
   const [busy, setBusy] = createSignal(false);
+  const [deleteError, setDeleteError] = createSignal<string | null>(null);
 
   const isSelected = () => selectedModelName() === props.name;
 
@@ -24,12 +25,17 @@ const ModelRow: Component<{ name: string; config: ModelConfig }> = (props) => {
 
   const remove = async () => {
     setBusy(true);
-    const error = await deleteModel(props.name);
+    const result = await deleteModel(props.name);
     setBusy(false);
-    if (error) return;
+    if (!result.ok) {
+      // The cascade dialog is a later task: a 409 only reports who uses the model.
+      setDeleteError(result.error);
+      return;
+    }
+    setDeleteError(null);
     setConfirming(false);
     if (selectedModelName() === props.name) selectModel(null);
-    loadAll();
+    loadModels();
   };
 
   return (
@@ -87,6 +93,10 @@ const ModelRow: Component<{ name: string; config: ModelConfig }> = (props) => {
       <div class="text-[10px] text-base-content/40 truncate">
         {props.config.provider}
       </div>
+
+      <Show when={deleteError()}>
+        <div class="text-[10px] text-error mt-1 break-words">{deleteError()}</div>
+      </Show>
 
       <Show when={flags().length > 0}>
         <div class="flex flex-wrap gap-1 mt-1">

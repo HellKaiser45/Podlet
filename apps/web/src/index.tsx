@@ -5,6 +5,7 @@ import 'solid-devtools';
 import App from './App';
 import AgentBuilder from './routes/AgentBuilder';
 import ModelsPage from './routes/Models';
+import PromptsPage from './routes/Prompts';
 import PlaygroundPage from './routes/playground';
 import Sidebar from './components/sidebar';
 import Chat from './components/chat/mainChat';
@@ -22,6 +23,7 @@ render(() => (
   <Router root={App} >
     <Route path={"/"} component={AgentBuilder} />
     <Route path={"/models"} component={ModelsPage} />
+    <Route path={"/prompts"} component={PromptsPage} />
     <Route path={"/playground"}
       component={PlaygroundPage} />
     <Route path={'/chat/:runid'} component={Chat} />

@@ -1,10 +1,10 @@
 import { type Component, createSignal, Show, For } from "solid-js";
 import {
   selectedAgent,
-  models,
   updateAgentField,
-  type ModelConfig,
 } from "../../stores/agent-builder.store";
+import type { ModelConfig } from "../../stores/agent-builder.store";
+import { models } from "../../stores/models.store";
 
 /** Input flags of one model, rendered as tiny mono badges. */
 function modelBadges(config: ModelConfig): string[] {

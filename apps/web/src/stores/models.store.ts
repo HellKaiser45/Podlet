@@ -1,5 +1,8 @@
 import { createSignal } from "solid-js";
 import type { ModelConfig } from "./agent-builder.store";
+import type { ModelCapabilities } from "./agent-builder.store";
+import { loadAgents } from "./agent-builder.store";
+import type { DeleteResult, MutationResult } from "./resources.store";
 
 // ─── Base URL (same convention as agent-builder.store) ───────────────────────
 
@@ -113,22 +116,103 @@ export async function updateModel(
   }
 }
 
-/** Returns null on success, or the server's error text. */
-export async function deleteModel(name: string): Promise<string | null> {
+function stringList(value: unknown): string[] {
+  if (!Array.isArray(value)) return [];
+  return value.filter((entry): entry is string => typeof entry === "string");
+}
+
+/**
+ * `409` means agents still reference the model: `referencedBy` says which. The
+ * same call with `cascade = true` detaches the model from those agents first.
+ */
+export async function deleteModel(
+  name: string,
+  cascade = false
+): Promise<DeleteResult> {
   try {
-    const res = await fetch(BASE + "/models/" + encodeURIComponent(name), {
-      method: "DELETE",
-    });
+    const res = await fetch(
+      BASE + "/models/" + encodeURIComponent(name) + (cascade ? "?cascade=true" : ""),
+      { method: "DELETE" }
+    );
     const body = await readBody(res);
-    if (!res.ok) return errorText(body, "delete failed");
+    if (res.status === 409) {
+      return {
+        ok: false,
+        status: 409,
+        error: errorText(body, "still in use"),
+        referencedBy: stringList(body?.referencedBy),
+      };
+    }
+    if (!res.ok) {
+      return { ok: false, status: res.status, error: errorText(body, "delete failed") };
+    }
     setModels((prev) => {
       const next = { ...prev };
       delete next[name];
       return next;
     });
-    return null;
+    const detachedFrom = stringList(body?.detachedFrom);
+    if (detachedFrom.length > 0) void loadAgents();
+    return { ok: true, detachedFrom };
   } catch {
-    return "network error";
+    return { ok: false, status: 0, error: "network error" };
+  }
+}
+
+/** The stored capability object, or all-false when the model declares none. */
+export function modelInputs(config: ModelConfig | undefined): ModelCapabilities {
+  return {
+    image: config?.capabilities?.image ?? false,
+    video: config?.capabilities?.video ?? false,
+    audio: config?.capabilities?.audio ?? false,
+    file: config?.capabilities?.file ?? false,
+  };
+}
+
+/**
+ * Flips one input capability on the model itself. The gateway requires the full
+ * four-key object, so the whole map is rebuilt from what is stored.
+ */
+export async function setModelCapability(
+  modelName: string,
+  flag: keyof ModelCapabilities,
+  value: boolean
+): Promise<MutationResult> {
+  const current = models()[modelName];
+  if (!current) return { ok: true };
+  const before = modelInputs(current)[flag];
+
+  const revertOne = () => {
+    setModels((prev) => {
+      const entry = prev[modelName];
+      if (!entry) return prev;
+      const reverted = { ...modelInputs(entry), [flag]: before };
+      return { ...prev, [modelName]: { ...entry, capabilities: reverted } };
+    });
+  };
+
+  const capabilities = { ...modelInputs(current), [flag]: value };
+
+  setModels((prev) => ({
+    ...prev,
+    [modelName]: { ...prev[modelName], capabilities },
+  }));
+
+  try {
+    const res = await fetch(BASE + "/models/" + encodeURIComponent(modelName), {
+      method: "PUT",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ capabilities }),
+    });
+    const body = await readBody(res);
+    if (!res.ok) {
+      revertOne();
+      return { ok: false, status: res.status, error: errorText(body, "update failed") };
+    }
+    return { ok: true };
+  } catch {
+    revertOne();
+    return { ok: false, status: 0, error: "network error" };
   }
 }
 
