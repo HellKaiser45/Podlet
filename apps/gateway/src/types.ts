@@ -155,6 +155,20 @@ export interface Skillneeded extends SkillFrontmatter {
   location: string;
 }
 
+/** Skill as listed in the skills UI (no filesystem location exposed) */
+export interface SkillInfo {
+  name: string;
+  description: string;
+}
+
+/** Full skill content, used by the read/create/update endpoints */
+export interface SkillDetail extends SkillInfo {
+  /** Markdown body, i.e. everything after the YAML front matter */
+  body: string;
+  /** Relative POSIX paths of every file inside the skill directory */
+  files: string[];
+}
+
 /** SSE events emitted by the Python LLM service. */
 export type AgentStreamEvent =
   | { type: "chunk"; chunk: LiteLLMStreamedChunk }

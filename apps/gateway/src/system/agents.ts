@@ -72,9 +72,12 @@ export default class AgentsManager {
       throw new Error(`Invalid prompt path: path traversal detected`);
     }
 
-    const { default: prompt } = await import(resolvedPath, { with: { type: "text" } })
+    const file = Bun.file(resolvedPath);
+    if (!(await file.exists())) {
+      throw new Error(`Prompt file not found for agent: ${agentId}`);
+    }
 
-    return prompt
+    return await file.text();
   }
 
   private simpleHash(str: string): string {

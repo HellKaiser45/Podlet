@@ -1,6 +1,7 @@
 import { Elysia, t } from 'elysia';
 import AppContainer from '../runtime';
 import { validateRequestBody } from '../system/models';
+import { isCascade, referencedBy } from '../system/usage';
 
 const capabilitiesSchema = t.Object({
   image: t.Boolean(),
@@ -89,13 +90,38 @@ export default function modelsRoutes(container: AppContainer) {
     })
 
     // DELETE model
-    .delete('/:name', async ({ params, set }) => {
+    .delete('/:name', async ({ params, query, set }) => {
+      if (!container.modelManager.load(params.name)) {
+        set.status = 404;
+        return { error: 'Model not found' };
+      }
+
+      const refs = referencedBy(container.agentManager.agents, 'model', params.name);
+      const cascade = isCascade(query.cascade);
+
+      if (refs.length > 0 && !cascade) {
+        set.status = 409;
+        return { error: `Model is used by ${refs.length} agent(s)`, referencedBy: refs };
+      }
+
+      if (cascade) {
+        for (const agentId of refs) {
+          try {
+            await container.agentManager.update(agentId, { model: '' });
+          } catch (e) {
+            console.warn(`[models] failed to detach model ${params.name} from agent ${agentId}`, e);
+          }
+        }
+      }
+
       try {
         await container.modelManager.delete(params.name);
-        return { success: true };
+        return cascade ? { success: true, detachedFrom: refs } : { success: true };
       } catch (e: any) {
         set.status = 404;
         return { error: e.message };
       }
+    }, {
+      query: t.Object({ cascade: t.Optional(t.Boolean()) })
     })
 }
