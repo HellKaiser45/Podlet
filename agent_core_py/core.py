@@ -1,7 +1,10 @@
+import asyncio
 import base64
 import hashlib
 import json
 import os
+import random
+import re
 import tempfile
 from datetime import datetime
 from pathlib import Path
@@ -78,6 +81,99 @@ class AgentRequest(BaseModel):
     tools: Optional[list[Union[ChatCompletionFunctionTool, dict]]] = None
     response_format: Optional[dict] = None
     config: LLMConfig
+
+
+# ---------------------------------------------------------------------------
+# Transient-error retry policy for streaming LLM calls
+# ---------------------------------------------------------------------------
+_DEFAULT_BAD_REQUEST_TRANSIENT_PATTERN = (
+    r"temporary|timed?\s*out|timeout|try again|overloaded"
+)
+_DEFAULT_MAX_RETRIES = 2
+_DEFAULT_RETRY_BASE_DELAY = 1.0
+_RETRY_MAX_DELAY = 8.0
+
+# Checked before BadRequestError: litellm's ContentPolicyViolationError
+# subclasses BadRequestError, and none of these should ever be retried.
+_NEVER_RETRY_LLM_ERRORS = (
+    litellm.AuthenticationError,
+    litellm.NotFoundError,
+    litellm.ContextWindowExceededError,
+    litellm.ContentPolicyViolationError,
+)
+
+_RETRYABLE_LLM_ERRORS = (
+    litellm.Timeout,
+    litellm.APIConnectionError,
+    litellm.RateLimitError,
+    litellm.ServiceUnavailableError,
+    litellm.InternalServerError,
+)
+
+
+def _get_max_retries() -> int:
+    """Read ``PODLET_LLM_MAX_RETRIES`` at call time (tests patch os.environ).
+
+    Invalid or negative values fall back to the default; ``0`` disables
+    retrying entirely.
+    """
+    raw = os.environ.get("PODLET_LLM_MAX_RETRIES")
+    if raw is None:
+        return _DEFAULT_MAX_RETRIES
+    try:
+        value = int(raw.strip())
+    except (TypeError, ValueError):
+        return _DEFAULT_MAX_RETRIES
+    if value < 0:
+        return _DEFAULT_MAX_RETRIES
+    return value
+
+
+def _get_retry_base_delay() -> float:
+    raw = os.environ.get("PODLET_LLM_RETRY_BASE_DELAY")
+    if raw is None:
+        return _DEFAULT_RETRY_BASE_DELAY
+    try:
+        return float(raw.strip())
+    except (TypeError, ValueError):
+        return _DEFAULT_RETRY_BASE_DELAY
+
+
+def _get_bad_request_transient_pattern() -> re.Pattern:
+    raw = os.environ.get("PODLET_LLM_RETRY_BAD_REQUEST_PATTERN")
+    if raw:
+        try:
+            return re.compile(raw, re.IGNORECASE)
+        except re.error:
+            print(
+                "[llm-retry] invalid PODLET_LLM_RETRY_BAD_REQUEST_PATTERN "
+                f"{raw!r}; falling back to default pattern"
+            )
+    return re.compile(_DEFAULT_BAD_REQUEST_TRANSIENT_PATTERN, re.IGNORECASE)
+
+
+def _is_retryable_llm_error(exc: Exception) -> bool:
+    """Whether a streaming-completion failure is worth retrying.
+
+    Order matters: never-retry classes first, then BadRequestError (whose
+    transient-ness depends on the message), then the always-retryable set.
+    """
+    if isinstance(exc, _NEVER_RETRY_LLM_ERRORS):
+        return False
+    if isinstance(exc, litellm.BadRequestError):
+        return bool(_get_bad_request_transient_pattern().search(str(exc)))
+    if isinstance(exc, _RETRYABLE_LLM_ERRORS):
+        return True
+    if isinstance(exc, litellm.APIError):
+        return True
+    return False
+
+
+def _retry_delay(retry_number: int) -> float:
+    """Exponential backoff with jitter for the 1-based ``retry_number``."""
+    base = _get_retry_base_delay()
+    raw_delay = min(base * (2 ** (retry_number - 1)), _RETRY_MAX_DELAY)
+    return raw_delay * random.uniform(0.5, 1.5)
 
 
 # ---------------------------------------------------------------------------
@@ -320,17 +416,48 @@ class AgentConstructor:
             f"msg_count={len(messages)}"
         )
 
+        max_retries = _get_max_retries()
+        max_attempts = max_retries + 1
+        attempt = 0
+
         try:
-            response = await acompletion(**completion_kwargs)
-            if not isinstance(response, CustomStreamWrapper):
-                raise TypeError(
-                    f"Expected CustomStreamWrapper, got {type(response).__name__}"
-                )
-            async for chunk in response:
-                yield chunk
-        except Exception as e:
-            print(f"Stream error [{cfg.provider}/{cfg.model}]: {type(e).__name__}: {e}")
-            raise
+            while True:
+                attempt += 1
+                chunks_yielded = 0
+                try:
+                    response = await acompletion(**completion_kwargs)
+                    if not isinstance(response, CustomStreamWrapper):
+                        raise TypeError(
+                            f"Expected CustomStreamWrapper, got {type(response).__name__}"
+                        )
+                    async for chunk in response:
+                        chunks_yielded += 1
+                        yield chunk
+                    break
+                except Exception as e:
+                    log_line = (
+                        f"[llm-retry] attempt {attempt}/{max_attempts} failed "
+                        f"({type(e).__name__}): {str(e)[:200]}"
+                    )
+                    # Once text has reached the user we must not replay the
+                    # request: a retry would duplicate the visible prefix.
+                    if chunks_yielded > 0:
+                        print(f"{log_line} -- not retrying (stream already started)")
+                        print(
+                            f"Stream error [{cfg.provider}/{cfg.model}]: "
+                            f"{type(e).__name__}: {e}"
+                        )
+                        raise
+                    if attempt <= max_retries and _is_retryable_llm_error(e):
+                        delay = _retry_delay(attempt)
+                        print(f"{log_line} -- retrying in {delay:.1f}s")
+                        await asyncio.sleep(delay)
+                        continue
+                    print(
+                        f"Stream error [{cfg.provider}/{cfg.model}]: "
+                        f"{type(e).__name__}: {e}"
+                    )
+                    raise
         finally:
             print(
                 f"{datetime.now():%Y-%m-%d %H:%M:%S} | "
