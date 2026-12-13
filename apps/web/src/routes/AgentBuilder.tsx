@@ -27,11 +27,11 @@ export default function AgentBuilder() {
         <Show when={selectedAgentId()}>
           <div class="md:hidden border-b border-base-content/10 px-3 py-2">
             <button
-              class="btn btn-ghost btn-sm gap-1 text-xs uppercase tracking-wider text-base-content/50 hover:text-primary"
+              class="btn btn-ghost btn-sm gap-1 text-xs tracking-wider text-base-content/50 hover:text-primary"
               onClick={() => selectAgent(null)}
             >
               <span class="material-symbols-outlined text-sm">arrow_back</span>
-              BACK_TO_ROSTER
+              Back to agents
             </button>
           </div>
         </Show>

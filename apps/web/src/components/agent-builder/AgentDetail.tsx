@@ -11,24 +11,20 @@ import {
   confirmDelete,
   initiateChat,
 } from "../../stores/agent-builder.store";
-import ModelSelector from "./ModelSelector";
+import { models, modelInputs } from "../../stores/models.store";
+import { AgentAvatar } from "../ui/Avatar";
+import { PanelFrame } from "../ui/PanelFrame";
 import CapabilityToggles from "./CapabilityToggles";
 import ThinkingSelector from "./ThinkingSelector";
 import { PromptSection } from "./PromptSection";
-import SkillPicker from "./SkillPicker";
-import McpPicker from "./McpPicker";
-import SubAgentPicker from "./SubAgentPicker";
+import {
+  McpsSection,
+  ModelSection,
+  SkillsSection,
+  SubAgentsSection,
+} from "./ResourceSections";
 import DeleteConfirmBanner from "./DeleteConfirmBanner";
 import EmptyDetailState from "./EmptyDetailState";
-
-const SectionLabel: Component<{ label: string; count?: number }> = (props) => (
-  <div class="text-[10px] font-bold uppercase tracking-widest text-primary mb-1.5">
-    {props.label}
-    <Show when={props.count !== undefined}>
-      <span class="text-base-content/40 ml-1">({props.count})</span>
-    </Show>
-  </div>
-);
 
 const AgentDetail: Component = () => {
   const agent = selectedAgent;
@@ -92,6 +88,26 @@ const AgentDetail: Component = () => {
     updateAgentField({ agentDescription: val });
   };
 
+  const plural = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
+
+  const summary = () => {
+    const current = agent();
+    if (!current) return "";
+    return [
+      current.model || "no model",
+      plural(current.skills?.length ?? 0, "skill", "skills"),
+      plural(current.mcps?.length ?? 0, "MCP", "MCPs"),
+      plural(current.subAgents?.length ?? 0, "sub-agent", "sub-agents"),
+    ].join(" · ");
+  };
+
+  const inputCount = () => {
+    const config = models()[agent()?.model ?? ""];
+    if (!config) return 0;
+    const caps = modelInputs(config);
+    return [caps.image, caps.video, caps.audio, caps.file].filter(Boolean).length;
+  };
+
   const statusColor = () => {
     switch (saveStatus()) {
       case "SAVED":
@@ -125,121 +141,98 @@ const AgentDetail: Component = () => {
     >
       <div class="flex h-full min-h-0 flex-col bg-base-100 border border-base-content/10">
         {/* Header: pinned, never scrolls */}
-        <div class="flex shrink-0 items-center justify-between px-4 py-3 border-b border-base-content/10">
-          <div class="flex flex-col min-w-0 flex-1">
-            <Show when={idError()}>
-              <div id="agent-id-error" class="text-[10px] font-bold uppercase text-error leading-none mb-1">
-                ID: letters, digits, - and _ only, max 58
-              </div>
-            </Show>
-            <input
-              ref={(el) => (idInputRef = el)}
-              class="w-full min-w-0 truncate text-lg font-bold font-mono bg-transparent border-none outline-none focus:outline-none px-0"
-              aria-label="Agent ID"
-              aria-invalid={idError()}
-              aria-describedby={idError() ? "agent-id-error" : undefined}
-              value={idDraft()}
-              onInput={(e) => setIdDraft(e.currentTarget.value)}
-              onBlur={() => commitId(false)}
-              onKeyDown={onIdKeyDown}
-              spellcheck={false}
-            />
+        <div class="shrink-0 border-b border-base-content/10 px-4 py-3">
+          <div class="flex items-start gap-3">
+            <AgentAvatar size="md" />
+            <div class="flex min-w-0 flex-1 flex-col">
+              <Show when={idError()}>
+                <div id="agent-id-error" class="text-[10px] font-bold uppercase text-error leading-none mb-1">
+                  ID: letters, digits, - and _ only, max 58
+                </div>
+              </Show>
+              <input
+                ref={(el) => (idInputRef = el)}
+                class="w-full min-w-0 truncate text-lg font-bold font-mono bg-transparent border-none outline-none focus:outline-none px-0"
+                aria-label="Agent ID"
+                aria-invalid={idError()}
+                aria-describedby={idError() ? "agent-id-error" : undefined}
+                value={idDraft()}
+                onInput={(e) => setIdDraft(e.currentTarget.value)}
+                onBlur={() => commitId(false)}
+                onKeyDown={onIdKeyDown}
+                spellcheck={false}
+              />
+              <div class="truncate font-mono text-[10px] text-base-content/40">{summary()}</div>
+            </div>
           </div>
-          <div class="flex items-center gap-2 shrink-0">
-            <button
-              class="btn btn-primary btn-sm text-xs"
-              onClick={() => {
-                const id = agent()?.agentId;
-                if (id) {
-                  const runId = uuidv4();
-                  initiateChat(id);
-                  navigate("/chat/" + runId);
-                }
-              }}
-            >
-              INITIATE
-            </button>
-            <button
-              class="btn btn-ghost btn-sm text-xs text-error hover:bg-error/10"
-              onClick={confirmDelete}
-            >
-              DELETE
-            </button>
-          </div>
-        </div>
-
-        {/* Body: the only scroller of this column */}
-        <div class="flex-1 min-h-0 overflow-y-auto overscroll-contain">
-
-        {/* Description */}
-        <div class="px-4 py-3 border-b border-base-content/10">
           <textarea
-            class="textarea textarea-bordered w-full font-mono text-xs resize-none min-h-[48px] bg-base-200 focus:textarea-primary"
+            class="textarea textarea-bordered mt-2 w-full font-mono text-xs resize-none min-h-[48px] bg-base-200 focus:textarea-primary"
             value={agent()?.agentDescription ?? ""}
             onBlur={onDescriptionBlur}
             spellcheck={false}
             placeholder="AGENT_DESCRIPTION..."
+            aria-label="Agent description"
           />
         </div>
 
-        {/* Model */}
-        <div class="px-4 py-3 border-b border-base-content/10">
-          <SectionLabel label="MODEL" />
-          <ModelSelector />
-        </div>
+        {/* Body: the only scroller of this column */}
+        <div class="flex-1 min-h-0 overflow-y-auto overscroll-contain p-4 space-y-3">
+          <ModelSection />
 
-        {/* Model inputs */}
-        <div class="px-4 py-3 border-b border-base-content/10">
-          <SectionLabel label="MODEL INPUTS" />
-          <CapabilityToggles />
-        </div>
+          <PanelFrame
+            type="model"
+            title="Model inputs"
+            count={inputCount()}
+            empty={!agent()?.model}
+          >
+            <CapabilityToggles />
+          </PanelFrame>
 
-        {/* Thinking */}
-        <div class="px-4 py-3 border-b border-base-content/10">
-          <SectionLabel label="THINKING" />
-          <ThinkingSelector />
-        </div>
+          {/* Neutral panel styling: thinking is not a resource type. */}
+          <PanelFrame type="subagent" title="Thinking">
+            <ThinkingSelector />
+          </PanelFrame>
 
-        {/* System prompt */}
-        <div class="px-4 py-3 border-b border-base-content/10">
           <PromptSection />
+
+          <SkillsSection />
+
+          <McpsSection />
+
+          <SubAgentsSection />
         </div>
 
-        {/* Skills */}
-        <div class="px-4 py-3 border-b border-base-content/10">
-          <SectionLabel label="SKILLS" count={agent()?.skills?.length ?? 0} />
-          <SkillPicker />
-        </div>
-
-        {/* MCPs */}
-        <div class="px-4 py-3 border-b border-base-content/10">
-          <SectionLabel label="MCPS" count={agent()?.mcps?.length ?? 0} />
-          <McpPicker />
-        </div>
-
-        {/* Sub-Agents */}
-        <div class="px-4 py-3 border-b border-base-content/10">
-          <SectionLabel label="SUB_AGENTS" count={agent()?.subAgents?.length ?? 0} />
-          <SubAgentPicker />
-        </div>
-
-        {/* Delete confirmation */}
         <Show when={pendingDelete()}>
-          <div class="px-4 py-3 border-b border-base-content/10">
+          <div class="shrink-0 px-4 pb-2">
             <DeleteConfirmBanner />
           </div>
         </Show>
 
+        {/* Footer: pinned, holds the actions and the save status */}
+        <div class="flex shrink-0 items-center gap-2 border-t border-base-content/10 px-4 py-2">
+          <button
+            class="btn btn-primary btn-sm text-xs"
+            onClick={() => {
+              const id = agent()?.agentId;
+              if (id) {
+                const runId = uuidv4();
+                initiateChat(id);
+                navigate("/chat/" + runId);
+              }
+            }}
+          >
+            START CHAT
+          </button>
+          <button
+            class="btn btn-ghost btn-sm text-xs text-error hover:bg-error/10"
+            onClick={confirmDelete}
+          >
+            DELETE
+          </button>
+          <span class={`ml-auto text-[10px] font-bold uppercase ${statusColor()}`}>
+            {statusText()}
+          </span>
         </div>
-
-        {/* Save status: pinned footer, sibling of the scroller */}
-        <Show when={saveStatus() !== "IDLE"}>
-          <div class="shrink-0 border-t border-base-content/10 px-4 py-2 flex justify-end">
-            <span class={`text-[10px] font-bold uppercase ${statusColor()}`}>
-              {statusText()}
-            </span>
-          </div>
-        </Show>
       </div>
     </Show>
   );

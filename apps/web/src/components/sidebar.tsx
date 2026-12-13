@@ -107,21 +107,21 @@ export default function Sidebar(props: { children: any }) {
               <button
                 class="flex items-center gap-2"
                 onClick={() => navigate("/")}
-                onMouseEnter={(e) => showTooltip(e, "Homepage")}
+                onMouseEnter={(e) => showTooltip(e, "Agents")}
                 onMouseLeave={hideTooltip}
               >
                 <svg xmlns="http://www.w3.org/2000/svg" class="size-4 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
                   <path d="M15 21v-8a1 1 0 0 0-1-1h-4a1 1 0 0 0-1 1v8" />
                   <path d="M3 10a2 2 0 0 1 .709-1.528l7-5.999a2 2 0 0 1 2.582 0l7 5.999A2 2 0 0 1 21 10v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" />
                 </svg>
-                <span class="is-drawer-close:hidden">Homepage</span>
+                <span class="is-drawer-close:hidden">Agents</span>
               </button>
             </li>
             <li>
               <button
                 class="flex items-center gap-2"
                 onClick={() => navigate("/models")}
-                onMouseEnter={(e) => showTooltip(e, "Models")}
+                onMouseEnter={(e) => showTooltip(e, "Library")}
                 onMouseLeave={hideTooltip}
               >
                 <svg xmlns="http://www.w3.org/2000/svg" class="size-4 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
@@ -129,7 +129,7 @@ export default function Sidebar(props: { children: any }) {
                   <path d="M4 12l8 4 8-4" />
                   <path d="M4 17l8 4 8-4" />
                 </svg>
-                <span class="is-drawer-close:hidden">Models</span>
+                <span class="is-drawer-close:hidden">Library</span>
               </button>
             </li>
           </ul>

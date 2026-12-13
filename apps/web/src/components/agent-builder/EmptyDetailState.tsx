@@ -4,7 +4,7 @@ import PodletIcon from "../ui/icons/PodletIcon";
 const steps = [
   { num: "01", text: "SELECT an agent from the roster" },
   { num: "02", text: "CONFIGURE model, skills, and directives" },
-  { num: "03", text: "INITIATE to deploy to chat" },
+  { num: "03", text: "START CHAT to deploy to chat" },
 ];
 
 const EmptyDetailState: Component = () => (
