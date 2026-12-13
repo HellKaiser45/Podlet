@@ -90,8 +90,9 @@ _DEFAULT_BAD_REQUEST_TRANSIENT_PATTERN = (
     r"temporary|timed?\s*out|timeout|try again|overloaded"
 )
 _DEFAULT_MAX_RETRIES = 2
-_DEFAULT_RETRY_BASE_DELAY = 1.0
-_RETRY_MAX_DELAY = 8.0
+_DEFAULT_RETRY_BASE_DELAY = 5.0
+_DEFAULT_RETRY_BACKOFF_FACTOR = 3.0
+_RETRY_MAX_DELAY = 30.0
 
 # Checked before BadRequestError: litellm's ContentPolicyViolationError
 # subclasses BadRequestError, and none of these should ever be retried.
@@ -139,6 +140,23 @@ def _get_retry_base_delay() -> float:
         return _DEFAULT_RETRY_BASE_DELAY
 
 
+def _get_retry_backoff_factor() -> float:
+    """Read ``PODLET_LLM_RETRY_BACKOFF_FACTOR`` at call time.
+
+    Missing, unparsable, or non-positive values fall back to the default.
+    """
+    raw = os.environ.get("PODLET_LLM_RETRY_BACKOFF_FACTOR")
+    if raw is None:
+        return _DEFAULT_RETRY_BACKOFF_FACTOR
+    try:
+        value = float(raw.strip())
+    except (TypeError, ValueError):
+        return _DEFAULT_RETRY_BACKOFF_FACTOR
+    if value <= 0:
+        return _DEFAULT_RETRY_BACKOFF_FACTOR
+    return value
+
+
 def _get_bad_request_transient_pattern() -> re.Pattern:
     raw = os.environ.get("PODLET_LLM_RETRY_BAD_REQUEST_PATTERN")
     if raw:
@@ -170,9 +188,14 @@ def _is_retryable_llm_error(exc: Exception) -> bool:
 
 
 def _retry_delay(retry_number: int) -> float:
-    """Exponential backoff with jitter for the 1-based ``retry_number``."""
+    """Exponential backoff with jitter for the 1-based ``retry_number``.
+
+    ``base * factor ** (retry_number - 1)``, capped at ``_RETRY_MAX_DELAY``
+    before the 0.5-1.5 jitter multiplier is applied.
+    """
     base = _get_retry_base_delay()
-    raw_delay = min(base * (2 ** (retry_number - 1)), _RETRY_MAX_DELAY)
+    factor = _get_retry_backoff_factor()
+    raw_delay = min(base * (factor ** (retry_number - 1)), _RETRY_MAX_DELAY)
     return raw_delay * random.uniform(0.5, 1.5)
 
 

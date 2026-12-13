@@ -148,6 +148,7 @@ class RetryLoopTests(unittest.TestCase):
             for key in (
                 "PODLET_LLM_MAX_RETRIES",
                 "PODLET_LLM_RETRY_BASE_DELAY",
+                "PODLET_LLM_RETRY_BACKOFF_FACTOR",
                 "PODLET_LLM_RETRY_BAD_REQUEST_PATTERN",
             )
         }
@@ -213,10 +214,12 @@ class RetryLoopTests(unittest.TestCase):
         self.assertEqual(chunks, ["chunk-1", "chunk-2"])
         self.assertEqual(len(calls), 3)
         self.assertEqual(len(delays), 2)
-        self.assertGreaterEqual(delays[0], 0.5)
-        self.assertLessEqual(delays[0], 1.5)
-        self.assertGreaterEqual(delays[1], 1.0)
-        self.assertLessEqual(delays[1], 3.0)
+        # Default base 5.0s with default factor 3.0: retry 1 ~= 5s, retry 2 ~= 15s,
+        # each multiplied by 0.5-1.5 jitter.
+        self.assertGreaterEqual(delays[0], 2.5)
+        self.assertLessEqual(delays[0], 7.5)
+        self.assertGreaterEqual(delays[1], 7.5)
+        self.assertLessEqual(delays[1], 22.5)
 
     def test_plain_bad_request_raises_immediately(self):
         calls = []
@@ -319,6 +322,35 @@ class RetryLoopTests(unittest.TestCase):
         self.assertEqual(chunks, ["chunk-1"])
         self.assertEqual(len(calls), 2)
         self.assertEqual(len(delays), 1)
+
+    def test_retry_delay_is_capped_at_max_delay(self):
+        os.environ["PODLET_LLM_RETRY_BASE_DELAY"] = "100"
+        # min(100 * 3 ** 0, 30.0) == 30.0, then 0.5-1.5 jitter.
+        delay = core._retry_delay(1)
+        self.assertGreaterEqual(delay, 15.0)
+        self.assertLessEqual(delay, 45.0)
+
+    def test_custom_backoff_factor_is_honoured(self):
+        os.environ["PODLET_LLM_RETRY_BACKOFF_FACTOR"] = "2.0"
+        # Default base 5.0: retry 1 ~= 5s, retry 2 ~= 10s (factor 2.0).
+        first = core._retry_delay(1)
+        second = core._retry_delay(2)
+        self.assertGreaterEqual(first, 2.5)
+        self.assertLessEqual(first, 7.5)
+        self.assertGreaterEqual(second, 5.0)
+        self.assertLessEqual(second, 15.0)
+
+    def test_invalid_backoff_factor_falls_back_to_default(self):
+        for bad_value in ("abc", "-1"):
+            with self.subTest(value=bad_value):
+                os.environ["PODLET_LLM_RETRY_BACKOFF_FACTOR"] = bad_value
+                # Default factor 3.0: retry 1 ~= 5s, retry 2 ~= 15s.
+                first = core._retry_delay(1)
+                second = core._retry_delay(2)
+                self.assertGreaterEqual(first, 2.5)
+                self.assertLessEqual(first, 7.5)
+                self.assertGreaterEqual(second, 7.5)
+                self.assertLessEqual(second, 22.5)
 
     def test_is_retryable_classification(self):
         retryable = [
