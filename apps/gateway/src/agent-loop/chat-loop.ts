@@ -192,12 +192,11 @@ export class AgentChatLoop {
 
       const terminalMessage = accu.buildMessage();
 
-      // Never persist malformed tool-call arguments into history: strict
-      // upstream gateways (e.g. OpenCode) validate the JSON of every
-      // tool_calls[].function.arguments entry in the history and hard-reject
-      // the whole request on invalid JSON. Replace invalid payloads with a
-      // valid-JSON marker; executeTools translates the marker into an
-      // explicit retry error for the model.
+      // Never persist malformed tool-call arguments into history: some
+      // providers validate the JSON of every tool_calls[].function.arguments
+      // entry in the history and reject the whole request on invalid JSON.
+      // Replace invalid payloads with a valid-JSON marker; executeTools
+      // translates the marker into an explicit retry error for the model.
       if (isAssistantWithToolCalls(terminalMessage)) {
         for (const tc of terminalMessage.tool_calls) {
           if (tc.type !== "function" || !tc.function?.arguments) continue;
