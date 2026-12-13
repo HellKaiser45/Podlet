@@ -127,7 +127,14 @@ function TreeNodeItem(props: {
           <span class="truncate flex-1">{props.node.name}</span>
           <Show
             when={props.node.isDir}
-            fallback={<span class="text-[9px] text-base-content/30 mr-1">{countFiles([props.node])}</span>}
+            fallback={
+              <Show
+                when={props.node.unloaded}
+                fallback={<span class="text-[9px] text-base-content/30 mr-1">{countFiles([props.node])}</span>}
+              >
+                <span class="text-[9px] text-base-content/30 mr-1">–</span>
+              </Show>
+            }
           >
             <span class="text-[9px] font-mono text-base-content/30 mr-1">
               {props.node.fileCount ?? 0} · {humanBytes(props.node.bytes)}
@@ -278,7 +285,9 @@ export default function FileTree(props: FileTreeProps) {
     setLoadingFolders(prev => new Set(prev).add(node.fullPath));
     try {
       const entries = await fetchLevel(node.fullPath, showIgnored());
-      const built = buildFileTree(entries);
+      // Nested entries come back relative to the root of the request, so strip
+      // the expanded folder's own path before mounting the level.
+      const built = buildFileTree(entries, node.fullPath);
       setExpandedChildren(prev => new Map(prev).set(node.fullPath, built));
       setFailedFolders(prev => {
         const next = new Set(prev);
