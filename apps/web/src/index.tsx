@@ -5,6 +5,8 @@ import 'solid-devtools';
 import App from './App';
 import AgentBuilder from './routes/AgentBuilder';
 import ModelsPage from './routes/Models';
+import McpsPage from './routes/Mcps';
+import SkillsPage from './routes/Skills';
 import PromptsPage from './routes/Prompts';
 import PlaygroundPage from './routes/playground';
 import Sidebar from './components/sidebar';
@@ -23,6 +25,8 @@ render(() => (
   <Router root={App} >
     <Route path={"/"} component={AgentBuilder} />
     <Route path={"/models"} component={ModelsPage} />
+    <Route path={"/mcps"} component={McpsPage} />
+    <Route path={"/skills"} component={SkillsPage} />
     <Route path={"/prompts"} component={PromptsPage} />
     <Route path={"/playground"}
       component={PlaygroundPage} />
