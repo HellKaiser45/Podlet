@@ -20,7 +20,12 @@ export default class MCPManager {
   }
 
   async init() {
-    const { default: allmymcps } = await import(this.filepath)
+    const file = Bun.file(this.filepath);
+    if (!(await file.exists())) {
+      this.mcps = {};
+      return;
+    }
+    const allmymcps = await file.json();
     this.mcps = allmymcps.mcpServers
   }
 

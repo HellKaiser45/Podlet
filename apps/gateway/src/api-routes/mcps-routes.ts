@@ -1,5 +1,6 @@
 import { Elysia, t } from 'elysia';
 import AppContainer from '../runtime';
+import { isCascade, referencedBy } from '../system/usage';
 
 export default function mcpsRoutes(container: AppContainer) {
   return new Elysia({ prefix: '/mcps' })
@@ -67,14 +68,42 @@ export default function mcpsRoutes(container: AppContainer) {
     })
     
     // DELETE MCP config
-    .delete('/:name', async ({ params, set }) => {
+    .delete('/:name', async ({ params, query, set }) => {
+      if (!container.mcpManager.mcps[params.name]) {
+        set.status = 404;
+        return { error: 'MCP not found' };
+      }
+
+      const refs = referencedBy(container.agentManager.agents, 'mcp', params.name);
+      const cascade = isCascade(query.cascade);
+
+      if (refs.length > 0 && !cascade) {
+        set.status = 409;
+        return { error: `MCP is used by ${refs.length} agent(s)`, referencedBy: refs };
+      }
+
+      if (cascade) {
+        for (const agentId of refs) {
+          const agent = container.agentManager.agents[agentId];
+          try {
+            await container.agentManager.update(agentId, {
+              mcps: (agent?.mcps ?? []).filter((m) => m !== params.name),
+            });
+          } catch (e) {
+            console.warn(`[mcps] failed to detach MCP ${params.name} from agent ${agentId}`, e);
+          }
+        }
+      }
+
       try {
         await container.mcpManager.deleteConfig(params.name);
-        return { success: true };
+        return cascade ? { success: true, detachedFrom: refs } : { success: true };
       } catch (e: any) {
         set.status = 404;
         return { error: e.message };
       }
+    }, {
+      query: t.Object({ cascade: t.Optional(t.Boolean()) })
     })
     
     // POST start MCP server

@@ -1,13 +1,16 @@
-import { readdir } from "node:fs/promises";
-import type { SkillFrontmatter, Skillneeded } from "../types.js";
+import { mkdir, readdir, rm, stat } from "node:fs/promises";
+import type { SkillDetail, SkillFrontmatter, SkillInfo, Skillneeded } from "../types.js";
 import { YAML } from "bun";
-import { dirname, join, relative, sep } from 'node:path'
+import { dirname, join, relative, resolve, sep } from 'node:path'
 import { VirtualFileSystem } from "./sandbox.js"
+import { SerialQueue } from "../utils/serial-queue.js"
 
+const SKILL_NAME_PATTERN = /^[a-z0-9][a-z0-9-]{0,63}$/
 
 export default class SkillsManager {
   private filepath: string;
   availableSkills: Record<string, Skillneeded> = {};
+  private serialQueue = new SerialQueue();
 
   constructor(path: string) {
     this.filepath = join(path, 'skills');
@@ -65,6 +68,7 @@ export default class SkillsManager {
   }
 
   async LoadSkillsDefs() {
+    this.availableSkills = {}
     const files = await readdir(this.filepath, { recursive: true });
     const skillsfm: Promise<void>[] = []
     for (const file of files) {
@@ -78,6 +82,126 @@ export default class SkillsManager {
         console.warn(`[LoadSkillsDefs] A skill failed to load: ${r.reason}`)
       }
     }
+  }
+
+  //---------------------------------------------------------------------
+  // CRUD
+  //---------------------------------------------------------------------
+
+  async list(): Promise<SkillInfo[]> {
+    return Object.values(this.availableSkills)
+      .map((skill) => ({ name: skill.name, description: skill.description }))
+      .sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0))
+  }
+
+  async read(name: string): Promise<SkillDetail> {
+    const dir = this.resolveDir(name)
+    await this.ensureExists(name, dir)
+    const raw = await Bun.file(join(dir, "SKILL.md")).text()
+    const { description, body } = this.parse(raw)
+    const files = await this.listFiles(name)
+    return { name, description: description ?? "", body, files }
+  }
+
+  async listFiles(name: string): Promise<string[]> {
+    const dir = this.resolveDir(name)
+    await this.ensureExists(name, dir)
+    const entries = (await readdir(dir, { recursive: true })) as string[]
+    const files: string[] = []
+    for (const entry of entries) {
+      const info = await stat(join(dir, entry)).catch(() => null)
+      if (!info?.isFile()) continue
+      files.push(entry.split(sep).join("/"))
+    }
+    return files.sort()
+  }
+
+  async create(name: string, description: string, body: string): Promise<SkillDetail> {
+    return this.serialQueue.enqueue(async () => {
+      const dir = this.resolveDir(name)
+      const existing = await stat(dir).catch(() => null)
+      if (existing) {
+        throw new Error("Skill already exists: " + name)
+      }
+      await mkdir(dir, { recursive: true })
+      await Bun.write(join(dir, "SKILL.md"), this.format(name, description, body))
+      await this.LoadSkillsDefs()
+      return this.read(name)
+    })
+  }
+
+  async update(name: string, patch: { description?: string; body?: string }): Promise<SkillDetail> {
+    return this.serialQueue.enqueue(async () => {
+      const dir = this.resolveDir(name)
+      await this.ensureExists(name, dir)
+      const filePath = join(dir, "SKILL.md")
+      const current = await Bun.file(filePath).text()
+      const parsed = this.parse(current)
+      const description = patch.description !== undefined ? patch.description : (parsed.description ?? "")
+      const body = patch.body !== undefined ? patch.body : parsed.body
+      await Bun.write(filePath, this.format(name, description, body))
+      await this.LoadSkillsDefs()
+      return this.read(name)
+    })
+  }
+
+  async delete(name: string): Promise<void> {
+    return this.serialQueue.enqueue(async () => {
+      const dir = this.resolveDir(name)
+      await this.ensureExists(name, dir)
+      await rm(dir, { recursive: true, force: true })
+      this.availableSkills = {}
+      await this.LoadSkillsDefs()
+    })
+  }
+
+  //---------------------------------------------------------------------
+  // Internals
+  //---------------------------------------------------------------------
+
+  private resolveDir(name: string): string {
+    if (!SKILL_NAME_PATTERN.test(name)) {
+      throw new Error("Invalid skill name: " + name)
+    }
+    const base = resolve(this.filepath)
+    const dir = resolve(join(this.filepath, name))
+    if (!dir.startsWith(base + sep)) {
+      throw new Error("Invalid skill name: " + name)
+    }
+    return dir
+  }
+
+  private async ensureExists(name: string, dir: string): Promise<void> {
+    const info = await stat(dir).catch(() => null)
+    if (!info?.isDirectory()) {
+      throw new Error("Skill not found: " + name)
+    }
+  }
+
+  private parse(content: string): { description: string | undefined; body: string } {
+    const separator = "---"
+    const start = content.indexOf(separator)
+    if (start === -1) return { description: undefined, body: content.trim() }
+    const end = content.indexOf(separator, start + separator.length)
+    if (end === -1) return { description: undefined, body: content.trim() }
+
+    const rawYaml = content.slice(start + separator.length, end)
+    let description: string | undefined
+    try {
+      const frontmatter = YAML.parse(rawYaml) as Partial<SkillFrontmatter> | null
+      description = frontmatter?.description ?? undefined
+    } catch {
+      description = undefined
+    }
+
+    const body = content.slice(end + separator.length).replace(/^(?:\r?\n)+/, "")
+    return { description, body }
+  }
+
+  private format(name: string, description: string, body: string): string {
+    // JSON.stringify emits a double-quoted YAML scalar, so descriptions holding
+    // ": " or "#" survive the parse round-trip.
+    return `---\nname: ${name}\ndescription: ${JSON.stringify(description)}\n---\n\n${body}`
   }
 
   async injectSkills(skillname: string[], systemprompt: string, vfs: VirtualFileSystem): Promise<string> {

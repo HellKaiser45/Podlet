@@ -1,5 +1,6 @@
 import { Elysia, t } from 'elysia';
 import AppContainer from '../runtime';
+import { referencedBy } from '../system/usage';
 
 const AgentThinkingSchema = t.Optional(t.Union([
   t.Literal('default'),
@@ -124,12 +125,27 @@ export default function agentsRoutes(container: AppContainer) {
         set.status = 409;
         return { error: `Cannot delete agent while ${activeCount} active stream(s) are running. Please wait for them to finish.` };
       }
+      const parents = referencedBy(container.agentManager.agents, 'agent', params.agentId);
       try {
         await container.agentManager.delete(params.agentId);
-        return { success: true };
       } catch (e: any) {
         set.status = 404;
         return { error: e.message };
       }
+
+      const removedFrom: string[] = [];
+      for (const parentId of parents) {
+        const parent = container.agentManager.agents[parentId];
+        try {
+          await container.agentManager.update(parentId, {
+            subAgents: (parent?.subAgents ?? []).filter((id) => id !== params.agentId),
+          });
+          removedFrom.push(parentId);
+        } catch (e) {
+          console.warn(`[agents] failed to drop deleted sub-agent ${params.agentId} from ${parentId}`, e);
+        }
+      }
+
+      return { success: true, removedFrom };
     })
 }
