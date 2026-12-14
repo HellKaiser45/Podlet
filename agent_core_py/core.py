@@ -793,11 +793,16 @@ def _describe_error(e: Exception) -> str:
         if request is None:
             return str(e)
         url = str(request.url)
-        # litellm sets e.response to a placeholder httpx.Response whose request is
-        # GET https://litellm.ai when it raises its own error without a real HTTP
-        # response (see litellm/exceptions.py, NotFoundError.__init__). Reporting
-        # that URL would claim a call the host never received, so drop the suffix.
-        if urlsplit(url).hostname == "litellm.ai":
+        # litellm sets e.response to a placeholder httpx.Response when it raises
+        # its own error without a real HTTP response. Two placeholder requests
+        # exist (see litellm/exceptions.py): GET https://litellm.ai for
+        # openai-style exceptions, and https://docs.litellm.ai/docs for the
+        # provider-reply fallback (_PROVIDER_REPLY_FALLBACK_URL). So any host
+        # that is litellm.ai or a subdomain of it is a placeholder. Reporting
+        # such a URL would claim a call the host never received, so drop the
+        # suffix.
+        hostname = urlsplit(url).hostname or ""
+        if hostname == "litellm.ai" or hostname.endswith(".litellm.ai"):
             return str(e)
         status = getattr(response, "status_code", None)
         method = getattr(request, "method", None) or "POST"
@@ -1240,10 +1245,25 @@ async def generate_stream(req: GenerateRequest):
             # litellm's own error text is passed through untouched; no fallback,
             # no retry. The URL and the host's answer are appended when the
             # exception carries them.
+            message = _describe_error(e)
+            # Some litellm provider handlers derive their own endpoint for
+            # image/video/speech and can send the request to a different host
+            # than base_url, where the key is then rejected. Point the user at
+            # the base URL without naming any provider.
+            if req.base_url and isinstance(
+                e, (litellm.AuthenticationError, litellm.PermissionDeniedError)
+            ):
+                message = (
+                    f"{message} Request was built from base URL {req.base_url}. "
+                    "Providers do not always serve chat, image, video and speech "
+                    "generation on the same host; if this model lives on a "
+                    "different endpoint, enter that full endpoint as this model's "
+                    "base URL."
+                )
             error_data = json.dumps(
                 {
                     "type": "error",
-                    "message": _describe_error(e),
+                    "message": message,
                     "error_type": type(e).__name__,
                 }
             )
