@@ -16,6 +16,7 @@ import unittest
 from types import SimpleNamespace
 from unittest import mock
 
+import httpx
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
@@ -246,6 +247,64 @@ class ErrorAndEscapeHatchTests(GenerateTestsBase):
         self.assertEqual(errors[0]["error_type"], "RuntimeError")
         self.assertEqual(events[-1], "[DONE]")
 
+    def test_auth_error_with_base_url_gets_base_url_hint(self):
+        auth = core.litellm.AuthenticationError(
+            message="bad key", llm_provider="openai", model="some-model"
+        )
+        fake = mock.AsyncMock(side_effect=auth)
+        with mock.patch.object(core.litellm, "aimage_generation", fake):
+            res = self._post(base_url="https://example.test/compatible-mode/v1")
+
+        events = _parse_sse(res.text)
+        errors = [e for e in events if e != "[DONE]" and e["type"] == "error"]
+        self.assertEqual(len(errors), 1)
+        message = errors[0]["message"]
+        self.assertIn("bad key", message)
+        self.assertIn("https://example.test/compatible-mode/v1", message)
+        self.assertIn("base URL", message)
+        self.assertEqual(errors[0]["error_type"], "AuthenticationError")
+
+    def test_auth_error_without_base_url_has_no_hint(self):
+        auth = core.litellm.AuthenticationError(
+            message="bad key", llm_provider="openai", model="some-model"
+        )
+        fake = mock.AsyncMock(side_effect=auth)
+        with mock.patch.object(core.litellm, "aimage_generation", fake):
+            res = self._post()
+
+        events = _parse_sse(res.text)
+        errors = [e for e in events if e != "[DONE]" and e["type"] == "error"]
+        self.assertEqual(len(errors), 1)
+        # Unchanged message: only the hint is conditional on base_url.
+        self.assertEqual(errors[0]["message"], str(auth))
+        self.assertNotIn("base URL", errors[0]["message"])
+
+    def test_non_auth_error_with_base_url_has_no_hint(self):
+        fake = mock.AsyncMock(side_effect=RuntimeError("unsupported by provider"))
+        with mock.patch.object(core.litellm, "aimage_generation", fake):
+            res = self._post(base_url="https://example.test/compatible-mode/v1")
+
+        events = _parse_sse(res.text)
+        errors = [e for e in events if e != "[DONE]" and e["type"] == "error"]
+        self.assertEqual(len(errors), 1)
+        self.assertIn("unsupported by provider", errors[0]["message"])
+        self.assertNotIn("base URL", errors[0]["message"])
+
+    def test_permission_denied_with_base_url_gets_base_url_hint(self):
+        denied = _permission_denied("bad key")
+        fake = mock.AsyncMock(side_effect=denied)
+        with mock.patch.object(core.litellm, "aimage_generation", fake):
+            res = self._post(base_url="https://example.test/compatible-mode/v1")
+
+        events = _parse_sse(res.text)
+        errors = [e for e in events if e != "[DONE]" and e["type"] == "error"]
+        self.assertEqual(len(errors), 1)
+        message = errors[0]["message"]
+        self.assertIn("bad key", message)
+        self.assertIn("https://example.test/compatible-mode/v1", message)
+        self.assertIn("base URL", message)
+        self.assertEqual(errors[0]["error_type"], "PermissionDeniedError")
+
     def test_reserved_request_body_key_is_dropped(self):
         fake = mock.AsyncMock(return_value=_image_response(b64_json=base64.b64encode(b"J").decode()))
         with mock.patch.object(core.litellm, "aimage_generation", fake):
@@ -271,6 +330,21 @@ def _message(images=None, content=None):
 def _not_found(message="Error code: 404"):
     return core.litellm.NotFoundError(
         message=message, model="some-model", llm_provider="openai"
+    )
+
+
+def _permission_denied(message="bad key"):
+    """PermissionDeniedError requires a response, unlike AuthenticationError."""
+    return core.litellm.PermissionDeniedError(
+        message=message,
+        llm_provider="openai",
+        model="some-model",
+        response=httpx.Response(
+            403,
+            request=httpx.Request(
+                "POST", "https://example.test/compatible-mode/v1/images/generations"
+            ),
+        ),
     )
 
 
@@ -415,6 +489,18 @@ class DescribeErrorTests(unittest.TestCase):
         message = core._describe_error(exc)
 
         self.assertNotIn("litellm.ai", message)
+
+    def test_provider_reply_fallback_placeholder_url_is_not_reported(self):
+        """The provider-reply fallback placeholder is https://docs.litellm.ai/docs."""
+        request = SimpleNamespace(url="https://docs.litellm.ai/docs", method="GET")
+        response = SimpleNamespace(request=request, status_code=404, text="")
+        exc = RuntimeError("boom")
+        exc.response = response
+
+        message = core._describe_error(exc)
+
+        self.assertNotIn("litellm.ai", message)
+        self.assertEqual(message, str(exc))
 
     def test_appends_method_url_status_and_body(self):
         request = SimpleNamespace(url="https://host.example/images/generations", method="POST")
