@@ -123,7 +123,10 @@ class ImageTests(GenerateTestsBase):
         download.assert_awaited_once_with("http://cdn/x")
 
     def test_reference_uses_edit_not_generation(self):
+        png = b"\x89PNG\r\n\x1a\n" + b"refbytes"
         ref = self._out("ref.png")
+        with open(ref, "wb") as fh:
+            fh.write(png)
         edit = mock.AsyncMock(return_value=_image_response(b64_json=base64.b64encode(b"J").decode()))
         generate = mock.AsyncMock()
         with mock.patch.object(core.litellm, "aimage_edit", edit), mock.patch.object(
@@ -135,7 +138,29 @@ class ImageTests(GenerateTestsBase):
         generate.assert_not_called()
         edit.assert_awaited_once()
         _, kwargs = edit.call_args
-        self.assertEqual(kwargs["image"], [ref])
+        self.assertEqual(
+            kwargs["image"],
+            ["data:image/png;base64," + base64.b64encode(png).decode()],
+        )
+
+    def test_local_reference_is_a_data_url_and_non_file_is_passed_through(self):
+        """A local path becomes a base64 data URL; a URL string is untouched."""
+        png = b"\x89PNG\r\n\x1a\n" + b"local-ref"
+        ref = self._out("ref.png")
+        with open(ref, "wb") as fh:
+            fh.write(png)
+        url = "https://example.com/a.png"
+        edit = mock.AsyncMock(
+            return_value=_image_response(b64_json=base64.b64encode(b"J").decode())
+        )
+        with mock.patch.object(core.litellm, "aimage_edit", edit):
+            self._post(references=[ref, url])
+
+        _, kwargs = edit.call_args
+        self.assertEqual(
+            kwargs["image"],
+            ["data:image/png;base64," + base64.b64encode(png).decode(), url],
+        )
 
     def test_provider_stays_in_the_model_string_only(self):
         """No provider branching: same call shape, provider only in the model."""
