@@ -40,6 +40,7 @@ export async function downloadFile(
   fileName: string
 ): Promise<void> {
   const anchor = document.createElement("a");
+  // Raw URL by design: browser <a href> navigation for streamed download — not an Eden call site.
   anchor.href = `${BASE_URL}/api/file/download/${encodeURIComponent(runId)}/${encodeURIComponent(filePath)}`;
   anchor.download = fileName;
   anchor.rel = "noopener";
@@ -54,6 +55,7 @@ export async function downloadFile(
  * so the slashes survive as part of one path segment.
  */
 export function artifactFileUrl(runId: string, filePath: string): string {
+  // Raw URL by design: browser <a href> navigation for streamed download — not an Eden call site.
   return `${BASE_URL}/api/file/download/${encodeURIComponent(runId)}/${encodeURIComponent(filePath)}`;
 }
 
@@ -61,6 +63,9 @@ export async function deleteFile(
   runId: string,
   filePath: string
 ): Promise<boolean> {
+  // EDEN-TODO: param encoding differs — Eden treaty appends dynamic path params
+  // verbatim (no percent-encoding), so "artifacts/sub/a.py" would become three
+  // URL segments instead of one encoded segment and miss /:runid/:fileid.
   const res = await fetch(fileUrl(runId, filePath), { method: "DELETE" });
   return res.ok;
 }
@@ -70,6 +75,8 @@ export async function updateFileContent(
   filePath: string,
   content: string
 ): Promise<boolean> {
+  // EDEN-TODO: param encoding differs — same verbatim-param issue as deleteFile:
+  // the virtual path must travel as ONE percent-encoded segment.
   const res = await fetch(fileUrl(runId, filePath), {
     method: "PATCH",
     headers: { "Content-Type": "text/plain;charset=UTF-8" },
@@ -92,18 +99,22 @@ export async function fetchTreeLevel(
   path = "",
   showIgnored = false,
 ): Promise<FileItem[]> {
-  const params = new URLSearchParams();
-  if (path) params.set("path", path);
+  // Only `runid` and `root` are path params here (a plain id and a fixed literal),
+  // so Eden's verbatim params stay byte-identical to the old hand-built URL; the
+  // virtual path travels as a query value, which Eden does percent-encode.
+  const query: { path?: string; includeIgnored?: string; includeNoise?: string } = {};
+  if (path) query.path = path;
   if (showIgnored) {
-    params.set("includeIgnored", "1");
-    params.set("includeNoise", "1");
+    query.includeIgnored = "1";
+    query.includeNoise = "1";
   }
-  const query = params.toString();
-  const url = `${BASE_URL}/api/file/tree/${encodeURIComponent(runId)}/${root}${query ? `?${query}` : ""}`;
-  const res = await fetch(url);
-  if (!res.ok) throw new Error(`GET ${url} failed: ${res.status}`);
-  const body = await res.json() as { entries: FileItem[] };
-  return body.entries;
+  const { data, error } = await api.file.tree({ runid: runId })({ root }).get({ query });
+  if (error) {
+    const status = (error as { status?: number } | null)?.status ?? 0;
+    throw new Error(`GET /api/file/tree/${root} failed: ${status}`);
+  }
+  if (!data) throw new Error(`GET /api/file/tree/${root} failed: empty response`);
+  return data.entries;
 }
 
 /** Same anchor navigation as a single file; the ZIP is streamed by the gateway. */
@@ -113,6 +124,7 @@ export async function downloadFolder(
   folderName: string
 ): Promise<void> {
   const anchor = document.createElement("a");
+  // Raw URL by design: browser <a href> navigation for streamed download — not an Eden call site.
   anchor.href = `${BASE_URL}/api/file/download-zip/${encodeURIComponent(runId)}/${encodeURIComponent(folderPath)}`;
   anchor.download = `${folderName}.zip`;
   anchor.rel = "noopener";

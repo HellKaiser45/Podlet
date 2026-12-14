@@ -1,6 +1,6 @@
 import { DialogShell } from './DialogShell';
 import { createPromptEditor, type PromptEditorProps } from './PromptEditor';
-import { selectedAgent, updateAgentField } from '../../stores/agent-builder.store';
+import { updateAgentField } from '../../stores/agent-builder.store';
 
 export interface PromptDialogContentProps {
   open: boolean;

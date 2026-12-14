@@ -1,6 +1,17 @@
 import { createSignal } from "solid-js";
+import { appbase } from "@podlet/api-client";
 import { loadMcps, loadPrompts, loadSkills } from "./resources.store";
 import { loadModels } from "./models.store";
+
+// ─── Eden client ─────────────────────────────────────────────────────────────
+
+/**
+ * Treaty takes the server root: the `/api` segment comes from the gateway's own
+ * route tree, so this is `BASE` from http.ts without the `/api` suffix.
+ */
+const API_ROOT = import.meta.env.VITE_API_URL ?? "http://localhost:3000";
+
+const api = appbase(API_ROOT).api;
 
 // ─── Types ───────────────────────────────────────────────────────────────────
 
@@ -63,16 +74,13 @@ export interface SkillInfo {
   description: string;
 }
 
-// ─── Base URL ─────────────────────────────────────────────────────────────────
-
-const BASE = (import.meta.env.VITE_API_URL ?? "http://localhost:3000") + "/api";
-
 // ─── API Functions ────────────────────────────────────────────────────────────
 
 async function fetchAgents(): Promise<Record<string, Agent>> {
   try {
-    const res = await fetch(BASE + "/agents/all");
-    return await res.json();
+    const { data, error } = await api.agents.all.get();
+    if (error) return {};
+    return data as unknown as Record<string, Agent>;
   } catch {
     return {};
   }
@@ -80,12 +88,18 @@ async function fetchAgents(): Promise<Record<string, Agent>> {
 
 async function _createAgentApi(agent: Agent): Promise<boolean> {
   try {
-    const res = await fetch(BASE + "/agents", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(agent),
+    const { error } = await api.agents.post({
+      agentId: agent.agentId,
+      agentDescription: agent.agentDescription,
+      model: agent.model,
+      system_prompt: agent.system_prompt,
+      mcps: agent.mcps,
+      skills: agent.skills,
+      subAgents: agent.subAgents,
+      // `generation` is not accepted on create (the schema is not nullable there).
+      ...(agent.thinking ? { thinking: agent.thinking } : {}),
     });
-    return res.ok;
+    return !error;
   } catch {
     return false;
   }
@@ -96,12 +110,8 @@ async function updateAgent(
   patch: Partial<Agent>
 ): Promise<boolean> {
   try {
-    const res = await fetch(BASE + "/agents/" + encodeURIComponent(agentId), {
-      method: "PUT",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(patch),
-    });
-    return res.ok;
+    const { error } = await api.agents({ agentId }).put(patch);
+    return !error;
   } catch {
     return false;
   }
@@ -109,10 +119,8 @@ async function updateAgent(
 
 async function deleteAgent(agentId: string): Promise<boolean> {
   try {
-    const res = await fetch(BASE + "/agents/" + encodeURIComponent(agentId), {
-      method: "DELETE",
-    });
-    return res.ok;
+    const { error } = await api.agents({ agentId }).delete();
+    return !error;
   } catch {
     return false;
   }

@@ -9,7 +9,6 @@ import McpsPage from './routes/Mcps';
 import SkillsPage from './routes/Skills';
 import PromptsPage from './routes/Prompts';
 import PlaygroundPage from './routes/playground';
-import Sidebar from './components/sidebar';
 import Chat from './components/chat/mainChat';
 
 

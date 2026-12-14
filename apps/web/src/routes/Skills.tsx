@@ -1,35 +1,24 @@
 import { Show, createSignal, onMount } from 'solid-js';
 import { ResourcePage } from '../components/editor/ResourcePage';
-import { PlusIcon, TypeIcon } from '../components/ui/icons/resource-icons';
+import { EmptyDetail } from '../components/editor/EmptyDetail';
 import { LibraryTabs } from '../components/ui/LibraryTabs';
 import { SkillForm } from '../components/skills/SkillForm';
-import { skills, loadSkills, usageOf } from '../stores/resources.store';
+import { useResourceSelection } from '../hooks/useResourceSelection';
+import { skills, loadSkills, loadUsage, usedByCount } from '../stores/resources.store';
 import { loadAgents } from '../stores/agent-builder.store';
 
-const NEW_KEY = '__new__';
-
 export default function SkillsPage() {
-  const [creating, setCreating] = createSignal(false);
   const [selected, setSelected] = createSignal<string | null>(null);
 
   onMount(() => {
-    void loadSkills();
     void loadAgents();
+    void (async () => {
+      await loadSkills();
+      await loadUsage('skill', skills().map((entry) => entry.name));
+    })();
   });
 
-  const shown = () => creating() || selected() !== null;
-  const columnKey = () => (creating() ? NEW_KEY : selected());
-  const formName = () => (creating() ? null : selected());
-
-  const select = (name: string | null) => {
-    setCreating(false);
-    setSelected(name);
-  };
-
-  const startNew = () => {
-    setSelected(null);
-    setCreating(true);
-  };
+  const selection = useResourceSelection({ selected, setSelected });
 
   return (
     <div class="flex h-full min-h-0 flex-col">
@@ -39,43 +28,27 @@ export default function SkillsPage() {
           type="skill"
           title="Skills"
           items={skills().map((entry) => ({ name: entry.name, status: undefined }))}
-          selected={columnKey()}
-          onSelect={select}
-          onNew={startNew}
-          usageCount={(name) => usageOf('skill', name).length}
+          selected={selection.columnKey()}
+          onSelect={selection.select}
+          onNew={selection.startNew}
+          usageCount={(name) => usedByCount('skill', name)}
         >
           <Show
-            when={shown()}
+            when={selection.shown()}
             fallback={
-              <div class="flex flex-1 flex-col items-center justify-center gap-3">
-                <TypeIcon type="skill" class="size-6 text-success" />
-                <div class="text-[10px] font-bold uppercase tracking-[0.14em] text-base-content/40">
-                  Skills
-                </div>
-                <button
-                  type="button"
-                  class="btn btn-ghost btn-xs gap-1.5 rounded-none border border-dashed border-success/40 text-success"
-                  onClick={startNew}
-                >
-                  <PlusIcon class="size-3.5" aria-hidden="true" />
-                  New skill
-                </button>
-              </div>
+              <EmptyDetail
+                type="skill"
+                label="Skills"
+                action="New skill"
+                onNew={selection.startNew}
+              />
             }
           >
             <SkillForm
-              name={formName()}
-              onSaved={(name) => {
-                setCreating(false);
-                setSelected(name);
-              }}
-              onDeleted={() => {
-                setSelected(null);
-              }}
-              onCancelled={() => {
-                setCreating(false);
-                setSelected(null);
-              }}
+              name={selection.formName()}
+              onSaved={(name) => selection.select(name)}
+              onDeleted={() => setSelected(null)}
+              onCancelled={() => selection.select(null)}
             />
           </Show>
         </ResourcePage>

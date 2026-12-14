@@ -1,5 +1,16 @@
 import { createSignal } from "solid-js";
+import { appbase } from "@podlet/api-client";
 import type { Attachment } from "../types/files";
+
+// ─── Eden client ─────────────────────────────────────────────────────────────
+
+/**
+ * Treaty takes the server root: the `/api` segment comes from the gateway's own
+ * route tree, so this is `BASE` from http.ts without the `/api` suffix.
+ */
+const API_ROOT = import.meta.env.VITE_API_URL ?? "http://localhost:3000";
+
+const api = appbase(API_ROOT).api;
 
 // ─── Limits ─────────────────────────────────────────────────────────────────
 //
@@ -18,19 +29,18 @@ export interface FileLimits {
   maxBytesDefault: number;
 }
 
-const BASE = (import.meta.env.VITE_API_URL ?? "http://localhost:3000") + "/api";
-
 const [fileLimits, setFileLimits] = createSignal<FileLimits | null>(null);
 const [attachmentError, setAttachmentError] = createSignal<string | null>(null);
 
 let limitsRequest: Promise<FileLimits> | null = null;
 
 async function fetchFileLimits(): Promise<FileLimits> {
-  const res = await fetch(BASE + "/files/limits");
-  if (!res.ok) {
-    throw new Error(`Could not load upload limits from the gateway (HTTP ${res.status})`);
+  const { data, error } = await api.files.limits.get();
+  if (error || !data) {
+    const status = error && typeof error.status === "number" ? error.status : 0;
+    throw new Error(`Could not load upload limits from the gateway (HTTP ${status})`);
   }
-  return (await res.json()) as FileLimits;
+  return data as unknown as FileLimits;
 }
 
 /**

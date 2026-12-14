@@ -1,5 +1,5 @@
 import { type Component, Show, createSignal } from "solid-js";
-import { saveSecret } from "../../stores/models.store";
+import { saveSecret } from "../../stores/secrets.store";
 
 interface ApiKeyFieldProps {
   /** The env var the value is written to. Empty when no provider is set yet. */

@@ -7,7 +7,7 @@ export interface PickerItem {
   hint?: string;
 }
 
-export interface AssignmentPickerProps {
+interface AssignmentPickerProps {
   open: boolean;
   type: ResourceType;
   title: string;

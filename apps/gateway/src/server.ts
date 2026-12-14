@@ -12,6 +12,7 @@ import transcribeRoutes from './api-routes/transcribe-routes';
 import filesRoutes, { filesLimitsRoutes } from './api-routes/files-routes';
 import { skillsRoutes } from "./api-routes/skills-routes";
 import promptsRoutes from './api-routes/prompts-routes';
+import resourcesRoutes from './api-routes/resources-routes';
 import cors from '@elysiajs/cors';
 import { VirtualFileSystem } from './system/sandbox';
 
@@ -151,6 +152,7 @@ export async function createServer(container: AppContainer) {
     .use(secretsRoutes(container))
     .use(mcpsRoutes(container))
     .use(promptsRoutes(container))
+    .use(resourcesRoutes(container))
     .use(filesRoutes(container))
     .use(filesLimitsRoutes())
     .use(skillsRoutes(container))

@@ -1,12 +1,48 @@
 import { createSignal } from "solid-js";
+import { appbase } from "@podlet/api-client";
 import type { ModelConfig } from "./agent-builder.store";
 import type { ModelCapabilities, ModelKind } from "./agent-builder.store";
 import { loadAgents } from "./agent-builder.store";
 import type { DeleteResult, MutationResult } from "./resources.store";
+import { asStringArray } from "../utils/api/http";
 
-// ─── Base URL (same convention as agent-builder.store) ───────────────────────
+// ─── Eden client ─────────────────────────────────────────────────────────────
 
-const BASE = (import.meta.env.VITE_API_URL ?? "http://localhost:3000") + "/api";
+/**
+ * Treaty takes the server root: the `/api` segment comes from the gateway's own
+ * route tree, so this is `BASE` from http.ts without the `/api` suffix.
+ */
+const API_ROOT = import.meta.env.VITE_API_URL ?? "http://localhost:3000";
+
+const api = appbase(API_ROOT).api;
+
+// ─── Helpers ─────────────────────────────────────────────────────────────────
+
+type Json = Record<string, unknown>;
+
+/**
+ * The Eden envelope every converted call unwraps: `data` on success,
+ * `error` ({ status, value }) otherwise.
+ */
+type EdenResult = { data: unknown; error: unknown; status: number };
+
+function asJson(value: unknown): Json | null {
+  return value !== null && typeof value === "object" ? (value as Json) : null;
+}
+
+/** `{ status, value }` of a failed Eden call, or null when it succeeded. */
+function failureOf(error: unknown): { status: number; value: unknown } | null {
+  if (error === null || error === undefined) return null;
+  if (typeof error !== "object") return { status: 0, value: error };
+  const rec = error as Json;
+  return { status: typeof rec.status === "number" ? rec.status : 0, value: rec.value };
+}
+
+/** Same message `errorText` produced from a raw fetch body. */
+function edenErrorText(value: unknown, fallback: string): string {
+  const message = asJson(value)?.error;
+  return typeof message === "string" && message ? message : fallback;
+}
 
 // ─── Signals ─────────────────────────────────────────────────────────────────
 
@@ -17,7 +53,7 @@ const [selectedModelName, setSelectedModelName] = createSignal<string | null>(
 
 export { models, selectedModelName };
 
-export type ModelMutation =
+type ModelMutation =
   | { ok: true; model: ModelConfig }
   | { ok: false; error: string };
 
@@ -38,21 +74,6 @@ export type ModelPatch = Partial<
   kind?: ModelKind | null;
 };
 
-// ─── Helpers ─────────────────────────────────────────────────────────────────
-
-async function readBody(res: Response): Promise<any> {
-  try {
-    return await res.json();
-  } catch {
-    return null;
-  }
-}
-
-function errorText(body: any, fallback: string): string {
-  if (body && typeof body.error === "string" && body.error) return body.error;
-  return fallback;
-}
-
 // ─── Actions ─────────────────────────────────────────────────────────────────
 
 export function selectModel(name: string | null): void {
@@ -61,13 +82,10 @@ export function selectModel(name: string | null): void {
 
 export async function loadModels(): Promise<Record<string, ModelConfig> | null> {
   try {
-    const res = await fetch(BASE + "/models/all");
-    if (!res.ok) return null;
-    const body = await readBody(res);
-    const record =
-      body && typeof body === "object"
-        ? (body as Record<string, ModelConfig>)
-        : {};
+    const { data, error } = await api.models.all.get();
+    if (error) return null;
+    const body = asJson(data);
+    const record = body ? (body as Record<string, ModelConfig>) : {};
     setModels(record);
     return record;
   } catch {
@@ -80,14 +98,15 @@ export async function createModel(
   config: ModelConfig
 ): Promise<ModelMutation> {
   try {
-    const res = await fetch(BASE + "/models", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ name, config }),
-    });
-    const body = await readBody(res);
-    if (res.status === 409) return { ok: false, error: "model already exists" };
-    if (!res.ok) return { ok: false, error: errorText(body, "create failed") };
+    const result = await api.models.post({ name, config });
+    const failure = failureOf(result.error);
+    if (failure) {
+      if (failure.status === 409) return { ok: false, error: "model already exists" };
+      return { ok: false, error: edenErrorText(failure.value, "create failed") };
+    }
+    // The gateway answers `{ name, ...config }` — there is no nested `config`
+    // key — so the body check falls through to the request payload, as before.
+    const body = asJson(result.data);
     const model = (body && body.config ? body.config : config) as ModelConfig;
     setModels((prev) => ({ ...prev, [name]: model }));
     return { ok: true, model };
@@ -101,28 +120,23 @@ export async function updateModel(
   patch: ModelPatch
 ): Promise<ModelMutation> {
   try {
-    const res = await fetch(BASE + "/models/" + encodeURIComponent(name), {
-      method: "PUT",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(patch),
-    });
-    const body = await readBody(res);
-    if (!res.ok) return { ok: false, error: errorText(body, "update failed") };
+    const result = await api.models({ name }).put(patch);
+    const failure = failureOf(result.error);
+    if (failure) {
+      return { ok: false, error: edenErrorText(failure.value, "update failed") };
+    }
+    // Same as create: the PUT answer is flat, so the patch is what gets merged.
+    const body = asJson(result.data);
     const current = models()[name] ?? ({} as ModelConfig);
     const model = {
       ...current,
-      ...((body && body.config ? body.config : patch) as unknown as ModelConfig),
+      ...((body && body.config ? body.config : patch) as ModelConfig),
     } as ModelConfig;
     setModels((prev) => ({ ...prev, [name]: model }));
     return { ok: true, model };
   } catch {
     return { ok: false, error: "network error" };
   }
-}
-
-function stringList(value: unknown): string[] {
-  if (!Array.isArray(value)) return [];
-  return value.filter((entry): entry is string => typeof entry === "string");
 }
 
 /**
@@ -134,28 +148,31 @@ export async function deleteModel(
   cascade = false
 ): Promise<DeleteResult> {
   try {
-    const res = await fetch(
-      BASE + "/models/" + encodeURIComponent(name) + (cascade ? "?cascade=true" : ""),
-      { method: "DELETE" }
-    );
-    const body = await readBody(res);
-    if (res.status === 409) {
+    const result = await (cascade
+      ? api.models({ name }).delete({ query: { cascade } })
+      : api.models({ name }).delete());
+    const failure = failureOf(result.error);
+    if (failure) {
+      if (failure.status === 409) {
+        return {
+          ok: false,
+          status: 409,
+          error: edenErrorText(failure.value, "still in use"),
+          referencedBy: asStringArray(asJson(failure.value)?.referencedBy) ?? [],
+        };
+      }
       return {
         ok: false,
-        status: 409,
-        error: errorText(body, "still in use"),
-        referencedBy: stringList(body?.referencedBy),
+        status: failure.status,
+        error: edenErrorText(failure.value, "delete failed"),
       };
-    }
-    if (!res.ok) {
-      return { ok: false, status: res.status, error: errorText(body, "delete failed") };
     }
     setModels((prev) => {
       const next = { ...prev };
       delete next[name];
       return next;
     });
-    const detachedFrom = stringList(body?.detachedFrom);
+    const detachedFrom = asStringArray(asJson(result.data)?.detachedFrom) ?? [];
     if (detachedFrom.length > 0) void loadAgents();
     return { ok: true, detachedFrom };
   } catch {
@@ -182,17 +199,13 @@ export async function detectModel(
   baseUrl?: string
 ): Promise<{ kind: ModelKind | null; mode: string | null }> {
   try {
-    const res = await fetch(BASE + "/models/detect", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        provider,
-        model,
-        base_url: baseUrl && baseUrl !== "" ? baseUrl : null,
-      }),
+    const result = await api.models.detect.post({
+      provider,
+      model,
+      base_url: baseUrl && baseUrl !== "" ? baseUrl : null,
     });
-    if (!res.ok) return { kind: null, mode: null };
-    const body = await readBody(res);
+    if (failureOf(result.error)) return { kind: null, mode: null };
+    const body = asJson(result.data);
     const kind = body?.kind;
     const mode = body?.mode;
     return {
@@ -254,56 +267,19 @@ export async function setModelCapability(
   }));
 
   try {
-    const res = await fetch(BASE + "/models/" + encodeURIComponent(modelName), {
-      method: "PUT",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ capabilities }),
-    });
-    const body = await readBody(res);
-    if (!res.ok) {
+    const result = await api.models({ name: modelName }).put({ capabilities });
+    const failure = failureOf(result.error);
+    if (failure) {
       revertOne();
-      return { ok: false, status: res.status, error: errorText(body, "update failed") };
+      return {
+        ok: false,
+        status: failure.status,
+        error: edenErrorText(failure.value, "update failed"),
+      };
     }
     return { ok: true };
   } catch {
     revertOne();
     return { ok: false, status: 0, error: "network error" };
-  }
-}
-
-export async function fetchSecretStatus(): Promise<Record<string, boolean>> {
-  try {
-    const res = await fetch(BASE + "/secrets");
-    if (!res.ok) return {};
-    const body = await readBody(res);
-    const list = Array.isArray(body?.secrets) ? body.secrets : [];
-    const out: Record<string, boolean> = {};
-    for (const entry of list) {
-      if (entry && typeof entry.name === "string") {
-        out[entry.name] = entry.set === true;
-      }
-    }
-    return out;
-  } catch {
-    return {};
-  }
-}
-
-/** Returns null on success, or the server's error text. */
-export async function saveSecret(
-  name: string,
-  value: string
-): Promise<string | null> {
-  try {
-    const res = await fetch(BASE + "/secrets/" + encodeURIComponent(name), {
-      method: "PUT",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ value }),
-    });
-    const body = await readBody(res);
-    if (!res.ok) return errorText(body, "could not save key");
-    return null;
-  } catch {
-    return "network error";
   }
 }

@@ -825,10 +825,6 @@ export class VirtualFileSystem {
     return { text, scan, ignoredTopNames: hiddenNames };
   }
 
-  private async getRootTree(root: VirtualRootName): Promise<string> {
-    return (await this.buildRootTree(root)).text;
-  }
-
   /**
    * One non-recursive directory level, for the drawer's lazy loading.
    * NOISE is hidden, HEAVY becomes a single synthetic entry.

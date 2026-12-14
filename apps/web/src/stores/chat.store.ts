@@ -57,7 +57,7 @@ export interface Conversation {
   pendingApprovals: PendingApproval[];
 }
 
-export interface ChatState {
+interface ChatState {
   status: 'idle' | 'running' | 'loading' | 'awaiting_approval';
   messages: ChatCompletionMessageParam[];
   tools: ToolCall[];
@@ -130,11 +130,11 @@ export function clearConversation() {
 }
 
 // ─── Message Operations ──────────────────────────────────────────────────────
-export function addMessage(message: ChatCompletionMessageParam) {
+function addMessage(message: ChatCompletionMessageParam) {
   setState('messages', msgs => [...msgs, message]);
 }
 
-export function updateLastMessageContent(chunk: string) {
+function updateLastMessageContent(chunk: string) {
   setState(produce(conv => {
     const lastIdx = conv.messages.length - 1;
     if (lastIdx >= 0) {
@@ -242,7 +242,7 @@ function mutateArtifacts(
     const ensureAssistant = () => {
       const last = messages[messages.length - 1];
       if (last && last.role === 'assistant') return last;
-      const created = { role: 'assistant', content: '' } as unknown as MessageWithArtifacts;
+      const created = { role: 'assistant', content: '' } as MessageWithArtifacts;
       messages.push(created);
       return created;
     };
@@ -396,7 +396,7 @@ function buildMessageWithAttachments(textMessage: string): ChatCompletionMessage
     }
   }
 
-  return { role: 'user', content: parts } as unknown as ChatCompletionMessageParam;
+  return { role: 'user', content: parts } as ChatCompletionMessageParam;
 }
 
 
@@ -482,7 +482,19 @@ export function callstreamandhandleevents(message: string) {
         console.error('Upload failed', uploadError);
         setState({
           status: 'idle',
-          error: 'File upload failed: ' + (uploadError.message || 'Unknown error'),
+          error: 'File upload failed: ' + (uploadError.value.message || 'Unknown error'),
+          messages: state.messages.slice(0, -1),
+        });
+        return;
+      }
+
+      // An over-size rejection is a plain { error } body, so it arrives here as
+      // data rather than as an Eden error; narrow before reading the file list.
+      if (!Array.isArray(uploadData)) {
+        console.error('Upload rejected', uploadData);
+        setState({
+          status: 'idle',
+          error: 'File upload failed: ' + (uploadData?.error || 'Unknown error'),
           messages: state.messages.slice(0, -1),
         });
         return;
@@ -503,12 +515,12 @@ export function callstreamandhandleevents(message: string) {
       const postPromise = api.chat.post({
         message: { role: 'user', content: message || '(attached files)' },
         runId: id,
-        threadId: 'frontend-dev-1',
+        threadId: id,
         agentId: agent,
         attachmentIds: uploadData.map((file) => file.id),
         references: referencesForTurn.length > 0 ? referencesForTurn : undefined,
         ...(generation ? { generation } : {}),
-      } as unknown as Parameters<typeof api.chat.post>[0], { fetch: { signal: abortController.signal } });
+      }, { fetch: { signal: abortController.signal } });
 
       // One-message only: drop the overrides for this agent as soon as the
       // request is issued, alongside clearReferences().
@@ -652,7 +664,7 @@ export function resumeWithDecision(decisions: Record<string, { approved: boolean
   api.chat.post({
     message: { role: "user", content: "" },
     runId: id,
-    threadId: 'frontend-dev-1',
+    threadId: id,
     agentId: agent,
     decision: decisions,
   }, { fetch: { signal: abortController.signal } }).then(({ data, error }: { data: any; error: any }) => {

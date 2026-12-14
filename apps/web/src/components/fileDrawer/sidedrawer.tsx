@@ -193,7 +193,6 @@ export default function SideDrawer() {
   const [isSaving, setIsSaving] = createSignal(false);
   const [isDeleting, setIsDeleting] = createSignal(false);
   const [confirmDelete, setConfirmDelete] = createSignal(false);
-  const [treeHeight, setTreeHeight] = createSignal(50);
 
   const fileExt = () => {
     const name = selectedFile()?.name ?? '';
@@ -311,7 +310,7 @@ export default function SideDrawer() {
           </div>
 
           {/* ── File Tree (top section) ── */}
-          <div class="border-b border-base-300 overflow-hidden" style={{ height: `${treeHeight()}%` }}>
+          <div class="border-b border-base-300 overflow-hidden" style={{ height: '50%' }}>
             <div class="px-2 pt-2 pb-1 flex items-baseline justify-between">
               <p class="text-[10px] font-mono text-primary/50 tracking-widest px-1">
                 {rootName().toUpperCase()}/ <span class="text-base-content/25">{tabHint()}</span>

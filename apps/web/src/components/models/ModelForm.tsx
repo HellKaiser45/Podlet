@@ -14,13 +14,13 @@ import {
   createModel,
   updateModel,
   deleteModel,
-  fetchSecretStatus,
   detectModel,
   modelKind,
   type ModelPatch,
 } from '../../stores/models.store';
+import { fetchSecretStatus } from '../../stores/secrets.store';
 import type { ModelConfig, ModelKind } from '../../stores/agent-builder.store';
-import { usageOf } from '../../stores/resources.store';
+import { loadUsage, usedBy } from '../../stores/resources.store';
 
 export interface ModelFormProps {
   name: string | null;
@@ -131,6 +131,7 @@ export function createModelForm(props: ModelFormProps): ModelFormState {
       setModelName(name);
       setMessage('');
       setNameError(false);
+      if (name) void loadUsage('model', [name]);
       setReferences(null);
       setSaving(false);
       setBusy(false);
@@ -336,7 +337,7 @@ export function createModelForm(props: ModelFormProps): ModelFormState {
         />
         <ReadOnlyValue
           label="Used by"
-          value={(modelName() ? usageOf('model', modelName() as string) : []).join(', ') || 'No agents'}
+          value={(modelName() ? usedBy('model', modelName() as string) : []).join(', ') || 'No agents'}
         />
       </div>
     </Show>

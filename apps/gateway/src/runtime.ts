@@ -103,7 +103,7 @@ export default class AppContainer {
     }
   }
 
-  private debounce(key: string, fn: () => Promise<void>, ms: number): () => void {
+  private debounce(fn: () => Promise<void>, ms: number): () => void {
     let timer: ReturnType<typeof setTimeout> | undefined;
     return () => {
       if (timer) clearTimeout(timer);
@@ -117,22 +117,22 @@ export default class AppContainer {
   private async startwatchers() {
     this.watchers.push(
       watch(join(this.initConfig.podletDir, 'skills'), { recursive: true },
-        this.debounce('skills', async () => await this.skillManager.LoadSkillsDefs(), 500))
+        this.debounce(async () => await this.skillManager.LoadSkillsDefs(), 500))
     );
 
     this.watchers.push(
       watch(join(this.initConfig.podletDir, 'models.json'),
-        this.debounce('models', async () => await this.modelManager.init(), 500))
+        this.debounce(async () => await this.modelManager.init(), 500))
     );
 
     this.watchers.push(
       watch(join(this.initConfig.podletDir, 'mcp.json'),
-        this.debounce('mcps', async () => await this.mcpManager.init(), 500))
+        this.debounce(async () => await this.mcpManager.init(), 500))
     );
 
     this.watchers.push(
       watch(join(this.initConfig.podletDir, 'agents'), { recursive: true },
-        this.debounce('agents', async () => await this.agentManager.reload(), 500))
+        this.debounce(async () => await this.agentManager.reload(), 500))
     );
   }
 
