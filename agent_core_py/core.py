@@ -1059,13 +1059,16 @@ async def _run_image(req: GenerateRequest, started_at: float):
             else:
                 # Not a local file: an http(s) URL or an existing data URL.
                 image_refs.append(reference)
+        edit_kwargs = dict(kwargs)
+        if req.count is not None:
+            edit_kwargs["n"] = req.count
         response = await litellm.aimage_edit(
-            model=model, prompt=req.prompt, image=image_refs, **kwargs
+            model=model, prompt=req.prompt, image=image_refs, **edit_kwargs
         )
     else:
         # `n` (count) is an images-endpoint parameter: it is passed here and
-        # nowhere else, and `_IMAGE_ENDPOINT_ONLY_PARAMS` strips it from the
-        # chat-completions fallback.
+        # on the edit call above, and `_IMAGE_ENDPOINT_ONLY_PARAMS` strips it
+        # from the chat-completions fallback.
         generation_kwargs = dict(kwargs)
         if req.count is not None:
             generation_kwargs["n"] = req.count

@@ -599,12 +599,23 @@ class MultiOutputAndParameterTests(GenerateTestsBase):
         _, kwargs = fake.await_args
         self.assertEqual(kwargs["n"], 3)
 
-    def test_count_is_not_sent_to_edit(self):
+    def test_count_is_forwarded_as_n_on_edit(self):
+        """An attached input image goes through edit; the count must still ride along."""
         edit = mock.AsyncMock(
             return_value=_image_response(b64_json=base64.b64encode(b"J").decode())
         )
         with mock.patch.object(core.litellm, "aimage_edit", edit):
             self._post(references=[self._out("ref.png")], count=2)
+
+        _, kwargs = edit.await_args
+        self.assertEqual(kwargs["n"], 2)
+
+    def test_count_is_omitted_on_edit_when_not_set(self):
+        edit = mock.AsyncMock(
+            return_value=_image_response(b64_json=base64.b64encode(b"J").decode())
+        )
+        with mock.patch.object(core.litellm, "aimage_edit", edit):
+            self._post(references=[self._out("ref.png")])
 
         _, kwargs = edit.await_args
         self.assertNotIn("n", kwargs)
