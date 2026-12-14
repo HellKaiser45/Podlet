@@ -215,14 +215,34 @@ With `features.safemode: true`, destructive tool calls (file deletion, shell com
 
 ## Virtual File System
 
-Every chat run gets two sandboxed directories under `~/.podlet/`:
+Every chat run gets two sandboxed directories under `~/.podlet/runs/<runId>/`:
 
 | Directory | Purpose | Access |
 |---|---|---|
-| `workspace/<runId>/` | Your uploaded files | Read-only for agents |
-| `artifacts/<runId>/` | Agent-generated output | Writable, per-agent subdirectories |
+| `runs/<runId>/workspace/` | Your uploaded files | Read-only for agents |
+| `runs/<runId>/artifacts/` | Agent-generated output | Writable, per-agent subdirectories |
 
-Agents cannot touch anything outside these roots or the skills folder.
+Agents cannot touch anything outside these roots or the `~/.podlet/skills/` folder.
+
+---
+
+## Sandboxing & Security
+
+Shell commands the agent runs are confined by **Landlock**, a Linux security module applied by a short-lived helper process that then `execvp`s the real command. Confinement covers **reads and writes**: the only writable locations are the run's `workspace/` and `artifacts/` roots, and the only readable locations are those roots plus `/usr`, `/lib`, `/lib64`, `/bin`, `/sbin`, `/etc`, `/tmp`, `/dev/null` and `/dev/urandom`. `/root`, `~/.ssh` and `/proc/*/environ` are not reachable from inside a jail.
+
+On a kernel too old to express read confinement, the jail falls back to a **write-only** ruleset and logs a loud `[landlock] WARNING:` — reads are then unconfined. Outside Linux (or in an unprivileged environment) Landlock is unavailable and the command runs unconfined.
+
+A separate pre-spawn command filter (`shell_guard`) rejects obvious credential reads, but it is a UX guard, not the security boundary — it is bypassable by design and must not be relied on.
+
+Provider API keys live in `~/.podlet/.env` and are never loaded into the gateway process environment; they are injected into LLM calls only.
+
+**Verifying the jail:** Landlock cannot run on macOS, so verification happens inside the container. Build the image, then:
+
+```bash
+docker compose run --rm gateway bun run scripts/verify-jail.ts /app/workspace
+```
+
+The script applies the production ruleset to itself and probes reads and writes on both sides of the allowlist, printing a PASS/FAIL table and exiting non-zero on any deviation. The Docker image build is **not yet verified** — this command is how to verify it; nothing in this repo has confirmed a successful jail run inside a built image.
 
 ---
 
@@ -233,6 +253,8 @@ Agents cannot touch anything outside these roots or the skills folder.
 | Gateway | Bun, Elysia, Drizzle ORM + SQLite, MCP TypeScript SDK, Zod |
 | Agent Core | Python 3.12, FastAPI, litellm, uvicorn, python-dotenv |
 | Frontend | SolidJS, Vite |
+| Web → Gateway | Eden Treaty (`@elysiajs/eden`) over the typed `App` export — no hand-written clients |
+| Runtime | Bun end to end: `bun --bun vite` for the web, `oven/bun` base images, `bunx` for MCP servers |
 
 ---
 

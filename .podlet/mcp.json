@@ -5,8 +5,8 @@
         "args": ["duckduckgo-mcp-server"]
     },
     "context7": {
-      "command": "npx",
-      "args": ["-y", "@upstash/context7-mcp"]
+      "command": "bunx",
+      "args": ["@upstash/context7-mcp"]
     }
   }  
 }

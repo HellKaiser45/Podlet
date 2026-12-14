@@ -31,12 +31,6 @@ FROM oven/bun:1-debian AS gateway
 
 WORKDIR /app
 
-# Install Node.js (for npx-based MCP tools)
-RUN apt-get update && apt-get install -y curl && \
-  curl -fsSL https://deb.nodesource.com/setup_20.x | bash - && \
-  apt-get install -y nodejs && \
-  apt-get clean && rm -rf /var/lib/apt/lists/*
-
 # Install Python3 + uv (for uvx-based MCP tools)
 RUN apt-get update && apt-get install -y python3 python3-pip python3-venv && \
   pip3 install --break-system-packages uv && \
@@ -49,7 +43,7 @@ RUN apt-get update && apt-get install -y \
   && apt-get clean && rm -rf /var/lib/apt/lists/*
 
 # Install Playwright browsers (also installs all remaining system deps)
-RUN npx playwright install --with-deps chromium
+RUN bunx playwright install --with-deps chromium
 
 # Tell Puppeteer to use system Chromium instead of downloading its own
 ENV PUPPETEER_EXECUTABLE_PATH=/usr/bin/chromium

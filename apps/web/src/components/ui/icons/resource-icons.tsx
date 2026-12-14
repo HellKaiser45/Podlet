@@ -83,28 +83,6 @@ export function SubagentIcon(props: IconProps) {
   );
 }
 
-/** one figure: the single-figure counterpart of the Sub-agent icon. */
-export function AgentsIcon(props: IconProps) {
-  return (
-    <Svg {...props}>
-      <circle cx="12" cy="8" r="3.5" />
-      <path d="M5 20c0-3.6 3.1-5.9 7-5.9s7 2.3 7 5.9" />
-    </Svg>
-  );
-}
-
-/** three books on a shelf. */
-export function LibraryIcon(props: IconProps) {
-  return (
-    <Svg {...props}>
-      <rect x="3" y="5" width="4.5" height="13.5" />
-      <rect x="9.75" y="3.5" width="4.5" height="15" />
-      <rect x="16.5" y="7" width="4.5" height="11.5" />
-      <path d="M2.5 20.75h19" />
-    </Svg>
-  );
-}
-
 /** pencil. */
 export function EditIcon(props: IconProps) {
   return (

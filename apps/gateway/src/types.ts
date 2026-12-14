@@ -80,7 +80,7 @@ export interface MCPInstance {
 }
 
 //===========================================================
-export type ReasoningEffort = "low" | "medium" | "high" | "none";
+type ReasoningEffort = "low" | "medium" | "high" | "none";
 
 /** Payload to send to the chat endpoint */
 export interface AgentRequest {
@@ -158,13 +158,13 @@ export interface RunAgentInput {
 // Events modified types
 // ===================================================================================
 
-export type RunFinishedEvent = AGUIRunFinishedEvent & {
+type RunFinishedEvent = AGUIRunFinishedEvent & {
   result: AgentStackFrame
 }
 
 export type CustomBaseEvent = WithAgentId<AGUIEvent>;
 
-export interface HeartbeatEvent {
+interface HeartbeatEvent {
   type: "heartbeat";
   timestamp: string;
 }
@@ -209,9 +209,6 @@ export type AgentStreamEvent =
  * What a model produces. Absent on a model entry means it is a chat model.
  */
 export type ModelKind = 'image' | 'video' | 'speech';
-
-/** Attachment kinds a model may accept. Nothing is discovered; the user sets these. */
-export type CapabilityFlag = 'image' | 'video' | 'audio' | 'file';
 
 /** Stored per model in models.json. An absent field means "not accepted". */
 export interface ModelCapabilities {
@@ -330,7 +327,7 @@ export interface ThinkingAnthropic {
 //======================================================================
 //HIL Approval related stuff
 //======================================================================
-export interface ApprovalStatus {
+interface ApprovalStatus {
   approval: "approved" | "rejected" | "pending";
   feedback?: string;
 }

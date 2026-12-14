@@ -1,7 +1,6 @@
-import { spawn } from 'child_process';
-import { existsSync, readFileSync } from 'fs';
-import * as path from 'path';
-import * as os from 'os';
+import { existsSync, readFileSync } from 'node:fs';
+import * as path from 'node:path';
+import * as os from 'node:os';
 
 const isWin = process.platform === 'win32';
 const repoRoot = path.resolve(import.meta.dir, '..');
@@ -25,16 +24,33 @@ const isDocker = process.env.PODLET_DOCKER === '1';
 
 // ── Track children ───────────────────────────────────────
 
-const children: ReturnType<typeof spawn>[] = [];
+const children: ReturnType<typeof Bun.spawn>[] = [];
 
-function start(name: string, cmd: string, args: string[], opts: Record<string, any> = {}) {
-  const proc = spawn(cmd, args, { stdio: 'inherit', ...opts });
+function start(
+  name: string,
+  cmd: string,
+  args: string[],
+  opts: { cwd?: string; env?: Record<string, string | undefined> } = {},
+) {
+  let proc: ReturnType<typeof Bun.spawn>;
+  try {
+    proc = Bun.spawn([cmd, ...args], {
+      cwd: opts.cwd,
+      env: opts.env,
+      stdin: 'inherit',
+      stdout: 'inherit',
+      stderr: 'inherit',
+    });
+  } catch (err: any) {
+    console.error(`  [${name}] Failed: ${err?.message ?? err}`);
+    return;
+  }
   children.push(proc);
-  proc.on('error', (err) => console.error(`  [${name}] Failed: ${err.message}`));
-  proc.on('exit', (code) => {
-    if (code && code !== 0) console.log(`  [${name}] Exited with code ${code}`);
-  });
-  return proc;
+  proc.exited
+    .then((code) => {
+      if (code && code !== 0) console.log(`  [${name}] Exited with code ${code}`);
+    })
+    .catch(() => { });
 }
 
 // ── Graceful shutdown ────────────────────────────────────

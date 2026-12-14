@@ -3,9 +3,17 @@ import IconWrapper from "../../ui/iconWrapper";
 import { state } from "../../../stores/chat.store";
 import { setAttachmentError } from "../../../stores/attachements.store";
 import { appendToDraft } from "../../../stores/composer.store";
+import { appbase } from "@podlet/api-client";
 
-// Same base-URL convention as attachements.store.ts / agent-builder.store.ts.
-const BASE = (import.meta.env.VITE_API_URL ?? "http://localhost:3000") + "/api";
+// ─── Eden client ─────────────────────────────────────────────────────────────
+
+/**
+ * Treaty takes the server root: the `/api` segment comes from the gateway's own
+ * route tree, so this is `BASE` from http.ts without the `/api` suffix.
+ */
+const API_ROOT = import.meta.env.VITE_API_URL ?? "http://localhost:3000";
+
+const api = appbase(API_ROOT).api;
 
 // First entry the browser supports wins. Firefox gives webm/opus, Safari mp4;
 // the Web Speech API is deliberately not used (it needs a cloud service and is
@@ -143,33 +151,30 @@ export default function VoiceInput() {
         return;
       }
 
-      const form = new FormData();
-      form.append("file", blob, `recording.${extensionFor(mime)}`);
+      // The gateway takes `file` as a multipart part; Eden builds the
+      // FormData itself when the body carries a File.
+      const audio = new File([blob], `recording.${extensionFor(mime)}`, { type: mime });
+      const { data, error } = await api.transcribe.post({ file: audio });
 
-      const res = await fetch(`${BASE}/transcribe`, { method: "POST", body: form });
-      const raw = await res.text();
-      let payload: any = null;
-      try {
-        payload = raw ? JSON.parse(raw) : null;
-      } catch {
-        payload = null;
-      }
-
-      if (!res.ok) {
+      if (error) {
         // Real server error, verbatim (FastAPI uses `detail`, the gateway `error`).
+        const payload = error.value as any;
         const detail = payload ? (payload.error ?? payload.detail) : null;
+        const status = typeof error.status === "number" ? error.status : 0;
         setAttachmentError(
-          typeof detail === "string" ? detail : raw || `Transcription failed (HTTP ${res.status})`,
+          typeof detail === "string" ? detail : `Transcription failed (HTTP ${status})`,
         );
         return;
       }
 
-      if (!payload || typeof payload.text !== "string") {
-        setAttachmentError(`Unexpected transcription response: ${raw.slice(0, 200)}`);
+      if (!data || typeof (data as any).text !== "string") {
+        setAttachmentError(
+          `Unexpected transcription response: ${JSON.stringify(data).slice(0, 200)}`,
+        );
         return;
       }
 
-      const text = payload.text.trim();
+      const text = (data as any).text.trim();
       if (text === "") {
         setAttachmentError("Transcription returned no speech — the recording may be silent");
         return;

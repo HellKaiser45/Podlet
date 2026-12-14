@@ -1,4 +1,3 @@
-import { createHash } from "node:crypto";
 import { createCanvas, loadImage } from "@napi-rs/canvas";
 
 // ---------------------------------------------------------------------------
@@ -103,7 +102,9 @@ function safeReason(cause: unknown, fallback: string): string {
 }
 
 function sha256Hex(bytes: Uint8Array): string {
-  return createHash("sha256").update(bytes).digest("hex");
+  const hasher = new Bun.CryptoHasher("sha256");
+  hasher.update(bytes);
+  return hasher.digest("hex");
 }
 
 // ---------------------------------------------------------------------------

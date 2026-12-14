@@ -10,7 +10,9 @@
     "init": "bun run scripts/init.ts",
     "start": "bun run scripts/start.ts",
     "dev:gateway": "bun --filter @podlet/gateway dev",
-    "dev:web": "bun --filter @podlet/web dev"
+    "dev:web": "bun --filter @podlet/web dev",
+    "typecheck": "cd apps/gateway && bunx tsc --noEmit ; cd ../web && bunx tsc --noEmit",
+    "build": "bun --filter @podlet/web build"
   },
   "dependencies": {
     "@elysiajs/openapi": "^1.4.14"

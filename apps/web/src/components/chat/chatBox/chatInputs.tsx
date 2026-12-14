@@ -27,7 +27,6 @@ export default function ChatInputs() {
   // Local, unpersisted UI state: the generation row starts collapsed.
   const [showGeneration, setShowGeneration] = createSignal(false);
   const isGenerator = () => kind() !== "chat";
-  const imageReferencesOnly = () => kind() === "image" || kind() === "video";
   const showsAttach = () => kind() !== "speech";  // Dictating text that will be spoken back is noise: speech agents lose the mic.
   const showsVoice = () => kind() !== "speech";
 

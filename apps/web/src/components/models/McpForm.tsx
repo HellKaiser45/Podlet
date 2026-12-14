@@ -12,7 +12,8 @@ import {
   deleteMcp,
   startMcp,
   stopMcp,
-  usageOf,
+  loadUsage,
+  usedBy,
   type McpConfig,
 } from '../../stores/resources.store';
 
@@ -82,6 +83,7 @@ export function createMcpForm(props: McpFormProps): McpFormState {
     untrack(() => {
       setMcpName(name);
       setMessage('');
+      if (name) void loadUsage('mcp', [name]);
       setReferences(null);
       setBusy(false);
       setReveal(false);
@@ -377,7 +379,7 @@ export function createMcpForm(props: McpFormProps): McpFormState {
         </Show>
         <ReadOnlyValue
           label="Used by"
-          value={(mcpName() ? usageOf('mcp', mcpName() as string) : []).join(', ') || 'No agents'}
+          value={(mcpName() ? usedBy('mcp', mcpName() as string) : []).join(', ') || 'No agents'}
         />
       </div>
     </Show>

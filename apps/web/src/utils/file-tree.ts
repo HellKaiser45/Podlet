@@ -161,11 +161,6 @@ function sortTree(nodes: TreeNode[]): TreeNode[] {
   });
 }
 
-/** `<root>/<fullPath>` for a folder node, the id used by the gateway routes. */
-export function folderVPath(root: string, fullPath: string): string {
-  return `${root}/${fullPath}`;
-}
-
 export function searchTree(nodes: TreeNode[], query: string): TreeNode[] {
   if (!query.trim()) return nodes;
 

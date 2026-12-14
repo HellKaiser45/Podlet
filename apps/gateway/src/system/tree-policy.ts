@@ -17,17 +17,17 @@ import { join } from "node:path";
 export const NOISE_DIRS = new Set([
   ".git", ".svn", ".hg", "node_modules", ".pnp", ".yarn", ".yarn-cache",
   "__pycache__", ".mypy_cache", ".ruff_cache", ".pytest_cache", ".tox",
-  ".venv", "venv", ".idea", ".vscode", ".fleet", ".DS_Store", ".cache",
-  ".turbo", ".pytest_cache", ".gradle", ".mvn",
+  ".venv", "venv", ".idea", ".vscode", ".fleet", ".cache",
+  ".turbo", ".gradle", ".mvn",
 ]);
 
 export const HEAVY_DIRS = new Set([
-  "dist", "build", "out", ".out", "target", "bin", "obj", ".next", ".nuxt",
-  ".svelte-kit", "CMakeFiles", "CMakeFiles-*", "x64", "x86", "Debug",
-  "Release", "coverage", "cmake-build-debug", "cmake-build-release",
+  "dist", "build", "out", ".out", "target", ".next", ".nuxt",
+  ".svelte-kit", "CMakeFiles", "CMakeFiles-*", "x64", "x86",
+  "cmake-build-debug", "cmake-build-release",
 ]);
 
-export const NOISE_EXTS = new Set([".min.js", ".min.css", ".map", ".lock", ".log", ".pyc"]);
+export const NOISE_EXTS = new Set([".min.js", ".min.css", ".map", ".lock", ".log", ".pyc", ".ds_store"]);
 
 export type EntryClass = "noise" | "heavy" | "normal";
 
@@ -61,6 +61,7 @@ export function classifyFile(name: string): EntryClass {
 interface GitPattern {
   re: RegExp;
   dirOnly: boolean;
+  negate: boolean;
 }
 
 interface GitRuleSet {
@@ -124,6 +125,13 @@ function translateGlob(glob: string): string {
 function compilePattern(line: string): GitPattern | null {
   let pattern = line;
   let dirOnly = false;
+  let negate = false;
+
+  // A leading `!` makes this a re-include rule.
+  if (pattern.startsWith("!")) {
+    negate = true;
+    pattern = pattern.slice(1);
+  }
 
   if (pattern.endsWith("/")) {
     dirOnly = true;
@@ -140,10 +148,8 @@ function compilePattern(line: string): GitPattern | null {
   if (pattern.includes("/")) anchored = true;
 
   const body = translateGlob(pattern);
-  // No negation support: git's `!` lines are skipped, so an ignored path stays
-  // ignored. That is the safe direction for a hidden-list.
   const re = anchored ? new RegExp(`^${body}$`) : new RegExp(`(?:^|/)${body}$`);
-  return { re, dirOnly };
+  return { re, dirOnly, negate };
 }
 
 function parseGitignoreFile(path: string): GitPattern[] {
@@ -157,7 +163,7 @@ function parseGitignoreFile(path: string): GitPattern[] {
   const patterns: GitPattern[] = [];
   for (const raw of text.split(/\r?\n/)) {
     const line = raw.trim();
-    if (line === "" || line.startsWith("#") || line.startsWith("!")) continue;
+    if (line === "" || line.startsWith("#")) continue;
     const compiled = compilePattern(line);
     if (compiled !== null) patterns.push(compiled);
   }
@@ -212,6 +218,11 @@ export function isGitIgnored(root: string, rel: string, isDir = false): boolean 
   }
   if (rules.length === 0) return false;
 
+  // Rules are applied in order (outer .gitignore first, nested ones after) and
+  // the LAST matching rule wins, so a `!pattern` re-includes a path an earlier
+  // rule hid.
+  let ignored = false;
+
   for (const set of rules) {
     let relative: string;
     if (set.base === "") {
@@ -227,19 +238,21 @@ export function isGitIgnored(root: string, rel: string, isDir = false): boolean 
     const segments = relative.split("/");
     const lastIndex = segments.length;
 
-    // Every ancestor directory is tested too: ignoring a directory in git
-    // ignores everything inside it.
-    for (let i = 1; i <= lastIndex; i++) {
-      const sub = segments.slice(0, i).join("/");
-      const subIsDir = i < lastIndex ? true : isDir;
-      for (const pattern of set.patterns) {
+    for (const pattern of set.patterns) {
+      let matched = false;
+      // Every ancestor directory is tested too: ignoring a directory in git
+      // ignores everything inside it.
+      for (let i = 1; i <= lastIndex && !matched; i++) {
+        const sub = segments.slice(0, i).join("/");
+        const subIsDir = i < lastIndex ? true : isDir;
         if (pattern.dirOnly && !subIsDir) continue;
-        if (pattern.re.test(sub)) return true;
+        if (pattern.re.test(sub)) matched = true;
       }
+      if (matched) ignored = !pattern.negate;
     }
   }
 
-  return false;
+  return ignored;
 }
 
 /** Cheap, deliberately rough token estimate used by the context budget. */

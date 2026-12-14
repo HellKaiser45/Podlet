@@ -2,25 +2,27 @@
 // Shell deny-list guard
 // ---------------------------------------------------------------------------
 //
-// BEST-EFFORT FILTER, NOT A SANDBOX.
+// DEFENSE-IN-DEPTH AND UX, NOT THE CONFINEMENT.
 //
-// This module recognises the obvious ways a model tries to (a) read the process
-// environment and provider API keys and (b) reach outside the per-run
-// directory. It is a deny-list of recognisable patterns: a shell script, a
-// base64 blob, a heredoc, an alias, or a command assembled by string
-// concatenation all get past it. A `null` return means "no obvious pattern
-// seen", never "this command is safe".
+// The real confinement is Landlock (landlock.ts, applied through
+// jail_launcher.ts): the kernel denies reads outside the allowed set AND writes
+// outside the run's writable set, no matter which command attempts them. This
+// module is the layer in front of the kernel: it recognises the obvious ways a
+// model tries to (a) read the process environment and provider API keys and
+// (b) reach outside the per-run directory, and fails them fast with a message
+// that tells the model to stop instead of improvising a workaround the kernel
+// would only reject with EACCES.
 //
-// The inner-command recursion below (quotes, `$(...)`, backticks) and the
-// argument checks (home-relative readers, absolute write targets) are still
-// heuristics. An obfuscated command — a base64 payload, a downloaded script, or
-// an interpreter one-liner that does not contain one of the markers below —
-// still bypasses them. The real confinement is the Landlock write jail
-// (landlock.ts and jail_launcher.ts), which is what actually stops a command
-// from writing outside its writable set; Landlock, not this file, remains the
-// real write confinement. This guard exists to fail the obvious attempts fast,
-// with a message that tells the model to stop instead of improvising a
-// workaround the kernel would only reject with EACCES.
+// It is a deny-list of recognisable patterns, so a shell script, a base64 blob,
+// a heredoc, an alias, or a command assembled by string concatenation all get
+// past it. A `null` return means "no obvious pattern seen", never "this command
+// is safe". The inner-command recursion below (quotes, `$(...)`, backticks) and
+// the argument checks (home-relative readers, absolute write targets) are
+// heuristics too; an obfuscated command — a base64 payload, a downloaded
+// script, or an interpreter one-liner that does not contain one of the markers
+// below — still bypasses them. What it bypasses is a clear error message, not
+// the confinement: Landlock, not this file, is what actually stops the read or
+// the write.
 //
 // Path checks are deliberately scoped to the ARGUMENTS OF FILE-READING (and
 // file-copying) COMMANDS. A path-looking string is only a path when a command

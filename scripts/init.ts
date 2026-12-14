@@ -1,4 +1,4 @@
-import { spawn, spawnSync } from 'child_process';
+import { $ } from 'bun';
 import { existsSync, cpSync, rmSync, renameSync } from 'node:fs';
 import * as path from 'path';
 import * as os from 'os';
@@ -15,22 +15,6 @@ const rl = readline.createInterface({
 });
 
 // ── Helpers ──────────────────────────────────────────────
-
-function run(cmd: string, args: string[], opts: Record<string, any> = {}): Promise<void> {
-  return new Promise((resolve, reject) => {
-    const proc = spawn(cmd, args, { stdio: 'inherit', ...opts });
-    proc.on('close', (code) => {
-      if (code === 0) resolve();
-      else reject(new Error(`Command "${cmd} ${args.join(' ')}" exited with code ${code}`));
-    });
-  });
-}
-
-function getOutput(cmd: string, args: string[]): string {
-  const r = spawnSync(cmd, args, { encoding: 'utf8' });
-  if (r.error) throw r.error;
-  return (r.stdout || '').trim();
-}
 
 function ask(question: string, def: string): Promise<string> {
   return new Promise((resolve) => {
@@ -56,7 +40,7 @@ async function main() {
 
   // ── Prerequisites ────────────────────────────────────
   try {
-    const v = getOutput('bun', ['-v']);
+    const v = (await $`bun -v`.text()).trim();
     console.log(`  [ok] Bun ${v}`);
   } catch {
     console.error('  [!] Bun not found. Install: https://bun.sh');
@@ -65,7 +49,7 @@ async function main() {
 
   const pyCmd = isWin ? 'python' : 'python3';
   try {
-    const raw = getOutput(pyCmd, ['--version']);
+    const raw = (await $`${pyCmd} --version`.text()).trim();
     const m = raw.match(/(\d+)\.(\d+)/);
     if (!m || +m[1] < 3 || (+m[1] === 3 && +m[2] < 10)) {
       throw new Error(`Python >= 3.10 required, got: ${raw}`);
@@ -78,18 +62,18 @@ async function main() {
 
   // ── JS deps ──────────────────────────────────────────
   console.log('\n  Installing JS dependencies...');
-  await run('bun', ['install'], { cwd: repoRoot });
+  await $`bun install`.cwd(repoRoot);
 
   // ── Python venv ──────────────────────────────────────
   console.log('  Setting up Python virtual environment...');
   const venvDir = path.join(repoRoot, 'agent_core_py', '.venv');
   if (!existsSync(venvDir)) {
-    await run(pyCmd, ['-m', 'venv', venvDir], { cwd: repoRoot });
+    await $`${pyCmd} -m venv ${venvDir}`.cwd(repoRoot);
   }
   const pip = isWin
     ? path.join(venvDir, 'Scripts', 'pip.exe')
     : path.join(venvDir, 'bin', 'pip');
-  await run(pip, ['install', '-r', path.join(repoRoot, 'agent_core_py', 'requirements.txt')], { cwd: repoRoot });
+  await $`${pip} install -r ${path.join(repoRoot, 'agent_core_py', 'requirements.txt')}`.cwd(repoRoot);
 
   // ── Existing config check ────────────────────────────
   if (existsSync(path.join(podletDir, 'config.json'))) {

@@ -7,7 +7,8 @@ import {
   createSkill,
   updateSkill,
   deleteSkill,
-  usageOf,
+  loadUsage,
+  usedBy,
   type SkillDetail,
 } from '../../stores/resources.store';
 
@@ -102,7 +103,10 @@ export function createSkillForm(props: SkillFormProps): SkillFormState {
         setBody(TEMPLATE);
       }
     });
-    if (name) void load(name);
+    if (name) {
+      void load(name);
+      void loadUsage('skill', [name]);
+    }
   });
 
   const save = async () => {
@@ -262,7 +266,7 @@ export function createSkillForm(props: SkillFormProps): SkillFormState {
           <ReadOnlyValue label="SKILL.md" value={detail()?.body ?? ''} />
           <ReadOnlyValue
             label="Used by"
-            value={(skillName() ? usageOf('skill', skillName() as string) : []).join(', ') || 'No agents'}
+            value={(skillName() ? usedBy('skill', skillName() as string) : []).join(', ') || 'No agents'}
           />
         </div>
       </Show>
