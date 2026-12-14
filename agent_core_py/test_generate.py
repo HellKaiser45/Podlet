@@ -256,5 +256,196 @@ class ErrorAndEscapeHatchTests(GenerateTestsBase):
         self.assertEqual(kwargs["seed"], 7)
 
 
+def _chat_response(message):
+    return SimpleNamespace(choices=[SimpleNamespace(message=message)])
+
+
+def _message(images=None, content=None):
+    """A chat message; ``images`` is only set when given, so its absence is testable."""
+    attrs = {"content": content}
+    if images is not None:
+        attrs["images"] = images
+    return SimpleNamespace(**attrs)
+
+
+def _not_found(message="Error code: 404"):
+    return core.litellm.NotFoundError(
+        message=message, model="some-model", llm_provider="openai"
+    )
+
+
+class ChatCompletionsFallbackTests(GenerateTestsBase):
+    def test_404_falls_back_to_chat_completions_with_data_url(self):
+        png = b"\x89PNG\r\n\x1a\n" + b"chat-image"
+        data_url = "data:image/png;base64," + base64.b64encode(png).decode()
+        generate = mock.AsyncMock(side_effect=_not_found())
+        complete = mock.AsyncMock(
+            return_value=_chat_response(
+                _message(images=[{"type": "image_url", "image_url": {"url": data_url}}])
+            )
+        )
+        with mock.patch.object(core.litellm, "aimage_generation", generate), mock.patch.object(
+            core.litellm, "acompletion", complete
+        ):
+            res = self._post(size="512x512", request_body={"seed": 7})
+
+        self.assertEqual(res.status_code, 200)
+        self.assertEqual(complete.await_count, 1)
+        _, kwargs = complete.await_args
+        self.assertEqual(kwargs["model"], "openai/some-model")
+        self.assertEqual(kwargs["modalities"], ["image", "text"])
+        self.assertIs(kwargs["stream"], False)
+        self.assertNotIn("drop_params", kwargs)
+        self.assertNotIn("size", kwargs)
+        self.assertEqual(kwargs["seed"], 7)
+
+        events = _parse_sse(res.text)
+        stages = [e for e in events if e != "[DONE]" and e["type"] == "stage"]
+        self.assertEqual(stages[-1]["note"], "images endpoint not found, retrying via chat completions")
+        done = [e for e in events if e != "[DONE]" and e["type"] == "done"][0]
+        self.assertEqual(done["path"], self._out())
+        self.assertEqual(done["mime"], "image/png")
+        self.assertEqual(done["bytes"], len(png))
+        self.assertEqual(done["paths"], [self._out()])
+        self.assertEqual(self._read(), png)
+
+    def test_content_image_part_downloads(self):
+        webp = b"RIFF\x00\x00\x00\x00WEBPzzz"
+        generate = mock.AsyncMock(side_effect=_not_found())
+        complete = mock.AsyncMock(
+            return_value=_chat_response(
+                _message(
+                    content=[
+                        {"type": "image_url", "image_url": {"url": "https://example/x.png"}}
+                    ]
+                )
+            )
+        )
+        download = mock.AsyncMock(return_value=(webp, "image/webp"))
+        with mock.patch.object(core.litellm, "aimage_generation", generate), mock.patch.object(
+            core.litellm, "acompletion", complete
+        ), mock.patch.object(core, "_download_bytes", download):
+            res = self._post()
+
+        events = _parse_sse(res.text)
+        stages = [e["stage"] for e in events if e != "[DONE]" and e["type"] == "stage"]
+        self.assertIn("downloading", stages)
+        done = [e for e in events if e != "[DONE]" and e["type"] == "done"][0]
+        self.assertEqual(done["mime"], "image/webp")
+        self.assertEqual(self._read(), webp)
+        download.assert_awaited_once_with("https://example/x.png")
+
+    def test_text_only_answer_is_an_error(self):
+        generate = mock.AsyncMock(side_effect=_not_found())
+        complete = mock.AsyncMock(
+            return_value=_chat_response(_message(images=[], content="I cannot draw."))
+        )
+        with mock.patch.object(core.litellm, "aimage_generation", generate), mock.patch.object(
+            core.litellm, "acompletion", complete
+        ):
+            res = self._post()
+
+        events = _parse_sse(res.text)
+        errors = [e for e in events if e != "[DONE]" and e["type"] == "error"]
+        self.assertEqual(len(errors), 1)
+        self.assertIn("answered in text", errors[0]["message"])
+        self.assertEqual(errors[0]["error_type"], "RuntimeError")
+        self.assertEqual(events[-1], "[DONE]")
+
+    def test_chat_completions_failure_reports_both_errors(self):
+        generate = mock.AsyncMock(side_effect=_not_found("images endpoint missing"))
+        auth = core.litellm.AuthenticationError(
+            message="bad chat key", llm_provider="openai", model="some-model"
+        )
+        complete = mock.AsyncMock(side_effect=auth)
+        with mock.patch.object(core.litellm, "aimage_generation", generate), mock.patch.object(
+            core.litellm, "acompletion", complete
+        ):
+            res = self._post()
+
+        events = _parse_sse(res.text)
+        errors = [e for e in events if e != "[DONE]" and e["type"] == "error"]
+        self.assertEqual(len(errors), 1)
+        self.assertIn("Images endpoint:", errors[0]["message"])
+        self.assertIn("Chat completions:", errors[0]["message"])
+        self.assertNotIn("litellm.ai", errors[0]["message"])
+        self.assertEqual(errors[0]["error_type"], "RuntimeError")
+        self.assertEqual(events[-1], "[DONE]")
+
+    def test_authentication_error_does_not_fall_back(self):
+        auth = core.litellm.AuthenticationError(
+            message="bad key", llm_provider="openai", model="some-model"
+        )
+        generate = mock.AsyncMock(side_effect=auth)
+        complete = mock.AsyncMock()
+        with mock.patch.object(core.litellm, "aimage_generation", generate), mock.patch.object(
+            core.litellm, "acompletion", complete
+        ):
+            res = self._post()
+
+        events = _parse_sse(res.text)
+        errors = [e for e in events if e != "[DONE]" and e["type"] == "error"]
+        self.assertEqual(len(errors), 1)
+        self.assertEqual(errors[0]["error_type"], "AuthenticationError")
+        self.assertIn("bad key", errors[0]["message"])
+        complete.assert_not_called()
+
+    def test_edit_path_does_not_fall_back(self):
+        edit = mock.AsyncMock(side_effect=_not_found())
+        complete = mock.AsyncMock()
+        with mock.patch.object(core.litellm, "aimage_edit", edit), mock.patch.object(
+            core.litellm, "acompletion", complete
+        ):
+            res = self._post(references=[self._out("ref.png")])
+
+        events = _parse_sse(res.text)
+        errors = [e for e in events if e != "[DONE]" and e["type"] == "error"]
+        self.assertEqual(len(errors), 1)
+        self.assertEqual(errors[0]["error_type"], "NotFoundError")
+        complete.assert_not_called()
+
+
+class DescribeErrorTests(unittest.TestCase):
+    def test_placeholder_response_url_is_not_reported(self):
+        """litellm's no-real-response placeholder points at https://litellm.ai."""
+        exc = core.litellm.NotFoundError(
+            message="x", model="m", llm_provider="openai"
+        )
+
+        message = core._describe_error(exc)
+
+        self.assertNotIn("litellm.ai", message)
+
+    def test_appends_method_url_status_and_body(self):
+        request = SimpleNamespace(url="https://host.example/images/generations", method="POST")
+        response = SimpleNamespace(
+            request=request, status_code=404, text='{"error": "no such route"}'
+        )
+        exc = RuntimeError("boom")
+        exc.response = response
+
+        message = core._describe_error(exc)
+
+        self.assertTrue(message.startswith("boom"))
+        self.assertIn("-> 404", message)
+        self.assertIn("https://host.example/images/generations", message)
+        self.assertIn("POST", message)
+        self.assertIn("no such route", message)
+
+    def test_plain_exception_is_unchanged(self):
+        self.assertEqual(core._describe_error(RuntimeError("boom")), "boom")
+
+    def test_broken_response_falls_back_to_str(self):
+        class _Broken:
+            @property
+            def request(self):
+                raise RuntimeError("no request")
+
+        exc = RuntimeError("boom")
+        exc.response = _Broken()
+
+        self.assertEqual(core._describe_error(exc), "boom")
+
+
 if __name__ == "__main__":
     unittest.main()
