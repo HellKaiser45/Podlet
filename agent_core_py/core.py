@@ -11,6 +11,7 @@ import httpx
 from datetime import datetime
 from pathlib import Path
 from typing import AsyncGenerator, Literal, Optional, Any, Union
+from urllib.parse import urlsplit
 from dotenv import load_dotenv
 from fastapi import APIRouter, File, Form, HTTPException, UploadFile
 from fastapi.responses import StreamingResponse
@@ -754,13 +755,16 @@ def _stage_event(
     job_id: Optional[str] = None,
     provider_status: Optional[str] = None,
     pct: Optional[int] = None,
+    note: Optional[str] = None,
 ) -> dict:
     """One stage frame.
 
     `pct` is only ever a number the provider actually reported; video APIs
     usually do not, in which case it stays None rather than being invented.
+    `note` is only added when the caller supplies one, so frames from the
+    regular flows are unchanged.
     """
-    return {
+    event = {
         "type": "stage",
         "stage": stage,
         "elapsed_s": int(time.monotonic() - started_at),
@@ -768,6 +772,46 @@ def _stage_event(
         "provider_status": provider_status,
         "pct": pct,
     }
+    if note is not None:
+        event["note"] = note
+    return event
+
+
+def _describe_error(e: Exception) -> str:
+    """``str(e)`` plus the request URL and the host's own answer when available.
+
+    litellm's provider errors subclass openai's, which carry the failing
+    ``httpx.Response`` as ``.response``; ``.body`` holds the parsed error JSON.
+    Without this a bare 404 says nothing about which URL was called. Any
+    failure while building the suffix falls back to ``str(e)``.
+    """
+    try:
+        response = getattr(e, "response", None)
+        if response is None:
+            return str(e)
+        request = getattr(response, "request", None)
+        if request is None:
+            return str(e)
+        url = str(request.url)
+        # litellm sets e.response to a placeholder httpx.Response whose request is
+        # GET https://litellm.ai when it raises its own error without a real HTTP
+        # response (see litellm/exceptions.py, NotFoundError.__init__). Reporting
+        # that URL would claim a call the host never received, so drop the suffix.
+        if urlsplit(url).hostname == "litellm.ai":
+            return str(e)
+        status = getattr(response, "status_code", None)
+        method = getattr(request, "method", None) or "POST"
+        body = getattr(e, "body", None)
+        if body is None:
+            body = getattr(response, "text", None)
+        if not isinstance(body, str):
+            body = json.dumps(body, default=str)
+        body = body.strip()[:300]
+        if body:
+            return f"{e} [{method} {url} -> {status}: {body}]"
+        return f"{e} [{method} {url} -> {status}]"
+    except Exception:  # noqa: BLE001 -- enrichment must never mask the error
+        return str(e)
 
 
 def _write_out(out_path: str, data: bytes) -> None:
@@ -817,6 +861,145 @@ async def _download_bytes(url: str) -> tuple[bytes, Optional[str]]:
         return response.content, response.headers.get("content-type")
 
 
+# Params that only the images endpoint understands; a chat-completions call
+# carrying them either 400s or is silently misread by the host.
+_IMAGE_ENDPOINT_ONLY_PARAMS = ("size", "n", "quality", "response_format", "style")
+
+
+def _field(obj: Any, key: str) -> Any:
+    """Read ``key`` from a dict or an object; ``None`` when absent."""
+    if isinstance(obj, dict):
+        return obj.get(key)
+    return getattr(obj, key, None)
+
+
+def _chat_message_image_urls(message: Any) -> list[str]:
+    """Image URLs a chat completion returned, in order, de-duplicated.
+
+    Hosts serve image models over /chat/completions in two shapes: the
+    OpenRouter-style ``message.images`` list of ``{type, image_url:{url}}``,
+    and ``message.content`` parts with ``type == "image_url"``.
+    """
+    urls: list[str] = []
+    images = _field(message, "images") or []
+    if isinstance(images, list):
+        for item in images:
+            url = _field(_field(item, "image_url"), "url")
+            if isinstance(url, str) and url:
+                urls.append(url)
+    content = _field(message, "content")
+    if isinstance(content, list):
+        for part in content:
+            if _field(part, "type") != "image_url":
+                continue
+            url = _field(_field(part, "image_url"), "url")
+            if isinstance(url, str) and url:
+                urls.append(url)
+    unique: list[str] = []
+    seen: set[str] = set()
+    for url in urls:
+        if url not in seen:
+            seen.add(url)
+            unique.append(url)
+    return unique
+
+
+def _chat_message_text(message: Any) -> str:
+    """Plain text of a chat message (string content or ``text`` parts)."""
+    content = _field(message, "content")
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        parts = [
+            text
+            for text in (_field(part, "text") for part in content)
+            if isinstance(text, str) and text
+        ]
+        return "\n".join(parts)
+    return ""
+
+
+def _decode_data_url(url: str) -> tuple[bytes, Optional[str]]:
+    """Split ``data:<mime>;base64,<payload>`` into (bytes, mime)."""
+    header, _, payload = url.partition(",")
+    meta = header[len("data:"):] if header.startswith("data:") else header
+    mime = meta.split(";", 1)[0].strip() or None
+    return base64.b64decode(payload), mime
+
+
+def _sibling_out_path(out_path: str, number: int) -> str:
+    """``<stem>-<number><ext>`` next to ``out_path``."""
+    path = Path(out_path)
+    return str(path.with_name(f"{path.stem}-{number}{path.suffix}"))
+
+
+async def _image_via_chat(
+    req: GenerateRequest, model: str, kwargs: dict[str, Any], started_at: float
+):
+    """Image generation through /chat/completions with image modalities.
+
+    Many OpenAI-compatible hosts do not serve /images/generations at all and
+    only return images as chat output. ``drop_params`` is dropped here on
+    purpose: it would let a host silently ignore ``modalities`` and answer in
+    text instead of failing loudly.
+    """
+    chat_kwargs = dict(kwargs)
+    chat_kwargs.pop("drop_params", None)
+    for key in _IMAGE_ENDPOINT_ONLY_PARAMS:
+        chat_kwargs.pop(key, None)
+
+    response = await litellm.acompletion(
+        model=model,
+        messages=[{"role": "user", "content": req.prompt}],
+        modalities=["image", "text"],
+        stream=False,
+        **chat_kwargs,
+    )
+
+    choices = getattr(response, "choices", None) or []
+    message = getattr(choices[0], "message", None) if choices else None
+    if message is None:
+        raise RuntimeError(f"Chat completion for {model} returned no choices")
+
+    urls = _chat_message_image_urls(message)
+    if not urls:
+        text = _chat_message_text(message)
+        detail = text[:300] if text else "<no content>"
+        raise RuntimeError(
+            f"Model {model} answered in text instead of an image "
+            f"via chat completions: {detail}"
+        )
+
+    written: list[str] = []
+    first_bytes = b""
+    first_mime = "image/png"
+    for index, url in enumerate(urls):
+        if url.startswith("data:"):
+            image_bytes, data_mime = _decode_data_url(url)
+            mime = data_mime or _sniff_image_mime(image_bytes) or "image/png"
+        else:
+            yield _stage_event(started_at, "downloading")
+            image_bytes, content_type = await _download_bytes(url)
+            mime = (
+                _strip_content_type(content_type)
+                or _sniff_image_mime(image_bytes)
+                or "image/png"
+            )
+        out_path = req.out_path if index == 0 else _sibling_out_path(req.out_path, index + 1)
+        _write_out(out_path, image_bytes)
+        written.append(out_path)
+        if index == 0:
+            first_bytes, first_mime = image_bytes, mime
+
+    yield {
+        "type": "done",
+        "path": req.out_path,
+        "mime": first_mime,
+        "bytes": len(first_bytes),
+        "paths": written,
+    }
+
+
 async def _run_image(req: GenerateRequest, started_at: float):
     """Image flow: b64 bytes or a URL to download. Yields event dicts."""
     model = f"{req.provider}/{req.model}"
@@ -834,7 +1017,34 @@ async def _run_image(req: GenerateRequest, started_at: float):
     else:
         # litellm 1.113.1's aimage_generation reads args[0] as the model, so the
         # prompt must be passed as a keyword or it is used as the model name.
-        response = await litellm.aimage_generation(prompt=req.prompt, model=model, **kwargs)
+        try:
+            response = await litellm.aimage_generation(
+                prompt=req.prompt, model=model, **kwargs
+            )
+        except litellm.NotFoundError as original:
+            # Only a 404 falls back: the host has no images endpoint. Any other
+            # error (401, 400, timeout) propagates unchanged.
+            print(
+                f"[generation] images endpoint returned 404 for {model}; "
+                "retrying via chat completions with image modalities"
+            )
+            yield _stage_event(
+                started_at,
+                "submitted",
+                note="images endpoint not found, retrying via chat completions",
+            )
+            try:
+                async for event in _image_via_chat(req, model, kwargs, started_at):
+                    yield event
+            except Exception as chat_err:  # noqa: BLE001 -- reported to the client
+                # Without this the images-endpoint error would only reach the
+                # server log and the client would see just the chat failure.
+                raise RuntimeError(
+                    f"Image generation failed both ways. "
+                    f"Images endpoint: {_describe_error(original)}. "
+                    f"Chat completions: {_describe_error(chat_err)}"
+                ) from chat_err
+            return
 
     data = getattr(response, "data", None) or []
     if not data:
@@ -1028,11 +1238,12 @@ async def generate_stream(req: GenerateRequest):
             raise
         except Exception as e:  # noqa: BLE001 -- reported verbatim to the client
             # litellm's own error text is passed through untouched; no fallback,
-            # no retry.
+            # no retry. The URL and the host's answer are appended when the
+            # exception carries them.
             error_data = json.dumps(
                 {
                     "type": "error",
-                    "message": str(e),
+                    "message": _describe_error(e),
                     "error_type": type(e).__name__,
                 }
             )
