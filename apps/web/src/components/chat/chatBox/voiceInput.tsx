@@ -3,17 +3,7 @@ import IconWrapper from "../../ui/iconWrapper";
 import { state } from "../../../stores/chat.store";
 import { setAttachmentError } from "../../../stores/attachements.store";
 import { appendToDraft } from "../../../stores/composer.store";
-import { appbase } from "@podlet/api-client";
-
-// ─── Eden client ─────────────────────────────────────────────────────────────
-
-/**
- * Treaty takes the server root: the `/api` segment comes from the gateway's own
- * route tree, so this is `BASE` from http.ts without the `/api` suffix.
- */
-const API_ROOT = import.meta.env.VITE_API_URL ?? "http://localhost:3000";
-
-const api = appbase(API_ROOT).api;
+import { api } from "../../../utils/api/share.api";
 
 // First entry the browser supports wins. Firefox gives webm/opus, Safari mp4;
 // the Web Speech API is deliberately not used (it needs a cloud service and is

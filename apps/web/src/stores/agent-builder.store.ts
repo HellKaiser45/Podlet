@@ -1,17 +1,7 @@
 import { createSignal } from "solid-js";
-import { appbase } from "@podlet/api-client";
 import { loadMcps, loadPrompts, loadSkills } from "./resources.store";
 import { loadModels } from "./models.store";
-
-// ─── Eden client ─────────────────────────────────────────────────────────────
-
-/**
- * Treaty takes the server root: the `/api` segment comes from the gateway's own
- * route tree, so this is `BASE` from http.ts without the `/api` suffix.
- */
-const API_ROOT = import.meta.env.VITE_API_URL ?? "http://localhost:3000";
-
-const api = appbase(API_ROOT).api;
+import { api } from "../utils/api/share.api";
 
 // ─── Types ───────────────────────────────────────────────────────────────────
 

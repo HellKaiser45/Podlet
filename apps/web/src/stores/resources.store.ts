@@ -1,18 +1,15 @@
 import { createSignal } from "solid-js";
-import { appbase } from "@podlet/api-client";
 import type { ResourceType } from "../components/ui/icons/resource-types";
 import { loadAgents, type MCPServerConfig } from "./agent-builder.store";
-import { asStringArray } from "../utils/api/http";
-
-// ─── Eden client ─────────────────────────────────────────────────────────────
-
-/**
- * Treaty takes the server root: the `/api` segment comes from the gateway's own
- * route tree, so this is `BASE` from http.ts without the `/api` suffix.
- */
-const API_ROOT = import.meta.env.VITE_API_URL ?? "http://localhost:3000";
-
-const api = appbase(API_ROOT).api;
+import { api } from "../utils/api/share.api";
+import {
+  asJson,
+  asStringArray,
+  edenErrorText,
+  failureOf,
+  type EdenResult,
+  type Json,
+} from "../utils/api/http";
 
 // ─── Types ───────────────────────────────────────────────────────────────────
 
@@ -40,32 +37,6 @@ export type SkillDetail = {
 type McpRunning = { tools: string[] };
 
 // ─── Helpers ─────────────────────────────────────────────────────────────────
-
-type Json = Record<string, unknown>;
-
-/**
- * The Eden envelope every converted call unwraps: `data` on success,
- * `error` ({ status, value }) otherwise.
- */
-type EdenResult = { data: unknown; error: unknown; status: number };
-
-function asJson(value: unknown): Json | null {
-  return value !== null && typeof value === "object" ? (value as Json) : null;
-}
-
-/** `{ status, value }` of a failed Eden call, or null when it succeeded. */
-function failureOf(error: unknown): { status: number; value: unknown } | null {
-  if (error === null || error === undefined) return null;
-  if (typeof error !== "object") return { status: 0, value: error };
-  const rec = error as Json;
-  return { status: typeof rec.status === "number" ? rec.status : 0, value: rec.value };
-}
-
-/** Same message `errorText` produced from a raw fetch body. */
-function edenErrorText(value: unknown, fallback: string): string {
-  const message = asJson(value)?.error;
-  return typeof message === "string" && message ? message : fallback;
-}
 
 function detachedFromOf(body: Json | null): string[] {
   return asStringArray(body?.detachedFrom) ?? [];
