@@ -3,7 +3,12 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { VirtualFileSystem } from '../src/system/sandbox';
-import { runGeneration } from '../src/agent-loop/generation-runner';
+import {
+  MAX_HISTORY_IMAGES,
+  buildGenerationPrompt,
+  collectHistoryImages,
+  runGeneration,
+} from '../src/agent-loop/generation-runner';
 import { hydrateArtifactHistory } from '../src/system/artifact-hydrate';
 import { AgentToolManager } from '../src/tools/agents-as-tools';
 import {
@@ -729,6 +734,156 @@ describe('runGeneration', () => {
     expect(chunk.delta).toBe(
       `Generated image: ${artifacts.map((artifact) => artifact.path).join(', ')}`,
     );
+  });
+
+  async function render(harness: ReturnType<typeof makeHarness>, mime = 'image/png') {
+    const { fetchImpl, requests } = makeFetch({
+      writeBytes: IMAGE_BYTES,
+      frames: [JSON.stringify({ type: 'done', path: 'ignored', mime, bytes: 4 })],
+    });
+
+    await runGeneration({
+      container: harness.container,
+      agentDef: harness.agentDef,
+      context: harness.context,
+      vfs,
+      emit: (event) => stream.push(event),
+      transition: (state) => { harness.context.currentState = state; },
+      fetchImpl,
+    });
+
+    expect(requests).toHaveLength(1);
+    return requests[0]!.body;
+  }
+
+  const assistantImage = (path: string) => ({
+    role: 'assistant',
+    content: `Generated image: ${path}`,
+    artifacts: [
+      { kind: 'image', status: 'done', path },
+    ],
+  }) as any;
+
+  test('a single user message keeps the plain prompt and sends no history references', async () => {
+    const harness = makeHarness({ history: [{ role: 'user', content: 'a cat' } as any] });
+    const body = await render(harness);
+
+    expect(body.prompt).toBe('You are an image maker.\n\na cat');
+    expect('history_references' in body).toBe(false);
+
+    const { context, agentDef } = harness;
+    expect(buildGenerationPrompt(agentDef.system_prompt, context)).toBe(
+      'You are an image maker.\n\na cat',
+    );
+    expect(await collectHistoryImages(vfs, context, [])).toEqual([]);
+  });
+
+  test('prior turns are summarised before the latest request', async () => {
+    const harness = makeHarness({
+      history: [
+        { role: 'system', content: 'be nice' } as any,
+        { role: 'user', content: 'draw a cat' } as any,
+        { role: 'assistant', content: '', tool_calls: [{ id: 't1' }] } as any,
+        assistantImage('artifacts/generated/image-1.png'),
+        { role: 'user', content: 'make it blue' } as any,
+      ],
+    });
+    const body = await render(harness);
+
+    const prompt = body.prompt as string;
+    expect(prompt.startsWith('You are an image maker.\n\nConversation so far:\n')).toBe(true);
+    expect(prompt).toContain('User: draw a cat');
+    expect(prompt).toContain('Assistant: Generated image: artifacts/generated/image-1.png');
+    expect(prompt).toContain('Latest request:\nmake it blue');
+    // System messages and tool-call-only turns are not part of the transcript.
+    expect(prompt).not.toContain('be nice');
+    expect(prompt).not.toContain('Assistant: \n');
+
+    const built = buildGenerationPrompt('You are an image maker.', harness.context);
+    expect(built).toBe(
+      'You are an image maker.\n\nConversation so far:\n'
+      + 'User: draw a cat\n'
+      + 'Assistant: Generated image: artifacts/generated/image-1.png\n\n'
+      + 'Latest request:\nmake it blue',
+    );
+  });
+
+  test('history images are collected newest first and existing files only', async () => {
+    await Bun.write(vfs.resolveVirtual('artifacts/generated/image-1.png'), IMAGE_BYTES);
+    await Bun.write(vfs.resolveVirtual('artifacts/attached.png'), IMAGE_BYTES);
+    const dataUrl = 'data:image/png;base64,AAAA';
+
+    const harness = makeHarness({
+      history: [
+        { role: 'user', content: 'draw a cat' } as any,
+        assistantImage('artifacts/generated/image-1.png'),
+        {
+          role: 'user',
+          content: [
+            { type: 'text', text: '[ATTACHED] cat.png — artifacts/attached.png (image/png) — ok' },
+            { type: 'text', text: '[ATTACHED] notes.txt — artifacts/notes.txt (text/plain) — ok' },
+            { type: 'image_url', image_url: { url: dataUrl } },
+            { type: 'text', text: 'and this one' },
+          ],
+        } as any,
+        {
+          role: 'assistant',
+          content: 'Generated image',
+          artifacts: [
+            { kind: 'video', status: 'done', path: 'artifacts/generated/video-1.mp4' },
+            { kind: 'image', status: 'pending', path: 'artifacts/generated/pending.png' },
+            { kind: 'image', status: 'done', path: 'artifacts/generated/missing.png' },
+          ],
+        } as any,
+        { role: 'user', content: 'make it blue' } as any,
+      ],
+      input: { references: ['artifacts/attached.png'] },
+    });
+    const body = await render(harness);
+
+    expect(body.references).toEqual([vfs.resolveVirtual('artifacts/attached.png')]);
+    expect(body.history_references).toEqual([
+      dataUrl,
+      vfs.resolveVirtual('artifacts/generated/image-1.png'),
+    ]);
+  });
+
+  test('at most MAX_HISTORY_IMAGES history images are sent', async () => {
+    const history: any[] = [{ role: 'user', content: 'draw a cat' }];
+    const paths: string[] = [];
+    for (let i = 0; i < 8; i++) {
+      const vpath = `artifacts/generated/image-${i}.png`;
+      await Bun.write(vfs.resolveVirtual(vpath), IMAGE_BYTES);
+      paths.push(vpath);
+      history.push(assistantImage(vpath));
+    }
+    history.push({ role: 'user', content: 'make it blue' });
+
+    const harness = makeHarness({ history });
+    const body = await render(harness);
+
+    expect(MAX_HISTORY_IMAGES).toBe(6);
+    expect(body.history_references).toHaveLength(6);
+    expect(body.history_references[0]).toBe(vfs.resolveVirtual(paths[7]!));
+    expect(body.history_references[5]).toBe(vfs.resolveVirtual(paths[2]!));
+  });
+
+  test('a speech turn never sends history references', async () => {
+    await Bun.write(vfs.resolveVirtual('artifacts/generated/image-1.png'), IMAGE_BYTES);
+
+    const harness = makeHarness({
+      models: { 'imager-model': { provider: 'acme', model: 'speech-1', kind: 'speech' } },
+      history: [
+        { role: 'user', content: 'draw a cat' } as any,
+        assistantImage('artifacts/generated/image-1.png'),
+        { role: 'user', content: 'say it out loud' } as any,
+      ],
+    });
+    const body = await render(harness, 'audio/mpeg');
+
+    expect('history_references' in body).toBe(false);
+    // The image is still not a speech reference.
+    expect(body.references).toEqual([]);
   });
 });
 

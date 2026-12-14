@@ -97,6 +97,201 @@ function lastUserText(context: ExecutionContext): string {
   return '';
 }
 
+/** How many earlier turns' images are sent to the route. */
+export const MAX_HISTORY_IMAGES = 6;
+
+/** How many earlier messages are summarised into the prompt. */
+const MAX_HISTORY_MESSAGES = 6;
+
+/** Longest a single summarised message may be, in characters. */
+const MAX_HISTORY_CHARS = 500;
+
+/**
+ * An attachment notice produced by `generateContentBlock`:
+ * `[ATTACHED] <name> — <vpath> (<mime>) — <reason>`.
+ */
+const ATTACHED_NOTICE = /^\[ATTACHED\]\s+.*?\s+—\s+(\S+)\s+\(([^)\s]+)\)/;
+
+type UnknownRecord = Record<string, unknown>;
+
+/** The object content parts of a message; empty for a string content. */
+function contentParts(message: unknown): UnknownRecord[] {
+  if (!message || typeof message !== 'object') return [];
+  const content = (message as { content?: unknown }).content;
+  if (!Array.isArray(content)) return [];
+  return content.filter((part): part is UnknownRecord => !!part && typeof part === 'object');
+}
+
+/** The user's words in one message: its text parts minus `[ATTACHED]` notices. */
+function userMessageText(message: unknown): string {
+  if (!message || typeof message !== 'object') return '';
+  const content = (message as { content?: unknown }).content;
+  if (typeof content === 'string') return content;
+
+  const texts: string[] = [];
+  for (const part of contentParts(message)) {
+    if (part.type !== 'text') continue;
+    const text = part.text;
+    if (typeof text !== 'string') continue;
+    if (text.startsWith('[ATTACHED]')) continue;
+    texts.push(text);
+  }
+  return texts.join('\n\n');
+}
+
+/** The text of one assistant message: its content string, or its text parts. */
+function assistantMessageText(message: unknown): string {
+  if (!message || typeof message !== 'object') return '';
+  const content = (message as { content?: unknown }).content;
+  if (typeof content === 'string') return content;
+
+  const texts: string[] = [];
+  for (const part of contentParts(message)) {
+    if (part.type !== 'text') continue;
+    const text = part.text;
+    if (typeof text !== 'string') continue;
+    texts.push(text);
+  }
+  return texts.join('\n\n');
+}
+
+/** True when the assistant message carries tool calls and nothing else. */
+function isToolCallOnly(message: unknown): boolean {
+  if (!message || typeof message !== 'object') return false;
+  const toolCalls = (message as { tool_calls?: unknown }).tool_calls;
+  if (!Array.isArray(toolCalls) || toolCalls.length === 0) return false;
+  return assistantMessageText(message).trim().length === 0;
+}
+
+/** Index of the last `user` message, or -1 when there is none. */
+function lastUserIndex(history: readonly unknown[]): number {
+  for (let i = history.length - 1; i >= 0; i--) {
+    const role = (history[i] as { role?: unknown } | undefined)?.role;
+    if (role === 'user') return i;
+  }
+  return -1;
+}
+
+function truncateHistoryText(text: string): string {
+  return text.length > MAX_HISTORY_CHARS ? text.slice(0, MAX_HISTORY_CHARS) : text;
+}
+
+/**
+ * The prompt for one generator run. A conversation whose first turn is this one
+ * keeps the plain `system_prompt + user text` prompt; a follow-up also carries a
+ * compact transcript of the turns before it, so "make it blue" has something to
+ * refer back to.
+ */
+export function buildGenerationPrompt(systemPrompt: string, context: ExecutionContext): string {
+  const history = context.frame.history as readonly unknown[];
+  const userText = lastUserText(context);
+
+  const index = lastUserIndex(history);
+  const prior = index > 0 ? history.slice(0, index) : [];
+
+  const lines: string[] = [];
+  for (const message of prior) {
+    const role = (message as { role?: unknown }).role;
+    if (role === 'user') {
+      lines.push(`User: ${truncateHistoryText(userMessageText(message))}`);
+    } else if (role === 'assistant') {
+      if (isToolCallOnly(message)) continue;
+      lines.push(`Assistant: ${truncateHistoryText(assistantMessageText(message))}`);
+    }
+  }
+
+  const recent = lines.slice(-MAX_HISTORY_MESSAGES);
+  if (recent.length === 0) return `${systemPrompt}\n\n${userText}`;
+
+  return `${systemPrompt}\n\nConversation so far:\n${recent.join('\n')}\n\nLatest request:\n${userText}`;
+}
+
+/**
+ * Images from the turns before the current user message, newest first: images a
+ * generator wrote earlier, images the user attached earlier (any mime mismatch
+ * is the VFS's business, the notice already says `image/…`), and inline data
+ * URLs. Entries already handed over as `references` are left out, and the list
+ * is capped at `MAX_HISTORY_IMAGES`.
+ */
+export async function collectHistoryImages(
+  vfs: VirtualFileSystem,
+  context: ExecutionContext,
+  references: readonly string[] = [],
+): Promise<string[]> {
+  const history = context.frame.history as readonly unknown[];
+  const index = lastUserIndex(history);
+  if (index <= 0) return [];
+
+  const excluded = new Set<string>(references);
+  const seen = new Set<string>();
+  const collected: string[] = [];
+
+  const resolveExisting = async (vpath: string): Promise<string | null> => {
+    try {
+      const absolute = vfs.resolveVirtual(vpath);
+      return (await Bun.file(absolute).exists()) ? absolute : null;
+    } catch {
+      return null;
+    }
+  };
+
+  const keep = (value: string | null): void => {
+    if (value === null) return;
+    if (excluded.has(value) || seen.has(value)) return;
+    seen.add(value);
+    collected.push(value);
+  };
+
+  for (let i = index - 1; i >= 0; i--) {
+    if (collected.length >= MAX_HISTORY_IMAGES) break;
+    const message = history[i] as UnknownRecord | undefined;
+    const role = message?.role;
+
+    if (role === 'assistant') {
+      const artifacts = Array.isArray(message?.artifacts) ? (message.artifacts as unknown[]) : [];
+      for (const entry of artifacts) {
+        if (collected.length >= MAX_HISTORY_IMAGES) break;
+        if (!entry || typeof entry !== 'object') continue;
+        const artifact = entry as UnknownRecord;
+        if (artifact.kind !== 'image' || artifact.status !== 'done') continue;
+        const vpath = artifact.path;
+        if (typeof vpath !== 'string' || vpath.length === 0) continue;
+        keep(await resolveExisting(vpath));
+      }
+      continue;
+    }
+
+    if (role !== 'user') continue;
+
+    for (const part of contentParts(message)) {
+      if (collected.length >= MAX_HISTORY_IMAGES) break;
+
+      if (part.type === 'text') {
+        const text = part.text;
+        if (typeof text !== 'string') continue;
+        const match = ATTACHED_NOTICE.exec(text);
+        if (!match) continue;
+        const vpath = match[1];
+        const mime = match[2];
+        if (!vpath || !mime || !mime.startsWith('image/')) continue;
+        keep(await resolveExisting(vpath));
+        continue;
+      }
+
+      if (part.type === 'image_url') {
+        const imageUrl = part.image_url;
+        if (!imageUrl || typeof imageUrl !== 'object') continue;
+        const url = (imageUrl as UnknownRecord).url;
+        if (typeof url !== 'string') continue;
+        if (!url.startsWith('data:image/')) continue;
+        keep(url);
+      }
+    }
+  }
+
+  return collected;
+}
+
 /** True when the virtual path holds an image, by mime type or by extension. */
 function isImagePath(vfs: VirtualFileSystem, vpath: string): boolean {
   try {
@@ -296,7 +491,7 @@ export async function runGeneration(options: GenerationRunnerOptions): Promise<v
   }
 
   const userText = lastUserText(context);
-  const prompt = `${agentDef.system_prompt}\n\n${userText}`;
+  const prompt = buildGenerationPrompt(agentDef.system_prompt, context);
 
   const artifact: GeneratedArtifact = {
     id: randomUUIDv7(),
@@ -352,6 +547,12 @@ export async function runGeneration(options: GenerationRunnerOptions): Promise<v
     if (kind === 'video') references = references.slice(0, 1);
     else if (kind === 'speech') references = [];
 
+    // Earlier turns of the conversation: the images a generator wrote and the
+    // images the user attached before this request. Speech has no use for them.
+    const historyReferences = kind === 'image' || kind === 'video'
+      ? await collectHistoryImages(vfs, context, references)
+      : [];
+
     let audioReferences: string[] = [];
     if (kind === 'video') {
       const audioCandidates = dedupeVpaths([
@@ -374,6 +575,7 @@ export async function runGeneration(options: GenerationRunnerOptions): Promise<v
     if (model.base_url) requestBody.base_url = model.base_url;
     if (model.request_body) requestBody.request_body = model.request_body;
     if (audioReferences.length > 0) requestBody.audio_references = audioReferences;
+    if (historyReferences.length > 0) requestBody.history_references = historyReferences;
 
     Object.assign(
       requestBody,

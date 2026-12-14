@@ -717,6 +717,11 @@ class GenerateRequest(BaseModel):
     request_body: Optional[dict] = None
     # Absolute local file paths (image references).
     references: list[str] = []
+    # Images from EARLIER turns of the conversation, newest first: absolute
+    # local file paths or `data:image/...;base64,` strings. Sent after (in
+    # addition to) `references`; unlike `references` they are dropped and the
+    # call retried once if the provider rejects them.
+    history_references: list[str] = []
     # Absolute local file paths (audio inputs for video).
     audio_references: list[str] = []
     size: Optional[str] = None
@@ -966,6 +971,27 @@ def _audio_data_url(path: str) -> str:
     return f"data:{mime};base64,{base64.b64encode(audio).decode()}"
 
 
+def _image_reference_values(references: list[str]) -> list[str]:
+    """Reference images as litellm `image` values, in the given order.
+
+    A local file is inlined as a data URL: litellm's `image_to_data_url`
+    returns a `str` unchanged, so a bare path would reach the provider as the
+    image value and be rejected (providers want a public URL or base64 data).
+    """
+    values: list[str] = []
+    for reference in references:
+        if os.path.isfile(reference):
+            reference_bytes = Path(reference).read_bytes()
+            mime = _sniff_image_mime(reference_bytes) or "image/png"
+            values.append(
+                f"data:{mime};base64,{base64.b64encode(reference_bytes).decode()}"
+            )
+        else:
+            # Not a local file: an http(s) URL or an existing data URL.
+            values.append(reference)
+    return values
+
+
 async def _image_via_chat(
     req: GenerateRequest, model: str, kwargs: dict[str, Any], started_at: float
 ):
@@ -1042,30 +1068,50 @@ async def _run_image(req: GenerateRequest, started_at: float):
 
     yield _stage_event(started_at, "submitted")
 
-    if req.references:
-        # Edits take the reference images alongside the prompt. A local file is
-        # inlined as a data URL: litellm's `image_to_data_url` returns a `str`
-        # unchanged, so a bare path would reach the provider as the image value
-        # and be rejected (providers want a public URL or base64 data).
-        image_refs: list[str] = []
-        for reference in req.references:
-            if os.path.isfile(reference):
-                reference_bytes = Path(reference).read_bytes()
-                mime = _sniff_image_mime(reference_bytes) or "image/png"
-                image_refs.append(
-                    f"data:{mime};base64,"
-                    f"{base64.b64encode(reference_bytes).decode()}"
-                )
-            else:
-                # Not a local file: an http(s) URL or an existing data URL.
-                image_refs.append(reference)
+    # Explicit references for this request come first, then images carried over
+    # from earlier turns of the conversation.
+    response = None
+    use_generation = not (req.references or req.history_references)
+    if not use_generation:
         edit_kwargs = dict(kwargs)
         if req.count is not None:
             edit_kwargs["n"] = req.count
-        response = await litellm.aimage_edit(
-            model=model, prompt=req.prompt, image=image_refs, **edit_kwargs
+        image_refs = _image_reference_values(req.references) + _image_reference_values(
+            req.history_references
         )
-    else:
+        try:
+            response = await litellm.aimage_edit(
+                model=model, prompt=req.prompt, image=image_refs, **edit_kwargs
+            )
+        except litellm.BadRequestError:
+            # Not every model accepts (several) input images. Only a request
+            # that carried earlier-turn images is retried, and only the earlier
+            # turns are dropped: the current message's attachments are the
+            # point of the request.
+            if not req.history_references:
+                raise
+            print(
+                f"[generation] edit rejected the earlier-turn input images for "
+                f"{model}; retrying without them"
+            )
+            yield _stage_event(
+                started_at,
+                "submitted",
+                note="input images from earlier turns were rejected, retrying without them",
+            )
+            if req.references:
+                response = await litellm.aimage_edit(
+                    model=model,
+                    prompt=req.prompt,
+                    image=_image_reference_values(req.references),
+                    **edit_kwargs,
+                )
+            else:
+                # Nothing explicit left to edit with: fall through to the
+                # plain generation path below.
+                use_generation = True
+
+    if use_generation:
         # `n` (count) is an images-endpoint parameter: it is passed here and
         # on the edit call above, and `_IMAGE_ENDPOINT_ONLY_PARAMS` strips it
         # from the chat-completions fallback.
@@ -1210,8 +1256,17 @@ async def _run_video(req: GenerateRequest, started_at: float):
     # handle must stay open until the call returns.
     reference_handle = None
     input_reference: Any = None
+    # An explicit reference wins; otherwise an image carried over from an
+    # earlier turn of the conversation is used, but it is the one that gets
+    # dropped if the provider rejects it.
+    reference_from_history = False
+    first_reference: Optional[str] = None
     if req.references:
         first_reference = req.references[0]
+    elif req.history_references:
+        first_reference = req.history_references[0]
+        reference_from_history = True
+    if first_reference is not None:
         if os.path.isfile(first_reference):
             reference_handle = open(first_reference, "rb")
             input_reference = (Path(first_reference).name, reference_handle)
@@ -1219,13 +1274,38 @@ async def _run_video(req: GenerateRequest, started_at: float):
             input_reference = first_reference
 
     try:
-        response = await litellm.avideo_generation(
-            req.prompt,
-            model,
-            input_reference=input_reference,
-            timeout=600,
-            **kwargs,
-        )
+        try:
+            response = await litellm.avideo_generation(
+                req.prompt,
+                model,
+                input_reference=input_reference,
+                timeout=600,
+                **kwargs,
+            )
+        except litellm.BadRequestError:
+            if not reference_from_history:
+                raise
+            # Retry once without the earlier-turn image: it is a convenience,
+            # not something the user just asked for.
+            if reference_handle is not None:
+                reference_handle.close()
+                reference_handle = None
+            print(
+                f"[generation] video rejected the earlier-turn input image for "
+                f"{model}; retrying without it"
+            )
+            yield _stage_event(
+                started_at,
+                "submitted",
+                note="input images from earlier turns were rejected, retrying without them",
+            )
+            response = await litellm.avideo_generation(
+                req.prompt,
+                model,
+                input_reference=None,
+                timeout=600,
+                **kwargs,
+            )
     finally:
         if reference_handle is not None:
             reference_handle.close()
