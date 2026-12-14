@@ -30,8 +30,7 @@ export default function Chat() {
     // Reading the streaming content is the point: it subscribes this effect to
     // every text delta, so the chat follows a reply while it arrives instead of
     // only when a message is appended.
-    const lastContent = msgs[len - 1].content;
-    void lastContent;
+    void msgs[len - 1].content;
 
     setTimeout(() => {
       scrollRef!.scrollTop = scrollRef!.scrollHeight;

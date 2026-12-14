@@ -121,7 +121,7 @@ function handleMutation(
   return { ok: true };
 }
 
-function handleDelete(
+export function handleDelete(
   result: EdenResult,
   fallback: string,
   onSuccess: () => void,
@@ -143,7 +143,7 @@ function handleDelete(
   return { ok: true, detachedFrom: detachedFromOf(asJson(result.data)) };
 }
 
-function networkFailure<T extends MutationResult | DeleteResult>(status = 0): T {
+export function networkFailure<T extends MutationResult | DeleteResult>(status = 0): T {
   return { ok: false, status, error: "network error" } as T;
 }
 
@@ -467,8 +467,8 @@ const usageKey = (kind: ResourceType, name: string): string => `${kind}:${name}`
 
 /**
  * Agent ids per resource, keyed by `<kind>:<name>`, as answered by
- * `GET /resources/usage/:kind/:name`. The gateway decides what counts as a
- * reference; nothing here re-derives it from the loaded agents.
+ * `POST /resources/usage`. The gateway decides what counts as a reference;
+ * nothing here re-derives it from the loaded agents.
  */
 const [usage, setUsage] = createSignal<Record<string, string[]>>({});
 
@@ -477,27 +477,22 @@ export async function loadUsage(kind: ResourceType, names: string[]): Promise<vo
   const targets = [...new Set(names.filter((name) => name.length > 0))];
   if (targets.length === 0) return;
 
-  const answers = await Promise.all(
-    targets.map(async (name) => {
-      try {
-        const { data, error } = await api.resources
-          .usage({ kind: usageKindOf(kind) })({ name })
-          .get();
-        if (error) return null;
-        return [usageKey(kind, name), asStringArray(asJson(data)?.referencedBy) ?? []] as const;
-      } catch {
-        return null;
-      }
-    }),
-  );
-
-  setUsage((prev) => {
-    const next = { ...prev };
-    for (const answer of answers) {
-      if (answer !== null) next[answer[0]] = answer[1];
-    }
-    return next;
-  });
+  try {
+    // One request for the whole page; the response schema types `data` as
+    // `name -> agent ids`, so no narrowing is needed here.
+    const { data, error } = await api.resources.usage.post({
+      kind: usageKindOf(kind),
+      names: targets,
+    });
+    if (error) return;
+    setUsage((prev) => {
+      const next = { ...prev };
+      for (const name of targets) next[usageKey(kind, name)] = data[name] ?? [];
+      return next;
+    });
+  } catch {
+    // leave the previous entries in place
+  }
 }
 
 /** Ids of the agents that reference `name` as `kind`, as last loaded. */

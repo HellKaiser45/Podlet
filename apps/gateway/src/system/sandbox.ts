@@ -34,7 +34,7 @@ type OutgoingContentPart =
  * is never expanded: it comes back as a single synthetic entry carrying the
  * file count and total size so the UI can show and download it as one row.
  */
-export interface FileEntry extends FileResponse {
+interface FileEntry extends FileResponse {
   isDir?: boolean;
   fileCount?: number;
   bytes?: number;
@@ -139,9 +139,9 @@ function isManifest(rel: string): boolean {
 // path language: tools, the shell (whose cwd is the run root) and the frontend
 // all speak this one form.
 
-export type VirtualRootName = "workspace" | "artifacts" | "skills";
+type VirtualRootName = "workspace" | "artifacts" | "skills";
 
-export class PathEscape extends Error {
+class PathEscape extends Error {
   constructor(message: string) {
     super(message);
     this.name = "PathEscape";
@@ -213,7 +213,7 @@ export function resolveWithin(root: string, rel: string): string {
   return realFull;
 }
 
-export interface VirtualContext {
+interface VirtualContext {
   /** The Podlet data directory (parent of workspace/, runs/, skills/). */
   podletDir: string;
   runId: string;
@@ -222,12 +222,12 @@ export interface VirtualContext {
 }
 
 /** `<podletDir>/runs/<runId>` — the shell cwd and the stable pwd. */
-export function runRootPath(podletDir: string, runId: string): string {
+function runRootPath(podletDir: string, runId: string): string {
   return join(podletDir, "runs", runId);
 }
 
 /** The real directory backing a virtual root name. */
-export function rootFor(name: VirtualRootName, ctx: VirtualContext): string {
+function rootFor(name: VirtualRootName, ctx: VirtualContext): string {
   switch (name) {
     case "workspace":
       return join(runRootPath(ctx.podletDir, ctx.runId), "workspace");
@@ -239,7 +239,7 @@ export function rootFor(name: VirtualRootName, ctx: VirtualContext): string {
 }
 
 /** Split `<root>/<rest>` and return both halves, validating the root name. */
-export function splitVirtual(rel: string): { root: VirtualRootName; rest: string } {
+function splitVirtual(rel: string): { root: VirtualRootName; rest: string } {
   if (typeof rel !== "string" || rel.trim() === "") {
     throw new PathEscape("Empty path");
   }

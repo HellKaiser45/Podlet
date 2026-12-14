@@ -27,8 +27,8 @@ export default function ChatInputs() {
   // Local, unpersisted UI state: the generation row starts collapsed.
   const [showGeneration, setShowGeneration] = createSignal(false);
   const isGenerator = () => kind() !== "chat";
-  const showsAttach = () => kind() !== "speech";  // Dictating text that will be spoken back is noise: speech agents lose the mic.
-  const showsVoice = () => kind() !== "speech";
+  /** Attachment picker and mic share one rule: speech agents take neither. */
+  const canUseComposerTools = () => kind() !== "speech";
 
   // The chat surface needs the model kinds even when the dropdown has not been
   // opened yet; the dropdown's own load is the same call, so this is cheap.
@@ -140,7 +140,7 @@ export default function ChatInputs() {
         <GenerationControls />
       </Show>
       <div class="join justify-center items-center border border-base-content/20 bg-base-200 gap-2 p-1 focus-within:border-primary/50 focus-within:shadow-[0_0_0_2px] focus-within:shadow-primary/20 transition-all">
-        <Show when={showsAttach()}>
+        <Show when={canUseComposerTools()}>
           <label
             class="btn btn-outline btn-secondary btn-circle btn-sm shrink-0 cursor-pointer"
             title={pickerTitle()}
@@ -162,7 +162,8 @@ export default function ChatInputs() {
             </IconWrapper>
           </label>
         </Show>
-        <Show when={showsVoice()}>
+        {/* Dictating text that will be spoken back is noise: speech agents lose the mic. */}
+        <Show when={canUseComposerTools()}>
           <VoiceInput />
         </Show>
         <Show when={isGenerator()}>

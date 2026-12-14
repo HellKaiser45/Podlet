@@ -4,6 +4,7 @@ import { state } from "../../../stores/chat.store";
 import { setAttachmentError } from "../../../stores/attachements.store";
 import { appendToDraft } from "../../../stores/composer.store";
 import { api } from "../../../utils/api/share.api";
+import { asJson } from "../../../utils/api/http";
 
 // First entry the browser supports wins. Firefox gives webm/opus, Safari mp4;
 // the Web Speech API is deliberately not used (it needs a cloud service and is
@@ -102,7 +103,8 @@ export default function VoiceInput() {
       rec.onerror = (event) => {
         releaseMic();
         setPhase("idle");
-        setAttachmentError(`Recording failed: ${messageOf((event as any)?.error ?? event)}`);
+        const cause = event instanceof ErrorEvent ? event.error : event;
+        setAttachmentError(`Recording failed: ${messageOf(cause)}`);
       };
       rec.onstop = () => {
         void transcribe(mime);
@@ -148,7 +150,7 @@ export default function VoiceInput() {
 
       if (error) {
         // Real server error, verbatim (FastAPI uses `detail`, the gateway `error`).
-        const payload = error.value as any;
+        const payload = asJson(error.value);
         const detail = payload ? (payload.error ?? payload.detail) : null;
         const status = typeof error.status === "number" ? error.status : 0;
         setAttachmentError(
@@ -157,21 +159,22 @@ export default function VoiceInput() {
         return;
       }
 
-      if (!data || typeof (data as any).text !== "string") {
+      const text = asJson(data)?.text;
+      if (typeof text !== "string") {
         setAttachmentError(
           `Unexpected transcription response: ${JSON.stringify(data).slice(0, 200)}`,
         );
         return;
       }
 
-      const text = (data as any).text.trim();
-      if (text === "") {
+      const transcript = text.trim();
+      if (transcript === "") {
         setAttachmentError("Transcription returned no speech — the recording may be silent");
         return;
       }
 
       // Insert, never send: the user reviews the text before hitting ENTER.
-      appendToDraft(text);
+      appendToDraft(transcript);
     } catch (err) {
       setAttachmentError(`Transcription request failed: ${messageOf(err)}`);
     } finally {

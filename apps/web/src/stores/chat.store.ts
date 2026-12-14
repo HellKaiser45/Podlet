@@ -2,6 +2,7 @@ import { createStore, produce } from "solid-js/store";
 import type { ChatCompletionMessageParam } from "@podlet/types";
 
 import { api } from "../utils/api/share.api";
+import { asJson, edenErrorText, failureOf } from "../utils/api/http";
 
 import { createSignal } from "solid-js";
 import { attachments, loadFileLimits } from "./attachements.store";
@@ -88,6 +89,11 @@ export const [state, setState] = createStore<ChatState>({
 let _streamVersion = 0;
 let _activeAbortController: AbortController | null = null;
 
+// Object URLs minted for the attachments of the conversation on screen. They
+// live as long as those messages do: history replays gateway paths, never
+// object URLs, so replacing the conversation is the only thing that clears them.
+const _objectUrls = new Set<string>();
+
 function invalidateStream() {
   _streamVersion++;
   if (_activeAbortController) {
@@ -127,6 +133,10 @@ export function clearConversation() {
     pendingApprovals: [],
     error: undefined,
   })
+  // The messages holding these blobs are gone, so nothing is left displaying
+  // them and the blobs themselves can be released.
+  for (const url of _objectUrls) URL.revokeObjectURL(url);
+  _objectUrls.clear();
 }
 
 // ─── Message Operations ──────────────────────────────────────────────────────
@@ -375,6 +385,18 @@ function markPendingArtifactsCancelled() {
   }));
 }
 
+/** A file the gateway accepted on /file/upload; only its id is ever read. */
+interface UploadedFile {
+  id: string;
+}
+
+// The success body is the accepted-file list; an over-size rejection arrives as
+// a plain `{ error }` object on the same channel, so the shape is checked here
+// before any field of it is read.
+function isUploadResult(value: unknown): value is UploadedFile[] {
+  return Array.isArray(value) && value.every(entry => typeof asJson(entry)?.id === "string");
+}
+
 function buildMessageWithAttachments(textMessage: string): ChatCompletionMessageParam {
   const fileAttachments = attachments();
   if (fileAttachments.length === 0) {
@@ -387,6 +409,7 @@ function buildMessageWithAttachments(textMessage: string): ChatCompletionMessage
     // Object URLs are display-only: the gateway re-reads the bytes from the
     // upload, these parts just let the bubble render the file inline.
     const url = URL.createObjectURL(att.file);
+    _objectUrls.add(url);
     if (att.file.type.startsWith('image/')) {
       parts.push({ type: 'image_url', image_url: { url } });
     } else if (att.file.type.startsWith('audio/')) {
@@ -436,6 +459,131 @@ function buildGenerationOverrides(): GenerationOverrides | null {
   return Object.keys(gen).length > 0 ? gen : null;
 }
 
+// ─── Stream consumption ──────────────────────────────────────────────────────
+
+/**
+ * One AG-UI event off the chat stream. Only the fields the loop below reads are
+ * declared; every branch reads at most one of them.
+ */
+interface StreamEvent {
+  type: string;
+  AgentId: string;
+  toolCallId: string;
+  toolCallName: string;
+  delta?: string;
+  content?: string;
+  message?: string;
+}
+
+interface StreamChunk {
+  data?: StreamEvent;
+}
+
+// Eden types an SSE route's payload as the raw output of its handler, not as
+// the iterable of frames it really is; this is where that gap is closed.
+function asChunkStream(value: unknown): AsyncIterable<StreamChunk> {
+  return value as AsyncIterable<StreamChunk>;
+}
+
+interface ConsumeStreamOptions {
+  myVersion: number;
+  abortController: AbortController;
+  mainInstanceIdForTurn: string;
+  /** Runs after the stream settles, and only while this stream is still the live one. */
+  onSettled?: () => void;
+}
+
+/**
+ * The single consumer of a chat event stream. A fresh turn and a HIL resume
+ * differ only in what happens once the stream settles, which the caller passes
+ * as `onSettled`; the loop, the failure path and the teardown are shared so the
+ * two paths cannot drift apart again.
+ */
+async function consumeStream(data: AsyncIterable<StreamChunk>, opts: ConsumeStreamOptions) {
+  const { myVersion, abortController, mainInstanceIdForTurn, onSettled } = opts;
+  let warnedMissingInstanceId = false;
+
+  try {
+    for await (const chunk of data) {
+      if (!isStreamAlive(myVersion)) break;
+
+      if (!chunk.data) { console.log('No data chunk: \n', chunk); continue; }
+      const event = chunk.data;
+      switch (event.type) {
+        case "TEXT_MESSAGE_CHUNK": {
+          if (!event.delta) break;
+          const instanceId: string | undefined = event.AgentId;
+
+          // A malformed event must not crash or silently misroute the UI.
+          if (instanceId === undefined && !warnedMissingInstanceId) {
+            warnedMissingInstanceId = true;
+            console.warn('[chat.store] TEXT_MESSAGE_CHUNK without AgentId; routing delta to the main message');
+          }
+
+          routeTextDelta(event.delta, instanceId, mainInstanceIdForTurn);
+          break;
+        }
+        case "TOOL_CALL_START": {
+          setState('tools', tools => {
+            return [...tools, { id: event.toolCallId, name: event.toolCallName, args: '', agentId: event.AgentId }];
+          });
+          break;
+        }
+        case "TOOL_CALL_ARGS":
+          setState('tools', t => t.id === event.toolCallId, 'args',
+            (a) => (a ?? '') + (event.delta ?? ''));
+          break;
+        case "THINKING_TEXT_MESSAGE_START":
+        case "THINKING_TEXT_MESSAGE_CONTENT":
+        case "THINKING_TEXT_MESSAGE_END":
+          applyThinkingEvent(event.type, event);
+          break;
+        case "TOOL_CALL_END":
+          break;
+        case "TOOL_CALL_RESULT":
+          setState('tools', t => t.id === event.toolCallId, 'result',
+            event.content);
+          break;
+        case "CUSTOM": {
+          applyCustomEvent(event, mainInstanceIdForTurn);
+          break;
+        }
+        case "RUN_ERROR": {
+          const errMsg = event.message || 'An error occurred during the agent run';
+          setState({ error: errMsg });
+          break;
+        }
+        default:
+          break;
+      }
+    }
+  } catch (err) {
+    if (abortController.signal.aborted) {
+      console.log('[chat.store] Stream aborted due to conversation switch');
+    } else {
+      console.error('[chat.store] Stream error:', err);
+      if (isStreamAlive(myVersion)) {
+        setState({
+          error: 'Connection to agent lost. The agent may still be processing your request.',
+        });
+      }
+    }
+  } finally {
+    // Only the handler that still owns the slot may clear it: a newer stream may
+    // already have replaced this controller.
+    if (_activeAbortController === abortController) {
+      _activeAbortController = null;
+    }
+    finishOpenThinking();
+    setState({ llmWaits: {} });
+    if (isStreamAlive(myVersion) && state.status !== 'awaiting_approval' && !state.error) {
+      setState({ status: 'idle' });
+    }
+    revalidate('runIds');
+    if (isStreamAlive(myVersion) && onSettled) onSettled();
+  }
+}
+
 export function callstreamandhandleevents(message: string) {
   setState({ status: 'running' })
 
@@ -470,35 +618,36 @@ export function callstreamandhandleevents(message: string) {
   // attachements.store, which already validated these files against them when
   // they were attached. Awaiting the same fetch keeps this path gated on those
   // limits instead of re-validating against a private cap of its own.
+  // Nothing to upload: no /file/upload round trip, the POST goes straight out
+  // with an empty attachmentIds list. Resolving `[]` keeps the two paths one.
   setUploading(true);
-  loadFileLimits()
-    .then(() => api.file.upload.post({
-      runId: id,
-      files: fileAttachments.map(a => a.file)
-    }))
-    .then(({ data: uploadData, error: uploadError }) => {
-      setUploading(false);
-      if (uploadError) {
-        console.error('Upload failed', uploadError);
-        setState({
-          status: 'idle',
-          error: 'File upload failed: ' + (uploadError.value.message || 'Unknown error'),
-          messages: state.messages.slice(0, -1),
-        });
-        return;
-      }
+  const uploadPromise: Promise<UploadedFile[] | null> = fileAttachments.length === 0
+    ? Promise.resolve([])
+    : loadFileLimits()
+      .then(() => api.file.upload.post({
+        runId: id,
+        files: fileAttachments.map(a => a.file)
+      }))
+      .then(({ data, error }) => {
+        // An over-size rejection is a plain { error } body, so it arrives here
+        // as data rather than as an Eden error; narrow before reading the list.
+        const failure = failureOf(error);
+        if (failure || !isUploadResult(data)) {
+          console.error('Upload failed', error ?? data);
+          setState({
+            status: 'idle',
+            error: 'File upload failed: ' + edenErrorText(failure ? failure.value : data, 'Unknown error'),
+            messages: state.messages.slice(0, -1),
+          });
+          return null;
+        }
+        return data;
+      });
 
-      // An over-size rejection is a plain { error } body, so it arrives here as
-      // data rather than as an Eden error; narrow before reading the file list.
-      if (!Array.isArray(uploadData)) {
-        console.error('Upload rejected', uploadData);
-        setState({
-          status: 'idle',
-          error: 'File upload failed: ' + (uploadData?.error || 'Unknown error'),
-          messages: state.messages.slice(0, -1),
-        });
-        return;
-      }
+  uploadPromise
+    .then((uploadData) => {
+      setUploading(false);
+      if (uploadData === null) return;
 
       // Register this stream and create abort controller
       invalidateStream();
@@ -526,7 +675,7 @@ export function callstreamandhandleevents(message: string) {
       // request is issued, alongside clearReferences().
       clearOverrides();
 
-      postPromise.then(({ data, error }: { data: any; error: any }) => {
+      postPromise.then(({ data, error }) => {
         if (error) {
           console.error('Chat post failed', error);
           setState({ status: 'idle' });
@@ -538,94 +687,35 @@ export function callstreamandhandleevents(message: string) {
 
         addMessage({ role: 'assistant', content: '' })
 
-        let warnedMissingInstanceId = false;
-
-        (async () => {
-          try {
-            for await (const chunk of data) {
-              if (!isStreamAlive(myVersion)) break;
-
-              if (!chunk.data) { console.log('No data chunk: \n', chunk); continue; }
-              switch (chunk.data.type) {
-                case "TEXT_MESSAGE_CHUNK": {
-                  if (!chunk.data.delta) break;
-                  const instanceId: string | undefined = chunk.data.AgentId;
-
-                  // A malformed event must not crash or silently misroute the UI.
-                  if (instanceId === undefined && !warnedMissingInstanceId) {
-                    warnedMissingInstanceId = true;
-                    console.warn('[chat.store] TEXT_MESSAGE_CHUNK without AgentId; routing delta to the main message');
-                  }
-
-                  routeTextDelta(chunk.data.delta, instanceId, mainInstanceIdForTurn);
-                  break;
-                }
-                case "TOOL_CALL_START": {
-                  setState('tools', tools => {
-                    return [...tools, { id: chunk.data.toolCallId, name: chunk.data.toolCallName, args: '', agentId: chunk.data.AgentId }];
-                  });
-                  break;
-                }
-                case "TOOL_CALL_ARGS":
-                  setState('tools', t => t.id === chunk.data.toolCallId, 'args',
-                    (a) => (a ?? '') + (chunk.data.delta ?? ''));
-                  break;
-                case "THINKING_TEXT_MESSAGE_START":
-                case "THINKING_TEXT_MESSAGE_CONTENT":
-                case "THINKING_TEXT_MESSAGE_END":
-                  applyThinkingEvent(chunk.data.type, chunk.data);
-                  break;
-                case "TOOL_CALL_END":
-                  break;
-                case "TOOL_CALL_RESULT":
-                  setState('tools', t => t.id === chunk.data.toolCallId, 'result',
-                    chunk.data.content);
-                  break;
-                case "CUSTOM": {
-                  applyCustomEvent(chunk.data, mainInstanceIdForTurn);
-                  break;
-                }
-                case "RUN_ERROR": {
-                  const errMsg = chunk.data.message || 'An error occurred during the agent run';
-                  setState({ error: errMsg });
-                  break;
-                }
-                default:
-                  break;
-              }
+        // A fresh turn is the only path that labels the conversation: the label
+        // is the user's own opening text, which a resume does not have.
+        void consumeStream(asChunkStream(data), {
+          myVersion,
+          abortController,
+          mainInstanceIdForTurn,
+          onSettled: () => {
+            const previewText = typeof messagetosend.content === 'string'
+              ? messagetosend.content.slice(0, 100)
+              : '';
+            if (previewText) {
+              api.history.label({ runid: id }).patch({ label: previewText }).catch(() => {});
             }
-          } catch (err) {
-            if (abortController.signal.aborted) {
-              console.log('[chat.store] Stream aborted due to conversation switch');
-            } else {
-              console.error('[chat.store] Stream error:', err);
-              if (isStreamAlive(myVersion)) {
-                setState({
-                  error: 'Connection to agent lost. The agent may still be processing your request.',
-                });
-              }
-            }
-          } finally {
-            if (_activeAbortController === abortController) {
-              _activeAbortController = null;
-            }
-            finishOpenThinking();
-            setState({ llmWaits: {} });
-            if (isStreamAlive(myVersion) && state.status !== 'awaiting_approval' && !state.error) {
-              setState({ status: 'idle' });
-            }
-            revalidate('runIds');
-            if (isStreamAlive(myVersion)) {
-              const firstMsg = messagetosend;
-              const previewText = typeof firstMsg.content === 'string'
-                ? firstMsg.content.slice(0, 100)
-                : '';
-              if (previewText) {
-                api.history.label({ runid: id }).patch({ label: previewText }).catch(() => {});
-              }
-            }
-          }
-        })();
+          },
+        });
+      })
+      .catch((err) => {
+        // A transport rejection on the POST: there is no response body to read,
+        // so the generic connection error is the only honest signal.
+        console.error('[chat.store] Chat post failed', err);
+        if (_activeAbortController === abortController) {
+          _activeAbortController = null;
+        }
+        if (isStreamAlive(myVersion)) {
+          setState({
+            status: 'idle',
+            error: 'Connection to agent lost. The agent may still be processing your request.',
+          });
+        }
       });
     })
     .catch((err) => {
@@ -667,89 +757,38 @@ export function resumeWithDecision(decisions: Record<string, { approved: boolean
     threadId: id,
     agentId: agent,
     decision: decisions,
-  }, { fetch: { signal: abortController.signal } }).then(({ data, error }: { data: any; error: any }) => {
-    if (error) {
-      console.error('Resume failed', error);
-      setState({ status: 'idle' });
-      _activeAbortController = null;
-      return;
-    }
-
-    let warnedMissingInstanceId = false;
-
-    (async () => {
-      try {
-        for await (const chunk of data) {
-          if (!isStreamAlive(myVersion)) break;
-          if (!chunk.data) continue;
-          switch (chunk.data.type) {
-            case "TEXT_MESSAGE_CHUNK": {
-              if (!chunk.data.delta) break;
-              const instanceId: string | undefined = chunk.data.AgentId;
-
-              // A malformed event must not crash or silently misroute the UI.
-              if (instanceId === undefined && !warnedMissingInstanceId) {
-                warnedMissingInstanceId = true;
-                console.warn('[chat.store] TEXT_MESSAGE_CHUNK without AgentId; routing delta to the main message');
-              }
-
-              routeTextDelta(chunk.data.delta, instanceId, mainInstanceIdForTurn);
-              break;
-            }
-            case "TOOL_CALL_START": {
-              setState('tools', tools => {
-                return [...tools, { id: chunk.data.toolCallId, name: chunk.data.toolCallName, args: '', agentId: chunk.data.AgentId }];
-              });
-              break;
-            }
-            case "TOOL_CALL_ARGS":
-              setState('tools', t => t.id === chunk.data.toolCallId, 'args', (a) => (a ?? '') + (chunk.data.delta ?? ''));
-              break;
-            case "THINKING_TEXT_MESSAGE_START":
-            case "THINKING_TEXT_MESSAGE_CONTENT":
-            case "THINKING_TEXT_MESSAGE_END":
-              applyThinkingEvent(chunk.data.type, chunk.data);
-              break;
-            case "TOOL_CALL_END":
-              break;
-            case "TOOL_CALL_RESULT":
-              setState('tools', t => t.id === chunk.data.toolCallId, 'result', chunk.data.content);
-              break;
-            case "CUSTOM": {
-              applyCustomEvent(chunk.data, mainInstanceIdForTurn);
-              break;
-            }
-            case "RUN_ERROR": {
-              const errMsg = chunk.data.message || 'An error occurred during the agent run';
-              setState({ error: errMsg });
-              break;
-            }
-            default:
-              break;
-          }
-        }
-      } catch (err) {
-        if (abortController.signal.aborted) {
-          console.log('[chat.store] Resume stream aborted due to conversation switch');
-        } else {
-          console.error('[chat.store] Resume stream error:', err);
-          if (isStreamAlive(myVersion)) {
-            setState({
-              error: 'Connection to agent lost. The agent may still be processing your request.',
-            });
-          }
-        }
-      } finally {
+  }, { fetch: { signal: abortController.signal } })
+    .then(({ data, error }) => {
+      if (error) {
+        console.error('Resume failed', error);
+        setState({ status: 'idle' });
+        // Only clear the slot if it still holds this handler's controller: a
+        // newer stream may already own it.
         if (_activeAbortController === abortController) {
           _activeAbortController = null;
         }
-        finishOpenThinking();
-        setState({ llmWaits: {} });
-        if (isStreamAlive(myVersion) && state.status !== 'awaiting_approval' && !state.error) {
-          setState({ status: 'idle' });
-        }
-        revalidate('runIds');
+        return;
       }
-    })();
-  });
+
+      // No onSettled: a resumed run must not relabel the conversation.
+      void consumeStream(asChunkStream(data), {
+        myVersion,
+        abortController,
+        mainInstanceIdForTurn,
+      });
+    })
+    .catch((err) => {
+      // A transport rejection on the POST: there is no response body to read,
+      // so the generic connection error is the only honest signal.
+      console.error('[chat.store] Resume post failed', err);
+      if (_activeAbortController === abortController) {
+        _activeAbortController = null;
+      }
+      if (isStreamAlive(myVersion)) {
+        setState({
+          status: 'idle',
+          error: 'Connection to agent lost. The agent may still be processing your request.',
+        });
+      }
+    });
 }

@@ -3,8 +3,9 @@ import type { ModelConfig } from "./agent-builder.store";
 import type { ModelCapabilities, ModelKind } from "./agent-builder.store";
 import { loadAgents } from "./agent-builder.store";
 import type { DeleteResult, MutationResult } from "./resources.store";
+import { handleDelete, networkFailure } from "./resources.store";
 import { api } from "../utils/api/share.api";
-import { asJson, asStringArray, edenErrorText, failureOf } from "../utils/api/http";
+import { asJson, edenErrorText, failureOf } from "../utils/api/http";
 
 // ─── Signals ─────────────────────────────────────────────────────────────────
 
@@ -67,9 +68,8 @@ export async function createModel(
       return { ok: false, error: edenErrorText(failure.value, "create failed") };
     }
     // The gateway answers `{ name, ...config }` — there is no nested `config`
-    // key — so the body check falls through to the request payload, as before.
-    const body = asJson(result.data);
-    const model = (body && body.config ? body.config : config) as ModelConfig;
+    // key — so the sent config is what gets stored.
+    const model = config;
     setModels((prev) => ({ ...prev, [name]: model }));
     return { ok: true, model };
   } catch {
@@ -88,11 +88,10 @@ export async function updateModel(
       return { ok: false, error: edenErrorText(failure.value, "update failed") };
     }
     // Same as create: the PUT answer is flat, so the patch is what gets merged.
-    const body = asJson(result.data);
     const current = models()[name] ?? ({} as ModelConfig);
     const model = {
       ...current,
-      ...((body && body.config ? body.config : patch) as ModelConfig),
+      ...patch,
     } as ModelConfig;
     setModels((prev) => ({ ...prev, [name]: model }));
     return { ok: true, model };
@@ -113,32 +112,17 @@ export async function deleteModel(
     const result = await (cascade
       ? api.models({ name }).delete({ query: { cascade } })
       : api.models({ name }).delete());
-    const failure = failureOf(result.error);
-    if (failure) {
-      if (failure.status === 409) {
-        return {
-          ok: false,
-          status: 409,
-          error: edenErrorText(failure.value, "still in use"),
-          referencedBy: asStringArray(asJson(failure.value)?.referencedBy) ?? [],
-        };
-      }
-      return {
-        ok: false,
-        status: failure.status,
-        error: edenErrorText(failure.value, "delete failed"),
-      };
-    }
-    setModels((prev) => {
-      const next = { ...prev };
-      delete next[name];
-      return next;
+    const deleted = handleDelete(result, "delete failed", () => {
+      setModels((prev) => {
+        const next = { ...prev };
+        delete next[name];
+        return next;
+      });
     });
-    const detachedFrom = asStringArray(asJson(result.data)?.detachedFrom) ?? [];
-    if (detachedFrom.length > 0) void loadAgents();
-    return { ok: true, detachedFrom };
+    if (deleted.ok && deleted.detachedFrom.length > 0) void loadAgents();
+    return deleted;
   } catch {
-    return { ok: false, status: 0, error: "network error" };
+    return networkFailure<DeleteResult>();
   }
 }
 
