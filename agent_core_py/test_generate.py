@@ -711,5 +711,212 @@ class VideoReferenceTests(GenerateTestsBase):
         self.assertNotIn("audio_url", status_kwargs)
 
 
+def _bad_request(message="input images rejected"):
+    return core.litellm.BadRequestError(
+        message=message, model="some-model", llm_provider="openai"
+    )
+
+
+class HistoryReferenceTests(GenerateTestsBase):
+    """Images from earlier turns ride along, and are droppable on a rejection."""
+
+    def _png(self, name, payload):
+        path = self._out(name)
+        with open(path, "wb") as fh:
+            fh.write(b"\x89PNG\r\n\x1a\n" + payload)
+        return path
+
+    def _png_data_url(self, payload):
+        return "data:image/png;base64," + base64.b64encode(
+            b"\x89PNG\r\n\x1a\n" + payload
+        ).decode()
+
+    def _notes(self, events):
+        return [e for e in events if e != "[DONE]" and e.get("note")]
+
+    def _run_video(self, generate, **overrides):
+        status = mock.AsyncMock(
+            return_value=SimpleNamespace(status="completed", progress=100)
+        )
+        content = mock.AsyncMock(return_value=b"MP4BYTES")
+        with mock.patch.object(core.litellm, "avideo_generation", generate), mock.patch.object(
+            core.litellm, "avideo_status", status
+        ), mock.patch.object(core.litellm, "avideo_content", content):
+            return self._post(kind="video", **overrides)
+
+    def test_edit_receives_explicit_refs_then_history_refs(self):
+        explicit = self._png("explicit.png", b"explicit-bytes")
+        history = self._png("history.png", b"history-bytes")
+        data_url = "data:image/png;base64," + base64.b64encode(b"prior").decode()
+        edit = mock.AsyncMock(
+            return_value=_image_response(b64_json=base64.b64encode(b"J").decode())
+        )
+        with mock.patch.object(core.litellm, "aimage_edit", edit):
+            self._post(references=[explicit], history_references=[history, data_url])
+
+        edit.assert_awaited_once()
+        _, kwargs = edit.await_args
+        self.assertEqual(
+            kwargs["image"],
+            [
+                self._png_data_url(b"explicit-bytes"),
+                self._png_data_url(b"history-bytes"),
+                data_url,
+            ],
+        )
+
+    def test_history_rejection_retries_with_explicit_refs_only(self):
+        explicit = self._png("explicit.png", b"explicit-bytes")
+        history = self._png("history.png", b"history-bytes")
+        edit = mock.AsyncMock(
+            side_effect=[
+                _bad_request(),
+                _image_response(b64_json=base64.b64encode(b"J").decode()),
+            ]
+        )
+        with mock.patch.object(core.litellm, "aimage_edit", edit):
+            res = self._post(references=[explicit], history_references=[history])
+
+        self.assertEqual(edit.await_count, 2)
+        _, retry_kwargs = edit.await_args_list[1]
+        self.assertEqual(
+            retry_kwargs["image"], [self._png_data_url(b"explicit-bytes")]
+        )
+
+        events = _parse_sse(res.text)
+        notes = self._notes(events)
+        self.assertEqual(len(notes), 1)
+        self.assertEqual(notes[0]["stage"], "submitted")
+        self.assertEqual(
+            notes[0]["note"],
+            "input images from earlier turns were rejected, retrying without them",
+        )
+        done = [e for e in events if e != "[DONE]" and e["type"] == "done"][0]
+        self.assertEqual(done["path"], self._out())
+
+    def test_history_rejection_without_explicit_refs_retries_generation(self):
+        history = self._png("history.png", b"history-bytes")
+        edit = mock.AsyncMock(side_effect=_bad_request())
+        generate = mock.AsyncMock(
+            return_value=_image_response(b64_json=base64.b64encode(b"J").decode())
+        )
+        with mock.patch.object(core.litellm, "aimage_edit", edit), mock.patch.object(
+            core.litellm, "aimage_generation", generate
+        ):
+            res = self._post(history_references=[history])
+
+        edit.assert_awaited_once()
+        generate.assert_awaited_once()
+        _, kwargs = generate.await_args
+        self.assertNotIn("image", kwargs)
+        self.assertEqual(kwargs["prompt"], "a cat")
+
+        notes = self._notes(_parse_sse(res.text))
+        self.assertEqual(len(notes), 1)
+        self.assertEqual(
+            notes[0]["note"],
+            "input images from earlier turns were rejected, retrying without them",
+        )
+
+    def test_edit_auth_error_does_not_retry(self):
+        explicit = self._png("explicit.png", b"explicit-bytes")
+        history = self._png("history.png", b"history-bytes")
+        auth = core.litellm.AuthenticationError(
+            message="bad key", llm_provider="openai", model="some-model"
+        )
+        edit = mock.AsyncMock(side_effect=auth)
+        generate = mock.AsyncMock()
+        with mock.patch.object(core.litellm, "aimage_edit", edit), mock.patch.object(
+            core.litellm, "aimage_generation", generate
+        ):
+            res = self._post(references=[explicit], history_references=[history])
+
+        edit.assert_awaited_once()
+        generate.assert_not_called()
+        events = _parse_sse(res.text)
+        errors = [e for e in events if e != "[DONE]" and e["type"] == "error"]
+        self.assertEqual(len(errors), 1)
+        self.assertEqual(errors[0]["error_type"], "AuthenticationError")
+        self.assertIn("bad key", errors[0]["message"])
+        self.assertEqual(self._notes(events), [])
+
+    def test_video_history_reference_is_sent_as_an_open_binary_file(self):
+        ref = self._png("history.png", b"history-bytes")
+        generate = mock.AsyncMock(
+            return_value=SimpleNamespace(id="vid_1", status="queued")
+        )
+
+        res = self._run_video(generate, history_references=[ref])
+
+        self.assertEqual(res.status_code, 200)
+        events = _parse_sse(res.text)
+        self.assertEqual(events[-1], "[DONE]")
+        _, kwargs = generate.await_args
+        passed = kwargs["input_reference"]
+        self.assertNotEqual(passed, ref)
+        self.assertIsInstance(passed, tuple)
+        filename, handle = passed
+        self.assertEqual(filename, "history.png")
+        self.assertTrue(handle.closed)
+
+    def test_video_history_rejection_retries_without_reference(self):
+        ref = self._png("history.png", b"history-bytes")
+        generate = mock.AsyncMock(
+            side_effect=[
+                _bad_request(),
+                SimpleNamespace(id="vid_1", status="queued"),
+            ]
+        )
+
+        res = self._run_video(generate, history_references=[ref])
+
+        self.assertEqual(generate.await_count, 2)
+        _, retry_kwargs = generate.await_args_list[1]
+        self.assertIsNone(retry_kwargs["input_reference"])
+
+        events = _parse_sse(res.text)
+        notes = self._notes(events)
+        self.assertEqual(len(notes), 1)
+        self.assertEqual(notes[0]["stage"], "submitted")
+        self.assertEqual(
+            notes[0]["note"],
+            "input images from earlier turns were rejected, retrying without them",
+        )
+        self.assertEqual(events[-1], "[DONE]")
+
+    def test_video_retry_error_is_the_one_reported(self):
+        ref = self._png("history.png", b"history-bytes")
+        generate = mock.AsyncMock(
+            side_effect=[_bad_request("first failure"), RuntimeError("retry failure")]
+        )
+
+        res = self._run_video(generate, history_references=[ref])
+
+        self.assertEqual(generate.await_count, 2)
+        events = _parse_sse(res.text)
+        errors = [e for e in events if e != "[DONE]" and e["type"] == "error"]
+        self.assertEqual(len(errors), 1)
+        self.assertEqual(errors[0]["error_type"], "RuntimeError")
+        self.assertIn("retry failure", errors[0]["message"])
+        self.assertNotIn("first failure", errors[0]["message"])
+
+    def test_edit_retry_error_is_the_one_reported(self):
+        explicit = self._png("explicit.png", b"explicit-bytes")
+        history = self._png("history.png", b"history-bytes")
+        edit = mock.AsyncMock(
+            side_effect=[_bad_request("first failure"), RuntimeError("retry failure")]
+        )
+        with mock.patch.object(core.litellm, "aimage_edit", edit):
+            res = self._post(references=[explicit], history_references=[history])
+
+        self.assertEqual(edit.await_count, 2)
+        events = _parse_sse(res.text)
+        errors = [e for e in events if e != "[DONE]" and e["type"] == "error"]
+        self.assertEqual(len(errors), 1)
+        self.assertEqual(errors[0]["error_type"], "RuntimeError")
+        self.assertIn("retry failure", errors[0]["message"])
+        self.assertNotIn("first failure", errors[0]["message"])
+
+
 if __name__ == "__main__":
     unittest.main()
