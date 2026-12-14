@@ -1043,9 +1043,24 @@ async def _run_image(req: GenerateRequest, started_at: float):
     yield _stage_event(started_at, "submitted")
 
     if req.references:
-        # Edits take the reference images (local paths) alongside the prompt.
+        # Edits take the reference images alongside the prompt. A local file is
+        # inlined as a data URL: litellm's `image_to_data_url` returns a `str`
+        # unchanged, so a bare path would reach the provider as the image value
+        # and be rejected (providers want a public URL or base64 data).
+        image_refs: list[str] = []
+        for reference in req.references:
+            if os.path.isfile(reference):
+                reference_bytes = Path(reference).read_bytes()
+                mime = _sniff_image_mime(reference_bytes) or "image/png"
+                image_refs.append(
+                    f"data:{mime};base64,"
+                    f"{base64.b64encode(reference_bytes).decode()}"
+                )
+            else:
+                # Not a local file: an http(s) URL or an existing data URL.
+                image_refs.append(reference)
         response = await litellm.aimage_edit(
-            model=model, prompt=req.prompt, image=list(req.references), **kwargs
+            model=model, prompt=req.prompt, image=image_refs, **kwargs
         )
     else:
         # `n` (count) is an images-endpoint parameter: it is passed here and
