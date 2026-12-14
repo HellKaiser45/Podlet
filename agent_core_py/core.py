@@ -15,7 +15,7 @@ from urllib.parse import urlsplit
 from dotenv import load_dotenv
 from fastapi import APIRouter, File, Form, HTTPException, UploadFile
 from fastapi.responses import StreamingResponse
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 import litellm
 from litellm import acompletion, CustomStreamWrapper
 from litellm.types.utils import ModelResponseStream
@@ -717,8 +717,14 @@ class GenerateRequest(BaseModel):
     request_body: Optional[dict] = None
     # Absolute local file paths (image references).
     references: list[str] = []
+    # Absolute local file paths (audio inputs for video).
+    audio_references: list[str] = []
     size: Optional[str] = None
-    seconds: Optional[str] = None
+    # Whole seconds only: a fractional or non-positive value is rejected here
+    # so the client gets a 422 instead of a silently dropped parameter.
+    seconds: Optional[int] = Field(default=None, ge=1)
+    # Image count; forwarded to litellm as `n` for images only.
+    count: Optional[int] = Field(default=None, ge=1)
     voice: Optional[str] = None
     # Absolute; the route writes the result here (creating the parent dir).
     out_path: str
@@ -938,6 +944,28 @@ def _sibling_out_path(out_path: str, number: int) -> str:
     return str(path.with_name(f"{path.stem}-{number}{path.suffix}"))
 
 
+_AUDIO_MIME_BY_SUFFIX = {
+    ".mp3": "audio/mpeg",
+    ".wav": "audio/wav",
+    ".ogg": "audio/ogg",
+    ".m4a": "audio/mp4",
+    ".flac": "audio/flac",
+}
+
+
+def _audio_data_url(path: str) -> str:
+    """A local audio file as a ``data:<mime>;base64,<payload>`` URL.
+
+    litellm handlers that accept an audio input take it as `audio_url`; others
+    drop it (`drop_params=True` is already set).
+    """
+    audio = Path(path).read_bytes()
+    mime = _AUDIO_MIME_BY_SUFFIX.get(
+        Path(path).suffix.lower(), "application/octet-stream"
+    )
+    return f"data:{mime};base64,{base64.b64encode(audio).decode()}"
+
+
 async def _image_via_chat(
     req: GenerateRequest, model: str, kwargs: dict[str, Any], started_at: float
 ):
@@ -1020,11 +1048,17 @@ async def _run_image(req: GenerateRequest, started_at: float):
             model=model, prompt=req.prompt, image=list(req.references), **kwargs
         )
     else:
+        # `n` (count) is an images-endpoint parameter: it is passed here and
+        # nowhere else, and `_IMAGE_ENDPOINT_ONLY_PARAMS` strips it from the
+        # chat-completions fallback.
+        generation_kwargs = dict(kwargs)
+        if req.count is not None:
+            generation_kwargs["n"] = req.count
         # litellm 1.113.1's aimage_generation reads args[0] as the model, so the
         # prompt must be passed as a keyword or it is used as the model name.
         try:
             response = await litellm.aimage_generation(
-                prompt=req.prompt, model=model, **kwargs
+                prompt=req.prompt, model=model, **generation_kwargs
             )
         except litellm.NotFoundError as original:
             # Only a 404 falls back: the host has no images endpoint. Any other
@@ -1054,36 +1088,58 @@ async def _run_image(req: GenerateRequest, started_at: float):
     data = getattr(response, "data", None) or []
     if not data:
         raise RuntimeError("Image response contained no data")
-    image = data[0]
-    b64_json = getattr(image, "b64_json", None)
-    url = getattr(image, "url", None)
     output_format = getattr(response, "output_format", None)
 
-    if b64_json:
-        image_bytes = base64.b64decode(b64_json)
-        mime = (
-            _image_mime_from_format(output_format)
-            or _sniff_image_mime(image_bytes)
-            or "image/png"
-        )
-    elif url:
+    # One stage frame at most, before any download starts.
+    if any(
+        not getattr(item, "b64_json", None) and getattr(item, "url", None)
+        for item in data
+    ):
         yield _stage_event(started_at, "downloading")
-        image_bytes, content_type = await _download_bytes(url)
-        mime = (
-            _image_mime_from_format(output_format)
-            or _strip_content_type(content_type)
-            or _sniff_image_mime(image_bytes)
-            or "image/png"
-        )
-    else:
+
+    written: list[str] = []
+    first_bytes = b""
+    first_mime = "image/png"
+    for index, image in enumerate(data):
+        b64_json = getattr(image, "b64_json", None)
+        url = getattr(image, "url", None)
+        if b64_json:
+            image_bytes = base64.b64decode(b64_json)
+            mime = (
+                _image_mime_from_format(output_format)
+                or _sniff_image_mime(image_bytes)
+                or "image/png"
+            )
+        elif url:
+            image_bytes, content_type = await _download_bytes(url)
+            mime = (
+                _image_mime_from_format(output_format)
+                or _strip_content_type(content_type)
+                or _sniff_image_mime(image_bytes)
+                or "image/png"
+            )
+        else:
+            print(
+                f"[generation] skipping image {index} for {model}: "
+                "response carried neither b64_json nor url"
+            )
+            continue
+
+        out_path = req.out_path if index == 0 else _sibling_out_path(req.out_path, index + 1)
+        _write_out(out_path, image_bytes)
+        written.append(out_path)
+        if index == 0:
+            first_bytes, first_mime = image_bytes, mime
+
+    if not written:
         raise RuntimeError("Image response carried neither b64_json nor url")
 
-    _write_out(req.out_path, image_bytes)
     yield {
         "type": "done",
-        "path": req.out_path,
-        "mime": mime,
-        "bytes": len(image_bytes),
+        "path": written[0],
+        "mime": first_mime,
+        "bytes": len(first_bytes),
+        "paths": written,
     }
 
 
@@ -1108,6 +1164,7 @@ async def _run_speech(req: GenerateRequest, started_at: float):
         "path": req.out_path,
         "mime": mime,
         "bytes": len(audio),
+        "paths": [req.out_path],
     }
 
 
@@ -1115,20 +1172,45 @@ async def _run_video(req: GenerateRequest, started_at: float):
     """Video flow: create a job, poll to a terminal status, then download."""
     model = f"{req.provider}/{req.model}"
     kwargs = _generation_kwargs(req)
-    if req.seconds:
+    if req.seconds is not None:
         kwargs["seconds"] = req.seconds
     if req.size:
         kwargs["size"] = req.size
+    # litellm handlers that accept an audio input take it as `audio_url`;
+    # others drop it (`drop_params=True` is already set).
+    audio_path = next(
+        (path for path in req.audio_references if os.path.isfile(path)), None
+    )
+    if audio_path is not None:
+        kwargs["audio_url"] = _audio_data_url(audio_path)
 
     yield _stage_event(started_at, "submitted")
 
-    response = await litellm.avideo_generation(
-        req.prompt,
-        model,
-        input_reference=req.references[0] if req.references else None,
-        timeout=600,
-        **kwargs,
-    )
+    # A local reference is handed to litellm as an open binary file (it
+    # base64-encodes bytes / file objects into a data URL); a bare string is
+    # treated as a URL the provider fetches itself, never as a local path. The
+    # handle must stay open until the call returns.
+    reference_handle = None
+    input_reference: Any = None
+    if req.references:
+        first_reference = req.references[0]
+        if os.path.isfile(first_reference):
+            reference_handle = open(first_reference, "rb")
+            input_reference = (Path(first_reference).name, reference_handle)
+        else:
+            input_reference = first_reference
+
+    try:
+        response = await litellm.avideo_generation(
+            req.prompt,
+            model,
+            input_reference=input_reference,
+            timeout=600,
+            **kwargs,
+        )
+    finally:
+        if reference_handle is not None:
+            reference_handle.close()
     job_id = getattr(response, "id", None)
     provider_status = getattr(response, "status", None)
 
@@ -1192,6 +1274,7 @@ async def _run_video(req: GenerateRequest, started_at: float):
         "path": req.out_path,
         "mime": mime,
         "bytes": len(video_bytes),
+        "paths": [req.out_path],
     }
 
 

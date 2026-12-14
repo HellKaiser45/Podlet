@@ -34,6 +34,8 @@ const AgentDetail: Component = () => {
 
   const [idDraft, setIdDraft] = createSignal("");
   const [idError, setIdError] = createSignal(false);
+  const [secondsError, setSecondsError] = createSignal(false);
+  const [countError, setCountError] = createSignal(false);
   let idInputRef: HTMLInputElement | undefined;
   let renameInFlight = false;
 
@@ -41,6 +43,8 @@ const AgentDetail: Component = () => {
     selectedAgentId();
     untrack(() => setIdDraft(agent()?.agentId ?? ""));
     setIdError(false);
+    setSecondsError(false);
+    setCountError(false);
   });
 
   const commitId = (userCommitted: boolean) => {
@@ -140,13 +144,53 @@ const AgentDetail: Component = () => {
   const agentKind = () => modelKind(models()[agent()?.model ?? ""]);
   const isGenerator = () => agentKind() !== "chat";
 
-  const commitGeneration = (key: keyof AgentGeneration, raw: string) => {
-    const value = raw.trim();
+  /** Merges one key into `generation`; an empty value removes the key. */
+  const commitGeneration = (
+    key: keyof AgentGeneration,
+    value: string | number | undefined,
+  ) => {
     const next: AgentGeneration = { ...(agent()?.generation ?? {}) };
-    if (value === "") delete next[key];
-    else next[key] = value;
+    if (value === undefined || value === "") {
+      delete next[key];
+    } else if (key === "seconds" || key === "count") {
+      next[key] = Number(value);
+    } else {
+      next[key] = String(value).trim();
+    }
     const hasAny = Object.keys(next).length > 0;
     void updateAgentField({ generation: hasAny ? next : null });
+  };
+
+  const commitSeconds = (raw: string) => {
+    const value = raw.trim();
+    if (value === "") {
+      setSecondsError(false);
+      commitGeneration("seconds", undefined);
+      return;
+    }
+    const n = Number(value);
+    if (!Number.isInteger(n) || n < 1) {
+      setSecondsError(true);
+      return;
+    }
+    setSecondsError(false);
+    commitGeneration("seconds", n);
+  };
+
+  const commitCount = (raw: string) => {
+    const value = raw.trim();
+    if (value === "") {
+      setCountError(false);
+      commitGeneration("count", undefined);
+      return;
+    }
+    const n = Number(value);
+    if (!Number.isInteger(n) || n < 1 || n > 10) {
+      setCountError(true);
+      return;
+    }
+    setCountError(false);
+    commitGeneration("count", n);
   };
 
   const GenerationFields: Component = () => (
@@ -169,6 +213,33 @@ const AgentDetail: Component = () => {
           </span>
         </div>
       </Show>
+      <Show when={agentKind() === "image"}>
+        <div class="flex flex-col gap-1">
+          <span class="text-[10px] font-bold uppercase tracking-widest text-primary">
+            IMAGES PER MESSAGE
+          </span>
+          <input
+            class={INPUT_CLS}
+            type="number"
+            min="1"
+            max="10"
+            step="1"
+            aria-label="Images per message"
+            aria-invalid={countError()}
+            placeholder="1"
+            value={agent()?.generation?.count ?? ""}
+            onBlur={(e) => commitCount(e.currentTarget.value)}
+          />
+          <Show when={countError()}>
+            <span class="text-[10px] text-error font-mono">
+              Whole number, 1 to 10
+            </span>
+          </Show>
+          <span class="text-[10px] text-base-content/40 font-mono">
+            Images rendered per message; leave empty for the model default
+          </span>
+        </div>
+      </Show>
       <Show when={agentKind() === "video"}>
         <div class="flex flex-col gap-1">
           <span class="text-[10px] font-bold uppercase tracking-widest text-primary">
@@ -176,14 +247,23 @@ const AgentDetail: Component = () => {
           </span>
           <input
             class={INPUT_CLS}
+            type="number"
+            min="1"
+            step="1"
             aria-label="Generation seconds"
+            aria-invalid={secondsError()}
             placeholder="5"
             spellcheck={false}
             value={agent()?.generation?.seconds ?? ""}
-            onBlur={(e) => commitGeneration("seconds", e.currentTarget.value)}
+            onBlur={(e) => commitSeconds(e.currentTarget.value)}
           />
+          <Show when={secondsError()}>
+            <span class="text-[10px] text-error font-mono">
+              Whole seconds only
+            </span>
+          </Show>
           <span class="text-[10px] text-base-content/40 font-mono">
-            Clip length; leave empty for the model default
+            Clip length in whole seconds; leave empty for the model default
           </span>
         </div>
       </Show>

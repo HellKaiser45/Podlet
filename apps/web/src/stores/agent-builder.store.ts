@@ -12,7 +12,10 @@ export type ModelKind = 'image' | 'video' | 'speech';
 /** Optional generation options on an agent bound to a generator model. */
 export interface AgentGeneration {
   size?: string;
-  seconds?: string;
+  /** Clip length in whole seconds. */
+  seconds?: number;
+  /** Images rendered per message (image agents only). */
+  count?: number;
   voice?: string;
 }
 
