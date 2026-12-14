@@ -3,7 +3,7 @@ import {
   selectedAgentId,
   selectAgent,
 } from "../../stores/agent-builder.store";
-import { models } from "../../stores/models.store";
+import { models, modelKind, modelGlyph } from "../../stores/models.store";
 import type { Agent } from "../../stores/agent-builder.store";
 
 interface AgentRowProps {
@@ -35,6 +35,11 @@ const AgentRow: Component<AgentRowProps> = (props) => {
     return parts.join(" · ");
   });
 
+  /** IMG/VID/TTS for generator models, blank (but still sized) for chat. */
+  const glyph = createMemo(() =>
+    modelGlyph(modelKind(models()[props.agent.model]))
+  );
+
   const modelDisplay = createMemo(() => {
     const modelKey = props.agent.model;
     if (!modelKey) return { label: "NO_MODEL", color: "text-base-content/30" };
@@ -60,6 +65,9 @@ const AgentRow: Component<AgentRowProps> = (props) => {
             isSelected() ? "bg-primary" : "bg-base-content/25"
           }`}
         />
+        <span class="w-7 shrink-0 text-[9px] font-bold uppercase tracking-wider text-base-content/40">
+          {glyph()}
+        </span>
         <span class="text-sm font-bold truncate flex-1 min-w-0">
           {props.agent.agentId}
         </span>

@@ -11,6 +11,7 @@ from core import (
     AgentRequest,
     LLMConfig,
     generation_router,
+    model_info_router,
     transcription_router,
 )
 from openai.types.chat import ChatCompletionFunctionTool
@@ -23,8 +24,9 @@ KEEPALIVE_SECONDS = 15
 
 app = FastAPI()
 
-app.include_router(generation_router)
 app.include_router(transcription_router)
+app.include_router(model_info_router)
+app.include_router(generation_router)
 
 app.add_middleware(
     CORSMiddleware,

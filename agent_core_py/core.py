@@ -6,13 +6,14 @@ import os
 import random
 import re
 import tempfile
+import time
+import httpx
 from datetime import datetime
 from pathlib import Path
 from typing import AsyncGenerator, Literal, Optional, Any, Union
 from dotenv import load_dotenv
 from fastapi import APIRouter, File, Form, HTTPException, UploadFile
-from fastapi.responses import JSONResponse
-import httpx
+from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 import litellm
 from litellm import acompletion, CustomStreamWrapper
@@ -489,126 +490,6 @@ class AgentConstructor:
 
 
 # ---------------------------------------------------------------------------
-# Media generation (image / speech / video) -- one endpoint, three kinds
-# ---------------------------------------------------------------------------
-generation_router = APIRouter()
-
-
-class GenerateRequest(BaseModel):
-    kind: Literal["image", "speech", "video"]
-    provider: str
-    model: str
-    configpath: str
-    api_key_name: Optional[str] = None
-    base_url: Optional[str] = None
-    prompt: str
-    voice: Optional[str] = None
-    size: Optional[str] = None
-    seconds: Optional[str] = None
-    extra_body: Optional[dict] = None
-
-
-async def _download_b64(url: str, default_mime: str) -> tuple[str, str]:
-    """Fetch a provider-hosted asset and inline it as base64.
-
-    Generation endpoints return either inline b64 or a short-lived URL; the
-    frontend needs the bytes either way, so the URL is resolved server-side.
-    """
-    async with httpx.AsyncClient(timeout=300) as client:
-        resp = await client.get(url)
-        resp.raise_for_status()
-    mime = resp.headers.get("content-type") or default_mime
-    return base64.b64encode(resp.content).decode("utf-8"), mime
-
-
-def _image_format(mime: str) -> str:
-    return "jpeg" if ("jpeg" in mime or "jpg" in mime) else "png"
-
-
-@generation_router.post("/generate")
-async def generate(req: GenerateRequest):
-    load_dotenv(Path(req.configpath) / ".env", override=True)
-
-    model = f"{req.provider}/{req.model}"
-
-    common: dict[str, Any] = {}
-    if req.base_url:
-        common["api_base"] = req.base_url
-    # Only pass an api_key when the configured env var actually resolves --
-    # litellm should fall back to its own env lookup rather than receive "".
-    api_key = _resolve_api_key(req.api_key_name)
-    if api_key is not None:
-        common["api_key"] = api_key
-    if req.extra_body:
-        common["extra_body"] = req.extra_body
-
-    try:
-        if req.kind == "image":
-            resp = await litellm.aimage_generation(
-                prompt=req.prompt, model=model, **common
-            )
-            item = resp.data[0]
-            b64 = getattr(item, "b64_json", None)
-            if b64:
-                mime = "image/png"
-            elif getattr(item, "url", None):
-                b64, mime = await _download_b64(item.url, "image/png")
-            else:
-                raise ValueError("image response has neither b64_json nor url")
-            fmt = _image_format(mime)
-
-        elif req.kind == "speech":
-            speech_kwargs: dict[str, Any] = dict(common)
-            speech_kwargs["model"] = model
-            speech_kwargs["input"] = req.prompt
-            if req.voice:
-                speech_kwargs["voice"] = req.voice
-            # HttpxBinaryResponseContent: .content is the raw audio bytes
-            resp = await litellm.aspeech(**speech_kwargs)
-            b64 = base64.b64encode(resp.content).decode("utf-8")
-            mime = resp.headers.get("content-type") or "audio/mp3"
-            fmt = mime.split("/")[1]
-
-        else:  # video
-            video_kwargs: dict[str, Any] = dict(common)
-            video_kwargs["model"] = model
-            video_kwargs["prompt"] = req.prompt
-            if req.seconds:
-                video_kwargs["seconds"] = req.seconds
-            if req.size:
-                video_kwargs["size"] = req.size
-            resp = await litellm.avideo_generation(**video_kwargs)
-            item = resp.data[0]
-            content = getattr(item, "content", None)
-            if isinstance(content, (bytes, bytearray)):
-                b64 = base64.b64encode(bytes(content)).decode("utf-8")
-                mime = "video/mp4"
-            elif getattr(item, "url", None):
-                b64, mime = await _download_b64(item.url, "video/mp4")
-            else:
-                raise ValueError("video response has neither bytes nor url")
-            fmt = mime.split("/")[1]
-
-    except Exception as e:
-        # No retry and no model substitution: a broken generation must be
-        # visible to the caller, not silently swapped for another model.
-        print(f"Generation error [{req.kind} {model}]: {type(e).__name__}: {e}")
-        return JSONResponse(
-            status_code=502,
-            content={"ok": False, "error": f"{type(e).__name__}: {e}"},
-        )
-
-    return {
-        "ok": True,
-        "kind": req.kind,
-        "model": model,
-        "mime": mime,
-        "format": fmt,
-        "b64": b64,
-    }
-
-
-# ---------------------------------------------------------------------------
 # Speech-to-text (local faster-whisper on CPU)
 # ---------------------------------------------------------------------------
 transcription_router = APIRouter()
@@ -724,4 +605,448 @@ async def transcribe(
         "model": model,
         "duration_seconds": info.duration,
     }
+
+
+# ---------------------------------------------------------------------------
+# Model kind detection
+# ---------------------------------------------------------------------------
+model_info_router = APIRouter()
+
+# litellm's `mode` for a model -> the kinds the web editor offers. Every other
+# mode (chat, embedding, audio_transcription, rerank, ...) is not a generator,
+# so it maps to no kind and the caller keeps Chat selected.
+KIND_BY_MODE = {
+    "image_generation": "image",
+    "video_generation": "video",
+    "audio_speech": "speech",
+}
+
+
+class ModelInfoRequest(BaseModel):
+    provider: str
+    model: str
+    base_url: Optional[str] = None
+
+
+@model_info_router.post("/model_info")
+async def model_info(req: ModelInfoRequest):
+    """Kind and raw litellm mode for one provider/model pair.
+
+    Detection has exactly one source: litellm's bundled price map. No provider
+    is probed and no request is made, so `base_url` is accepted for symmetry
+    with the chat call but is not used here. `get_model_info` raises for a
+    model it does not know; that is a normal answer (null/null), not an error.
+    """
+    try:
+        info = litellm.get_model_info(
+            model=f"{req.provider}/{req.model}",
+            custom_llm_provider=req.provider,
+        )
+    except Exception as e:  # noqa: BLE001 -- unknown model is a valid outcome
+        print(
+            f"model_info: litellm has no entry for "
+            f"{req.provider}/{req.model}: {type(e).__name__}: {e}"
+        )
+        return {"kind": None, "mode": None}
+
+    mode = info.get("mode") if info else None
+    if not isinstance(mode, str):
+        return {"kind": None, "mode": None}
+    return {"kind": KIND_BY_MODE.get(mode), "mode": mode}
+
+
+# ---------------------------------------------------------------------------
+# Media generation (image / speech / video)
+# ---------------------------------------------------------------------------
+# One generic route: litellm is called with `{provider}/{model}` exactly as for
+# chat. There is no provider name and no provider branch anywhere below -- what
+# litellm supports works, what it does not raises litellm's own error, which is
+# passed to the client verbatim.
+generation_router = APIRouter()
+
+# Same 15s idle timeout as /chat/stream: the gateway reads these streams with
+# Bun's fetch, whose default idle timeout would otherwise kill a slow provider
+# wait before the first real event.
+_GENERATION_KEEPALIVE_SECONDS = 15
+
+# Keys this route owns on the litellm call. A model's request_body may not set
+# them: overriding prompt/model/api_key would build a different request.
+RESERVED_GENERATION_KEYS = {
+    "model",
+    "prompt",
+    "input",
+    "input_reference",
+    "image",
+    "api_key",
+    "api_base",
+    "drop_params",
+    "timeout",
+}
+
+# Video jobs are asynchronous: generation returns a job, the bytes are only
+# available once the provider reports a terminal status. These are litellm's
+# *normalized* status strings -- every provider config maps its own vocabulary
+# onto them (see llms/*/videos/transformation.py). Non-terminal: "queued",
+# "in_progress", "processing".
+_VIDEO_SUCCESS_STATUSES = frozenset({"completed"})
+_VIDEO_FAILURE_STATUSES = frozenset({"failed"})
+
+_VIDEO_POLL_START_DELAY = 5
+_VIDEO_POLL_MAX_DELAY = 15
+_VIDEO_POLL_MAX_SECONDS = 600  # hard cap, matches avideo_generation's default timeout
+
+_IMAGE_MIME_BY_FORMAT = {
+    "png": "image/png",
+    "jpeg": "image/jpeg",
+    "jpg": "image/jpeg",
+    "webp": "image/webp",
+    "gif": "image/gif",
+}
+
+
+class GenerateRequest(BaseModel):
+    kind: Literal["image", "video", "speech"]
+    provider: str
+    model: str
+    prompt: str
+    configpath: str = "./config"
+    api_key_name: Optional[str] = None
+    base_url: Optional[str] = None
+    # Model-level escape hatch, same as chat: extra litellm kwargs.
+    request_body: Optional[dict] = None
+    # Absolute local file paths (image references).
+    references: list[str] = []
+    size: Optional[str] = None
+    seconds: Optional[str] = None
+    voice: Optional[str] = None
+    # Absolute; the route writes the result here (creating the parent dir).
+    out_path: str
+
+
+def _generation_kwargs(req: GenerateRequest) -> dict[str, Any]:
+    """Shared litellm kwargs for every kind.
+
+    `drop_params=True` keeps one code path provider-agnostic: litellm strips
+    whatever the target provider does not accept. `request_body` is applied
+    last so it can override, except for the keys this route owns.
+    """
+    kwargs: dict[str, Any] = {"drop_params": True}
+    if req.base_url:
+        kwargs["api_base"] = req.base_url
+    api_key = _resolve_api_key(req.api_key_name)
+    if api_key is not None:
+        kwargs["api_key"] = api_key
+    for key, value in (req.request_body or {}).items():
+        if key in RESERVED_GENERATION_KEYS:
+            print(
+                f"Ignoring reserved request_body key {key!r} "
+                f"for {req.provider}/{req.model}"
+            )
+            continue
+        kwargs[key] = value
+    return kwargs
+
+
+def _stage_event(
+    started_at: float,
+    stage: str,
+    *,
+    job_id: Optional[str] = None,
+    provider_status: Optional[str] = None,
+    pct: Optional[int] = None,
+) -> dict:
+    """One stage frame.
+
+    `pct` is only ever a number the provider actually reported; video APIs
+    usually do not, in which case it stays None rather than being invented.
+    """
+    return {
+        "type": "stage",
+        "stage": stage,
+        "elapsed_s": int(time.monotonic() - started_at),
+        "job_id": job_id,
+        "provider_status": provider_status,
+        "pct": pct,
+    }
+
+
+def _write_out(out_path: str, data: bytes) -> None:
+    """Write bytes to the caller-owned path.
+
+    The path is not renamed or re-suffixed even when the mime does not match
+    its extension -- the caller owns it.
+    """
+    path = Path(out_path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(data)
+
+
+def _sniff_image_mime(data: bytes) -> Optional[str]:
+    if data.startswith(b"\x89PNG\r\n\x1a\n"):
+        return "image/png"
+    if data.startswith(b"\xff\xd8\xff"):
+        return "image/jpeg"
+    if data.startswith((b"GIF87a", b"GIF89a")):
+        return "image/gif"
+    if data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+        return "image/webp"
+    return None
+
+
+def _image_mime_from_format(output_format: Optional[str]) -> Optional[str]:
+    if not output_format:
+        return None
+    return _IMAGE_MIME_BY_FORMAT.get(output_format.lower())
+
+
+def _strip_content_type(content_type: Optional[str]) -> Optional[str]:
+    if not content_type:
+        return None
+    return content_type.split(";", 1)[0].strip() or None
+
+
+async def _download_bytes(url: str) -> tuple[bytes, Optional[str]]:
+    """Fetch a generated image URL. Returns (bytes, content-type).
+
+    Follows redirects (providers hand out expiring CDN links that redirect) and
+    uses a generous timeout so a slow CDN does not fail an otherwise done job.
+    """
+    async with httpx.AsyncClient(timeout=120, follow_redirects=True) as client:
+        response = await client.get(url)
+        response.raise_for_status()
+        return response.content, response.headers.get("content-type")
+
+
+async def _run_image(req: GenerateRequest, started_at: float):
+    """Image flow: b64 bytes or a URL to download. Yields event dicts."""
+    model = f"{req.provider}/{req.model}"
+    kwargs = _generation_kwargs(req)
+    if req.size:
+        kwargs["size"] = req.size
+
+    yield _stage_event(started_at, "submitted")
+
+    if req.references:
+        # Edits take the reference images (local paths) alongside the prompt.
+        response = await litellm.aimage_edit(
+            model=model, prompt=req.prompt, image=list(req.references), **kwargs
+        )
+    else:
+        response = await litellm.aimage_generation(req.prompt, model, **kwargs)
+
+    data = getattr(response, "data", None) or []
+    if not data:
+        raise RuntimeError("Image response contained no data")
+    image = data[0]
+    b64_json = getattr(image, "b64_json", None)
+    url = getattr(image, "url", None)
+    output_format = getattr(response, "output_format", None)
+
+    if b64_json:
+        image_bytes = base64.b64decode(b64_json)
+        mime = (
+            _image_mime_from_format(output_format)
+            or _sniff_image_mime(image_bytes)
+            or "image/png"
+        )
+    elif url:
+        yield _stage_event(started_at, "downloading")
+        image_bytes, content_type = await _download_bytes(url)
+        mime = (
+            _image_mime_from_format(output_format)
+            or _strip_content_type(content_type)
+            or _sniff_image_mime(image_bytes)
+            or "image/png"
+        )
+    else:
+        raise RuntimeError("Image response carried neither b64_json nor url")
+
+    _write_out(req.out_path, image_bytes)
+    yield {
+        "type": "done",
+        "path": req.out_path,
+        "mime": mime,
+        "bytes": len(image_bytes),
+    }
+
+
+async def _run_speech(req: GenerateRequest, started_at: float):
+    """Speech flow: aspeech returns a binary response; mime from its headers."""
+    model = f"{req.provider}/{req.model}"
+    kwargs = _generation_kwargs(req)
+    if req.voice:
+        kwargs["voice"] = req.voice
+
+    yield _stage_event(started_at, "submitted")
+
+    response = await litellm.aspeech(model, input=req.prompt, **kwargs)
+    audio = response.content
+    headers = getattr(response, "headers", None)
+    content_type = headers.get("content-type") if headers else None
+    mime = _strip_content_type(content_type) or "audio/mpeg"
+
+    _write_out(req.out_path, audio)
+    yield {
+        "type": "done",
+        "path": req.out_path,
+        "mime": mime,
+        "bytes": len(audio),
+    }
+
+
+async def _run_video(req: GenerateRequest, started_at: float):
+    """Video flow: create a job, poll to a terminal status, then download."""
+    model = f"{req.provider}/{req.model}"
+    kwargs = _generation_kwargs(req)
+    if req.seconds:
+        kwargs["seconds"] = req.seconds
+    if req.size:
+        kwargs["size"] = req.size
+
+    yield _stage_event(started_at, "submitted")
+
+    response = await litellm.avideo_generation(
+        req.prompt,
+        model,
+        input_reference=req.references[0] if req.references else None,
+        timeout=600,
+        **kwargs,
+    )
+    job_id = getattr(response, "id", None)
+    provider_status = getattr(response, "status", None)
+
+    # The provider job id is provider-encoded by litellm, so status/content
+    # calls resolve the provider themselves; only auth/base_url ride along.
+    poll_kwargs = {"video_id": job_id, "model": model}
+    if req.base_url:
+        poll_kwargs["api_base"] = req.base_url
+    api_key = _resolve_api_key(req.api_key_name)
+    if api_key is not None:
+        poll_kwargs["api_key"] = api_key
+    for key, value in (req.request_body or {}).items():
+        if key in RESERVED_GENERATION_KEYS:
+            continue
+        poll_kwargs[key] = value
+
+    deadline = time.monotonic() + _VIDEO_POLL_MAX_SECONDS
+    delay = _VIDEO_POLL_START_DELAY
+    while True:
+        if time.monotonic() >= deadline:
+            raise TimeoutError(
+                f"Video job {job_id} did not finish within "
+                f"{_VIDEO_POLL_MAX_SECONDS}s (last status {provider_status!r})"
+            )
+        await asyncio.sleep(delay)
+        status_obj = await litellm.avideo_status(**poll_kwargs)
+        provider_status = getattr(status_obj, "status", None)
+        pct = getattr(status_obj, "progress", None)
+        if not isinstance(pct, int):
+            pct = None
+        if provider_status in _VIDEO_SUCCESS_STATUSES:
+            break
+        if provider_status in _VIDEO_FAILURE_STATUSES:
+            reason = getattr(status_obj, "error", None)
+            detail = f" ({reason})" if reason else ""
+            raise RuntimeError(
+                f"Video job {job_id} failed with provider status "
+                f"{provider_status!r}{detail}"
+            )
+        yield _stage_event(
+            started_at,
+            "rendering",
+            job_id=job_id,
+            provider_status=provider_status,
+            pct=pct,
+        )
+        delay = min(delay + 3, _VIDEO_POLL_MAX_DELAY)
+
+    yield _stage_event(
+        started_at, "downloading", job_id=job_id, provider_status=provider_status
+    )
+
+    content = await litellm.avideo_content(**poll_kwargs)
+    # avideo_content returns raw bytes in litellm 1.113.1.
+    video_bytes = content if isinstance(content, (bytes, bytearray)) else content.data
+
+    mime = "video/mp4"
+    _write_out(req.out_path, video_bytes)
+    yield {
+        "type": "done",
+        "path": req.out_path,
+        "mime": mime,
+        "bytes": len(video_bytes),
+    }
+
+
+@generation_router.post("/generate/stream")
+async def generate_stream(req: GenerateRequest):
+    """Generic media generation as SSE: stage frames, one done/error, [DONE]."""
+    # A named api key is read from this config dir's .env, same as chat.
+    load_dotenv(Path(req.configpath) / ".env", override=True)
+    started_at = time.monotonic()
+
+    if req.kind == "image":
+        source = _run_image(req, started_at)
+    elif req.kind == "speech":
+        source = _run_speech(req, started_at)
+    else:
+        source = _run_video(req, started_at)
+
+    async def event_generator():
+        last_job_id: Optional[str] = None
+        iterator = source.__aiter__()
+        try:
+            while True:
+                # Drive __anext__ as a Task so a keep-alive frame can be sent
+                # while it is pending. wait_for() would cancel the in-flight
+                # litellm call on timeout, which is wrong here.
+                pending = asyncio.ensure_future(iterator.__anext__())
+                while True:
+                    done, _ = await asyncio.wait(
+                        {pending}, timeout=_GENERATION_KEEPALIVE_SECONDS
+                    )
+                    if done:
+                        break
+                    yield ": keep-alive\n\n"
+                try:
+                    event = pending.result()
+                except StopAsyncIteration:
+                    break
+                if event.get("job_id"):
+                    last_job_id = event["job_id"]
+                yield f"data: {json.dumps(event)}\n\n"
+        except asyncio.CancelledError:
+            # The client disconnected. The provider job is not cancelled here:
+            # it may keep running (and being billed) server-side, which is
+            # expected and documented.
+            print(
+                f"Generation cancelled: kind={req.kind} "
+                f"provider={req.provider} model={req.model} job_id={last_job_id}"
+            )
+            raise
+        except Exception as e:  # noqa: BLE001 -- reported verbatim to the client
+            # litellm's own error text is passed through untouched; no fallback,
+            # no retry.
+            error_data = json.dumps(
+                {
+                    "type": "error",
+                    "message": str(e),
+                    "error_type": type(e).__name__,
+                }
+            )
+            yield f"data: {error_data}\n\n"
+            yield "data: [DONE]\n\n"
+        else:
+            yield "data: [DONE]\n\n"
+
+    return StreamingResponse(
+        event_generator(),
+        media_type="text/event-stream",
+        headers={
+            "Content-Type": "text/event-stream",
+            "Cache-Control": "no-cache",
+            "Connection": "keep-alive",
+            "X-Accel-Buffering": "no",
+        },
+    )
 

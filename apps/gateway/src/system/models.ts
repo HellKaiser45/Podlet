@@ -1,8 +1,15 @@
 import { join } from 'node:path'
-import { ModelConfig } from "../types"
+import { ModelConfig, ModelKind } from "../types"
 import { SerialQueue } from "../utils/serial-queue"
 
 const CAPABILITY_FLAGS = ["image", "video", "audio", "file"] as const;
+
+export const MODEL_KINDS: readonly ModelKind[] = ["image", "video", "speech"];
+
+/** True when `value` is one of the generator kinds a model may declare. */
+export function isModelKind(value: unknown): value is ModelKind {
+  return typeof value === "string" && (MODEL_KINDS as readonly string[]).includes(value);
+}
 
 function isPlainObject(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
@@ -27,6 +34,9 @@ export const RESERVED_REQUEST_BODY_KEYS = [
   'tools',
   'functions',
   'input',
+  'prompt',
+  'input_reference',
+  'image',
   'api_key',
   'api_base',
 ] as const;
@@ -85,6 +95,11 @@ export default class ModelsManager {
       delete raw.reasoning_effort;
       if ("capabilities" in raw && !hasValidCapabilities(raw.capabilities)) {
         delete raw.capabilities;
+      }
+      // `kind` is optional and absent means "chat model"; a hand-edited bogus
+      // value is dropped rather than rejecting the whole entry.
+      if ("kind" in raw && raw.kind !== undefined && !isModelKind(raw.kind)) {
+        delete raw.kind;
       }
       // Legacy: provider-run tool names used to live on the model entry. Nothing
       // in the request path reads them any more, so an old entry loads with the

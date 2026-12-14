@@ -6,6 +6,16 @@ import { loadModels } from "./models.store";
 
 export type AgentThinking = 'default' | 'none' | 'low' | 'medium' | 'high';
 
+/** What a model produces. Absent means a chat model. */
+export type ModelKind = 'image' | 'video' | 'speech';
+
+/** Optional generation options on an agent bound to a generator model. */
+export interface AgentGeneration {
+  size?: string;
+  seconds?: string;
+  voice?: string;
+}
+
 export interface Agent {
   agentId: string;
   agentDescription: string;
@@ -15,6 +25,8 @@ export interface Agent {
   skills: string[];
   subAgents: string[];
   thinking?: AgentThinking;
+  /** `null` clears the stored object on update. */
+  generation?: AgentGeneration | null;
 }
 
 export interface ModelCapabilities {
@@ -33,6 +45,8 @@ export interface ModelConfig {
   capabilities?: ModelCapabilities;
   /** Extra JSON merged into every request body for this model. */
   request_body?: Record<string, unknown>;
+  /** Present only for generator models; absent means a chat model. */
+  kind?: ModelKind;
 }
 
 export interface MCPServerConfig {

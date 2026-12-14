@@ -27,6 +27,7 @@ export const RunAgentInputSchema = t.Object({
   parentRunId: t.Optional(t.String()),
   message: t.Unsafe<ChatCompletionUserMessageParam>(t.Any()),
   attachmentIds: t.Optional(t.Array(t.String())),
+  references: t.Optional(t.Array(t.String())),
   agentId: t.String(),
   decision: t.Optional(t.Record(t.String(), UserDecisionSchema)),
 })
@@ -119,6 +120,8 @@ export interface RunAgentInput {
   parentRunId?: string
   message: ChatCompletionUserMessageParam
   attachmentIds?: string[]
+  /** Virtual paths (`artifacts/...`) of images in this run used as generation input. */
+  references?: string[]
   agentId: string
   decision?: Record<string, UserDecision>
 }
@@ -174,6 +177,11 @@ export type AgentStreamEvent =
   | { type: "chunk"; chunk: LiteLLMStreamedChunk }
   | { type: "error"; error: string; error_type?: string };
 
+/**
+ * What a model produces. Absent on a model entry means it is a chat model.
+ */
+export type ModelKind = 'image' | 'video' | 'speech';
+
 /** Attachment kinds a model may accept. Nothing is discovered; the user sets these. */
 export type CapabilityFlag = 'image' | 'video' | 'audio' | 'file';
 
@@ -200,6 +208,12 @@ export interface ModelConfig {
   api_key_name?: string;
   temperature?: number;
   base_url?: string;
+  /**
+   * What this model produces: an image, a video or speech. Absent means the
+   * model is a chat model, and a chat model is the only kind the chat loop
+   * understands.
+   */
+  kind?: ModelKind;
   capabilities?: ModelCapabilities;
   /**
    * Extra LiteLLM kwargs for this model, merged shallowly into every request
@@ -232,6 +246,19 @@ export interface Agent {
    * absent field) sends nothing and lets the provider decide.
    */
   thinking?: AgentThinking;
+  /**
+   * Generation defaults for an agent whose model has a generator `kind`
+   * (image / video / speech). Every field is optional and only sent when set;
+   * the object carries no meaning for a chat model.
+   */
+  generation?: AgentGeneration;
+}
+
+/** Size / duration / voice requested when a generator model runs. */
+export interface AgentGeneration {
+  size?: string;
+  seconds?: string;
+  voice?: string;
 }
 
 export type AgentThinking = 'default' | 'none' | 'low' | 'medium' | 'high';
@@ -292,6 +319,31 @@ export interface PendingApproval {
 export type LiteLLMMessage = (ChatCompletionMessageParam | ChatCompletionAssistantMessageParam) & {
   reasoning_content?: string | null;
   thinking_blocks?: ThinkingAnthropic[] | null;
+  /** Media produced by a generator agent in this turn. Never sent to Python. */
+  artifacts?: GeneratedArtifact[];
+}
+
+/**
+ * One media file a generator agent produced. `path` is virtual; the file itself
+ * lives under the run's `artifacts/generated/`.
+ */
+export interface GeneratedArtifact {
+  id: string;
+  kind: ModelKind;
+  /** "<provider>/<model>" */
+  model: string;
+  /** Virtual path, e.g. "artifacts/generated/image-1712345678901.png" */
+  path: string;
+  mime: string | null;
+  bytes: number | null;
+  status: 'pending' | 'done' | 'error';
+  prompt: string;
+  /** Last stage name reported by the generation service. */
+  stage: string | null;
+  /** epoch ms */
+  startedAt: number;
+  jobId: string | null;
+  error: string | null;
 }
 
 export function isAssistantWithToolCalls(

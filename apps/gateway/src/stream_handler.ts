@@ -43,6 +43,11 @@ export class AgentEventStream {
     }
   }
 
+  /** True once the client is gone: the SSE stream was closed (or aborted). */
+  isClosed(): boolean {
+    return this.closed
+  }
+
   async close() {
     if (this.closed) return
     this.closed = true

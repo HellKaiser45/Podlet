@@ -1,13 +1,45 @@
 import AgentDropdown from "./agentDropdown";
 import IconWrapper from "../../ui/iconWrapper";
-import { createEffect, Show } from "solid-js";
+import { createEffect, onMount, Show } from "solid-js";
 import { callstreamandhandleevents, state, stopStream, uploading } from "../../../stores/chat.store";
 import { selectedAgent } from "../../../stores/chatInput.store";
 import { setAttachments, attachments } from "../../../stores/attachements.store";
-import { draftText, setDraftText } from "../../../stores/composer.store";
+import { focusRequest, draftText, setDraftText } from "../../../stores/composer.store";
+import { agents, loadAgents } from "../../../stores/agent-builder.store";
+import { loadModels, modelKind, models } from "../../../stores/models.store";
 
 export default function UserMessageSend() {
   let textareaRef: HTMLTextAreaElement | undefined;
+
+  // What the selected agent's model produces decides the placeholder: a
+  // generator agent is asked for a prompt (or a line to speak), not for chat.
+  const kind = () => {
+    const agentId = selectedAgent();
+    const agent = agentId ? agents()[agentId] : undefined;
+    return modelKind(models()[agent?.model ?? ""]);
+  };
+
+  const placeholder = () => {
+    if (uploading()) return "Uploading attachments...";
+    switch (kind()) {
+      case "image": return "DESCRIBE THE IMAGE ...";
+      case "video": return "DESCRIBE THE MOTION ...";
+      case "speech": return "TYPE THE TEXT TO SPEAK ...";
+      default: return "START TALKING TO PODLET ...";
+    }
+  };
+
+  onMount(() => {
+    void loadModels();
+    if (Object.keys(agents()).length === 0) void loadAgents();
+  });
+
+  // The artifact card's ANIMATE flow prefills the composer and asks for the
+  // caret; the element lives here, so the request is served here.
+  createEffect(() => {
+    focusRequest();
+    if (textareaRef) textareaRef.focus();
+  });
 
   function autoResize(el: HTMLTextAreaElement) {
     el.style.height = "auto";
@@ -58,7 +90,7 @@ export default function UserMessageSend() {
           value={draftText()}
           class="textarea textarea-ghost w-full resize-none p-0 min-h-8 max-h-32 overflow-y-auto leading-relaxed focus:outline-none"
           rows="1"
-          placeholder={uploading() ? "Uploading attachments..." : "START TALKING TO PODLET ..."}
+          placeholder={placeholder()}
         />
       </fieldset>
       <Show

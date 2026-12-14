@@ -1,6 +1,6 @@
 import { createSignal } from "solid-js";
 import type { ModelConfig } from "./agent-builder.store";
-import type { ModelCapabilities } from "./agent-builder.store";
+import type { ModelCapabilities, ModelKind } from "./agent-builder.store";
 import { loadAgents } from "./agent-builder.store";
 import type { DeleteResult, MutationResult } from "./resources.store";
 
@@ -26,12 +26,16 @@ export type ModelMutation =
  * the saved entry; omitting it leaves the stored value untouched.
  */
 export type ModelPatch = Partial<
-  Omit<ModelConfig, "api_key_name" | "base_url" | "temperature" | "request_body">
+  Omit<
+    ModelConfig,
+    "api_key_name" | "base_url" | "temperature" | "request_body" | "kind"
+  >
 > & {
   api_key_name?: string | null;
   base_url?: string | null;
   temperature?: number | null;
   request_body?: Record<string, unknown> | null;
+  kind?: ModelKind | null;
 };
 
 // ─── Helpers ─────────────────────────────────────────────────────────────────
@@ -157,6 +161,57 @@ export async function deleteModel(
   } catch {
     return { ok: false, status: 0, error: "network error" };
   }
+}
+
+const GLYPHS: Record<ModelKind, "IMG" | "VID" | "TTS"> = {
+  image: "IMG",
+  video: "VID",
+  speech: "TTS",
+};
+
+/**
+ * Asks the gateway what a provider/model pair produces. `kind` is the generator
+ * type (null for chat models and for models the detector does not treat as a
+ * generator); `mode` is litellm's raw mode string, and null means litellm does
+ * not know the model at all. It never probes the provider or costs money, so on
+ * failure both fields are null and the caller keeps Chat selected.
+ */
+export async function detectModel(
+  provider: string,
+  model: string,
+  baseUrl?: string
+): Promise<{ kind: ModelKind | null; mode: string | null }> {
+  try {
+    const res = await fetch(BASE + "/models/detect", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        provider,
+        model,
+        base_url: baseUrl && baseUrl !== "" ? baseUrl : null,
+      }),
+    });
+    if (!res.ok) return { kind: null, mode: null };
+    const body = await readBody(res);
+    const kind = body?.kind;
+    const mode = body?.mode;
+    return {
+      kind: kind === "image" || kind === "video" || kind === "speech" ? kind : null,
+      mode: typeof mode === "string" ? mode : null,
+    };
+  } catch {
+    return { kind: null, mode: null };
+  }
+}
+
+/** The model's kind, with `chat` standing in for a stored absence. */
+export function modelKind(config: ModelConfig | undefined): ModelKind | "chat" {
+  return config?.kind ?? "chat";
+}
+
+/** Short fixed-width tag for a row; chat models get nothing. */
+export function modelGlyph(kind: ModelKind | "chat"): "IMG" | "VID" | "TTS" | "" {
+  return kind === "chat" ? "" : GLYPHS[kind];
 }
 
 /** The stored capability object, or all-false when the model declares none. */

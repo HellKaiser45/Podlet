@@ -10,6 +10,18 @@ const AgentThinkingSchema = t.Optional(t.Union([
   t.Literal('high'),
 ]));
 
+const AgentGenerationFields = {
+  size: t.Optional(t.String()),
+  seconds: t.Optional(t.String()),
+  voice: t.Optional(t.String()),
+};
+
+/** Generation defaults; only meaningful when the agent's model is a generator. */
+const AgentGenerationSchema = t.Optional(t.Object(AgentGenerationFields));
+
+/** PUT: an explicit null clears the field (AgentsManager.update drops it). */
+const AgentGenerationPatchSchema = t.Optional(t.Nullable(t.Object(AgentGenerationFields)));
+
 export default function agentsRoutes(container: AppContainer) {
   return new Elysia({ prefix: '/agents' })
     // GET all agents
@@ -73,6 +85,7 @@ export default function agentsRoutes(container: AppContainer) {
         subAgents: t.Optional(t.Array(t.String())),
         response_format: t.Optional(t.Record(t.String(), t.Any())),
         thinking: AgentThinkingSchema,
+        generation: AgentGenerationSchema,
       })
     })
     
@@ -115,6 +128,7 @@ export default function agentsRoutes(container: AppContainer) {
         subAgents: t.Optional(t.Array(t.String())),
         response_format: t.Optional(t.Record(t.String(), t.Any())),
         thinking: AgentThinkingSchema,
+        generation: AgentGenerationPatchSchema,
       })
     })
     

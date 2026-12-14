@@ -2,6 +2,12 @@ import { createAsync, query, revalidate } from "@solidjs/router"
 import { getAgents } from "../../../utils/api/agent.api"
 import { For, Show, onMount, createEffect } from "solid-js"
 import { selectedAgent, setSelectedAgent } from "../../../stores/chatInput.store"
+import {
+  models,
+  loadModels,
+  modelKind,
+  modelGlyph,
+} from "../../../stores/models.store"
 
 const myAgents = query(async () => {
   return await getAgents()
@@ -17,8 +23,14 @@ export default function AgentDropdown() {
 
   const currentAgent = () => selectedAgent() || firstAgentId();
 
+  // IMG/VID/TTS for agents whose model generates media; blank for chat, but
+  // still sized so every dropdown entry lines up.
+  const glyph = (agentId: string) =>
+    modelGlyph(modelKind(models()[agents()?.[agentId]?.model ?? ""]))
+
   onMount(() => {
     revalidate('agents')
+    void loadModels()
   })
 
   // Auto-select first agent when data loads and none is selected
@@ -52,9 +64,17 @@ export default function AgentDropdown() {
                   (document.activeElement as HTMLElement)?.blur();
               }}
               >
-                {
-                  agents()?.[agentId]?.agentId
-                }</a></li>
+                <span class="flex w-full items-center gap-2">
+                  <span class="flex-1 truncate">
+                    {
+                      agents()?.[agentId]?.agentId
+                    }
+                  </span>
+                  <span class="w-7 shrink-0 text-right text-[9px] font-bold uppercase tracking-wider opacity-50">
+                    {glyph(agentId)}
+                  </span>
+                </span>
+              </a></li>
             )}
           </For>
         </ul>

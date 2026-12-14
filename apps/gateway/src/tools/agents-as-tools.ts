@@ -71,18 +71,22 @@ export class AgentToolManager {
 
     const agentId = toolName.replace("agent_", "");
 
+    // A generator sub-agent gets the clean task text as its prompt; a chat
+    // sub-agent gets it without JSON quoting.
+    const userContent = typeof args.task === 'string' ? args.task : JSON.stringify(args);
+
     const childFrame: AgentStackFrame = {
       frame_id: crypto.randomUUID(),
       parent_frame_id: parentFrameid,
       answering_tool_call_id: toolCallId,
       agent_id: agentId,
-      history: [{ role: "user", content: JSON.stringify(args) }],
+      history: [{ role: "user", content: userContent }],
       pending_approvals: [],
       status: "running",
     }
 
     const runagent: RunAgentInput = {
-      message: { role: "user", content: JSON.stringify(args) },
+      message: { role: "user", content: userContent },
       runId: runId,
       threadId: threadId,
       agentId: agentId,

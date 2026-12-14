@@ -26,6 +26,7 @@ export function chatRoutes(container: AppContainer) {
         parentRunId: body.parentRunId,
         message: body.message,
         attachmentIds: body.attachmentIds,
+        references: body.references,
         agentId: body.agentId,
         decision: body.decision,
       } satisfies RunAgentInput

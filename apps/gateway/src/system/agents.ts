@@ -1,8 +1,15 @@
 import { readdir } from "node:fs/promises";
 import { join, resolve, sep } from 'node:path'
-import { Agent } from "../types"
+import { Agent, AgentGeneration } from "../types"
 import { SerialQueue } from "../utils/serial-queue"
 
+/**
+ * An update patch for an agent. `generation: null` is an explicit "remove the
+ * field", the same convention ModelsManager uses for its patch fields.
+ */
+export type AgentPatch = Omit<Partial<Agent>, 'generation'> & {
+  generation?: AgentGeneration | null;
+};
 
 export default class AgentsManager {
   private readonly agentsDir: string;
@@ -112,7 +119,7 @@ export default class AgentsManager {
     });
   }
 
-  async update(agentId: string, partial: Partial<Agent>): Promise<Agent> {
+  async update(agentId: string, partial: AgentPatch): Promise<Agent> {
     return this.serialQueue.enqueue(async () => {
       const existing = this.agents[agentId];
       if (!existing) {
@@ -122,7 +129,12 @@ export default class AgentsManager {
       if (!filename) {
         throw new Error('Agent file not found: ' + agentId);
       }
-      const { agentId: requestedAgentId, ...safePartial } = partial;
+      const { agentId: requestedAgentId, ...restPartial } = partial;
+      // `generation: null` clears the field on the merged agent; it is stripped
+      // here so a null can never reach the stored object.
+      const clearedGeneration = restPartial.generation === null;
+      const safePartial = { ...restPartial } as unknown as Partial<Agent>;
+      if (clearedGeneration) delete safePartial.generation;
       const newAgentId = requestedAgentId?.trim();
 
       if (newAgentId && newAgentId !== agentId) {
@@ -134,6 +146,7 @@ export default class AgentsManager {
         }
 
         const renamed: Agent = { ...existing, ...safePartial, agentId: newAgentId };
+        if (clearedGeneration) delete renamed.generation;
         const newFilename = this.toFilename(newAgentId);
         for (const [otherId, otherFilename] of this.agentIdToFilename) {
           if (otherId !== agentId && otherFilename === newFilename) {
@@ -180,6 +193,8 @@ export default class AgentsManager {
       }
 
       const updated = { ...existing, ...safePartial };
+      // An explicit null removed the field; a partial object is kept as given.
+      if (clearedGeneration) delete updated.generation;
       const filepath = join(this.agentsDir, filename);
       await Bun.file(filepath).write(JSON.stringify(updated, null, 2));
       this.agents[agentId] = updated;

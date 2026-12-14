@@ -1,7 +1,13 @@
 import { Elysia, t } from 'elysia';
 import AppContainer from '../runtime';
-import { validateRequestBody } from '../system/models';
+import { isModelKind, validateRequestBody } from '../system/models';
 import { isCascade, referencedBy } from '../system/usage';
+
+const modelKindSchema = t.Union([
+  t.Literal('image'),
+  t.Literal('video'),
+  t.Literal('speech'),
+]);
 
 const capabilitiesSchema = t.Object({
   image: t.Boolean(),
@@ -14,6 +20,52 @@ export default function modelsRoutes(container: AppContainer) {
   return new Elysia({ prefix: '/models' })
     // GET all models
     .get('/all', () => container.modelManager.models)
+
+    // POST detect the kind of a provider/model pair. The Python service reads
+    // litellm's price map; any failure here resolves to `null` (chat model)
+    // because detection is a convenience that must never block saving a model.
+    .post('/detect', async ({ body, set }) => {
+      const baseUrl = (container.initConfig.llmApiUrl ?? '').replace(/\/$/, '');
+      try {
+        const res = await fetch(`${baseUrl}/model_info`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({
+            provider: body.provider,
+            model: body.model,
+            base_url: body.base_url ?? null,
+          }),
+          signal: AbortSignal.timeout(5000),
+        });
+        if (!res.ok) {
+          console.warn(`[models] detect failed for ${body.provider}/${body.model}: HTTP ${res.status}`);
+          set.status = 200;
+          return { kind: null, mode: null };
+        }
+        const data = (await res.json()) as { kind?: unknown; mode?: unknown };
+        if (data.kind !== null && !isModelKind(data.kind)) {
+          console.warn(`[models] detect returned an unexpected kind for ${body.provider}/${body.model}: ${JSON.stringify(data.kind)}`);
+          set.status = 200;
+          return { kind: null, mode: null };
+        }
+        // `mode` is litellm's raw mode string: null means litellm does not know
+        // the model, any string means it does (and `kind` says whether it is a
+        // generator). Anything else is treated as unknown.
+        const mode = typeof data.mode === 'string' ? data.mode : null;
+        set.status = 200;
+        return { kind: data.kind ?? null, mode };
+      } catch (e: any) {
+        console.warn(`[models] detect failed for ${body.provider}/${body.model}: ${e?.message ?? String(e)}`);
+        set.status = 200;
+        return { kind: null, mode: null };
+      }
+    }, {
+      body: t.Object({
+        provider: t.String(),
+        model: t.String(),
+        base_url: t.Optional(t.Nullable(t.String())),
+      })
+    })
 
     // GET single model
     .get('/:name', ({ params, set }) => {
@@ -51,6 +103,7 @@ export default function modelsRoutes(container: AppContainer) {
           api_key_name: t.Optional(t.String()),
           temperature: t.Optional(t.Number()),
           base_url: t.Optional(t.String()),
+          kind: t.Optional(modelKindSchema),
           capabilities: t.Optional(capabilitiesSchema),
           request_body: t.Optional(t.Any()),
         })
@@ -84,6 +137,7 @@ export default function modelsRoutes(container: AppContainer) {
         api_key_name: t.Optional(t.Nullable(t.String())),
         temperature: t.Optional(t.Nullable(t.Number())),
         base_url: t.Optional(t.Nullable(t.String())),
+        kind: t.Optional(t.Nullable(modelKindSchema)),
         capabilities: t.Optional(capabilitiesSchema),
         request_body: t.Optional(t.Nullable(t.Any())),
       })
