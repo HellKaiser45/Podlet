@@ -1,7 +1,7 @@
 import { splitProps, type JSX } from 'solid-js';
-import { RESOURCE_TYPES, typeColorClass, type ResourceType } from './resource-types';
+import { typeColorClass, type ResourceType } from './resource-types';
 
-export { RESOURCE_TYPES, typeColorClass };
+export { typeColorClass };
 export type { ResourceType };
 
 export type IconProps = JSX.SvgSVGAttributes<SVGSVGElement> & { class?: string };

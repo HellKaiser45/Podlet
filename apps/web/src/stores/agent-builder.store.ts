@@ -66,11 +66,32 @@ export interface SkillInfo {
 
 // ─── API Functions ────────────────────────────────────────────────────────────
 
+const AGENT_STRING_FIELDS = ["agentId", "model", "system_prompt"] as const;
+const AGENT_LIST_FIELDS = ["mcps", "skills", "subAgents"] as const;
+
+/**
+ * Eden types the body as whatever the route declares, so the map is only
+ * trusted once every entry carries the fields the store reads off it.
+ */
+function isAgentMap(value: unknown): value is Record<string, Agent> {
+  if (value === null || typeof value !== "object" || Array.isArray(value)) {
+    return false;
+  }
+  return Object.values(value).every((entry) => {
+    if (entry === null || typeof entry !== "object") return false;
+    const candidate = entry as Record<keyof Agent, unknown>;
+    return (
+      AGENT_STRING_FIELDS.every((key) => typeof candidate[key] === "string") &&
+      AGENT_LIST_FIELDS.every((key) => Array.isArray(candidate[key]))
+    );
+  });
+}
+
 async function fetchAgents(): Promise<Record<string, Agent>> {
   try {
     const { data, error } = await api.agents.all.get();
     if (error) return {};
-    return data as unknown as Record<string, Agent>;
+    return isAgentMap(data) ? data : {};
   } catch {
     return {};
   }
@@ -140,17 +161,17 @@ export function otherAgents(): Agent[] {
 
 let debounceTimer: ReturnType<typeof setTimeout> | null = null;
 
-/**
- * Agents, plus the resources the agent editor reads (models, MCPs, skills and
- * system prompts). The resources themselves live in the resources and models
- * stores.
- */
 /** Reloads only the agents; the resource stores are left untouched. */
 export async function loadAgents(): Promise<void> {
   const a = await fetchAgents();
   setAgents(a);
 }
 
+/**
+ * Agents, plus the resources the agent editor reads (models, MCPs, skills and
+ * system prompts). The resources themselves live in the resources and models
+ * stores.
+ */
 export async function loadAll(): Promise<void> {
   await loadAgents();
   await Promise.all([loadModels(), loadMcps(), loadSkills(), loadPrompts()]);

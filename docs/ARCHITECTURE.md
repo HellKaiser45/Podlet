@@ -298,13 +298,13 @@ A Linux LSM applied by a short-lived helper process, which then `execvp`s the re
 
 #### How to verify the jail
 
-`scripts/verify-jail.ts` is the verification harness: it applies the **production** `applyLandlock` (imported from `system/landlock.ts`, same ruleset shell tools get), then runs probes for reads and writes both inside and outside the allowlist and exits non-zero on any deviation. It must run in the container:
+`scripts/verify-jail.ts` is the verification harness: it applies the **production** `applyLandlock` (imported from `system/landlock.ts`, same ruleset shell tools get), then runs probes for reads and writes both inside and outside the allowlist and exits non-zero on any deviation. It **must run as a non-root user**: the denied-read probes use the caller's own home directory as the forbidden target, so as root they would hit a path the process already owns and prove nothing. Run it through the container:
 
 ```bash
 docker compose run --rm gateway bun run scripts/verify-jail.ts /app/workspace
 ```
 
-Expected: `landlock ABI <n>` and every probe PASS — `/root/.ssh/id_rsa`, `/root/.bashrc`, `readdir /root`, `/proc/self/environ` denied; `/etc/passwd`, `/usr/lib`, `/dev/urandom` and run-root files allowed; writes to `/tmp` and `/root` denied; writes inside the run root allowed.
+Expected: `landlock ABI <n>` and every probe PASS — the canary file in the caller's home directory, `readdir` of the home directory and `/proc/self/environ` denied; `/etc/passwd`, `/usr/lib`, `/dev/urandom` and run-root files allowed; writes to `/tmp` and to the home directory denied; writes inside the run root allowed. The script creates the canary before jailing itself and refuses to run as root, since `/root`-based probes pass on file ownership alone and would prove nothing about Landlock.
 
 **Status: the Docker build itself is unverified.** No build of the image has been run and confirmed from this repo state, so do not describe the jail as "verified in Docker" — the honest claim is that the harness exists and is the way to verify. Any change to `landlock.ts`, `jail_launcher.ts`, or the Dockerfile is unverified until that command passes inside a built image.
 

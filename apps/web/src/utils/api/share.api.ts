@@ -2,21 +2,20 @@
  * The single canonical Eden Treaty client for the web app.
  *
  * No other module may construct its own `appbase` client — import `api` from
- * here instead. The empty-string env URL case is deliberately handled in this
- * file: `vite.config.ts` defines it as a literal `""`, and
+ * here instead. The missing/empty env URL case is deliberately handled in this
+ * file: `vite.config.ts` defines `VITE_API_URL` as a literal `""`, and
  * Eden cannot accept a relative base URL (it prepends `https://`, yielding an
- * unparseable `https:///api/...`), so the browser's own origin is used.
+ * unparseable `https:///api/...`), so the browser's own origin is used. There
+ * is no `localhost` fallback: a defaulted dev origin would point at the wrong
+ * backend in every deployed build.
  */
 import { appbase } from "@podlet/api-client";
 
+export const BASE_URL = (() => {
+  const envUrl = import.meta.env.VITE_API_URL;
+  // Absent or empty (`""` from define) both mean "same origin as the app".
+  if (!envUrl) return window.location.origin;
+  return envUrl;
+})();
 
-export const BASE_URL = typeof window !== 'undefined'
-  ? (() => {
-      const envUrl = import.meta.env.VITE_API_URL;
-      if (envUrl === '') return window.location.origin;
-      return envUrl ?? 'http://localhost:3000';
-    })()
-  : (process.env.API_URL ?? 'http://localhost:3000');
-
-export const api = appbase(BASE_URL).api
-
+export const api = appbase(BASE_URL).api;

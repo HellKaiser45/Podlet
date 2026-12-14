@@ -8,16 +8,10 @@ import { api } from "../utils/api/share.api";
 // parsing branches actually accept). The web app keeps no copy of its own: it
 // fetches them once and validates against whatever the gateway reports.
 
-export interface FileLimits {
-  maxBytes: number;
-  categories: {
-    text: { maxBytes: number; extensions: string; policy: string };
-    document: { maxBytes: number; extensions: string[] };
-    pdf: { maxBytes: number };
-    image: { maxBytes: number; mimes: string[] };
-  };
-  maxBytesDefault: number;
-}
+/** The gateway's own shape, straight off the Eden route: no local copy to drift. */
+export type FileLimits = NonNullable<
+  Awaited<ReturnType<typeof api.files.limits.get>>["data"]
+>;
 
 const [fileLimits, setFileLimits] = createSignal<FileLimits | null>(null);
 const [attachmentError, setAttachmentError] = createSignal<string | null>(null);
@@ -30,7 +24,7 @@ async function fetchFileLimits(): Promise<FileLimits> {
     const status = error && typeof error.status === "number" ? error.status : 0;
     throw new Error(`Could not load upload limits from the gateway (HTTP ${status})`);
   }
-  return data as unknown as FileLimits;
+  return data;
 }
 
 /**

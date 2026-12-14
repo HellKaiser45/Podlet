@@ -172,6 +172,7 @@ export type LandlockStatus = LandlockApplied | LandlockUnavailable;
  *
  * `/proc` and the rest of `/dev` are NOT allowlisted for that reason.
  */
+// `/tmp` stays readable, so a jailed shell can read other processes' temp files in the container.
 export const DEFAULT_READ_DIRS: readonly string[] = ['/usr', '/lib', '/lib64', '/bin', '/sbin', '/etc', '/tmp'];
 
 /**

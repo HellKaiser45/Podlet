@@ -14,22 +14,22 @@ import { join } from "node:path";
 // gitignore matches are treated as noise for the CONTEXT tree but stay visible
 // in the UI (the user may well have committed an `.out/`).
 
-export const NOISE_DIRS = new Set([
+const NOISE_DIRS = new Set([
   ".git", ".svn", ".hg", "node_modules", ".pnp", ".yarn", ".yarn-cache",
   "__pycache__", ".mypy_cache", ".ruff_cache", ".pytest_cache", ".tox",
   ".venv", "venv", ".idea", ".vscode", ".fleet", ".cache",
   ".turbo", ".gradle", ".mvn",
 ]);
 
-export const HEAVY_DIRS = new Set([
+const HEAVY_DIRS = new Set([
   "dist", "build", "out", ".out", "target", ".next", ".nuxt",
   ".svelte-kit", "CMakeFiles", "CMakeFiles-*", "x64", "x86",
   "cmake-build-debug", "cmake-build-release",
 ]);
 
-export const NOISE_EXTS = new Set([".min.js", ".min.css", ".map", ".lock", ".log", ".pyc", ".ds_store"]);
+const NOISE_EXTS = new Set([".min.js", ".min.css", ".map", ".lock", ".log", ".pyc", ".ds_store"]);
 
-export type EntryClass = "noise" | "heavy" | "normal";
+type EntryClass = "noise" | "heavy" | "normal";
 
 /**
  * `HEAVY_DIRS` holds a few prefix families (`CMakeFiles-*`) alongside plain
