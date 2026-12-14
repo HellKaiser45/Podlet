@@ -30,6 +30,12 @@ export const RunAgentInputSchema = t.Object({
   references: t.Optional(t.Array(t.String())),
   agentId: t.String(),
   decision: t.Optional(t.Record(t.String(), UserDecisionSchema)),
+  generation: t.Optional(t.Object({
+    size: t.Optional(t.String()),
+    seconds: t.Optional(t.Number()),
+    count: t.Optional(t.Number()),
+    voice: t.Optional(t.String()),
+  })),
 })
 
 // - - - - - - - 
@@ -120,10 +126,32 @@ export interface RunAgentInput {
   parentRunId?: string
   message: ChatCompletionUserMessageParam
   attachmentIds?: string[]
-  /** Virtual paths (`artifacts/...`) of images in this run used as generation input. */
+  /**
+   * Virtual paths (`artifacts/...`) of images in this run used as generation
+   * input. Set by the API route from the user's own turn, and also set by a
+   * parent agent (`agents-as-tools`) that names the images its generator child
+   * should work on.
+   */
   references?: string[]
+  /**
+   * Virtual paths of audio files (voice track) used as input for a video
+   * generation. Set by a parent agent or taken from audio attachments.
+   */
+  audioReferences?: string[]
   agentId: string
   decision?: Record<string, UserDecision>
+  /**
+   * Per-call generation overrides for an agent whose model has a generator
+   * `kind` (image / video / speech). Each field beats the agent's own default
+   * (`Agent.generation`); an absent field leaves the agent default, then the
+   * model's `request_body` / provider default, in charge.
+   */
+  generation?: {
+    size?: string
+    seconds?: number
+    count?: number
+    voice?: string
+  }
 }
 
 //====================================================================================
@@ -257,7 +285,10 @@ export interface Agent {
 /** Size / duration / voice requested when a generator model runs. */
 export interface AgentGeneration {
   size?: string;
-  seconds?: string;
+  /** Duration in seconds as an integer. Older agents still store a string. */
+  seconds?: number;
+  /** How many images to render (image kind only, integer >= 1). */
+  count?: number;
   voice?: string;
 }
 

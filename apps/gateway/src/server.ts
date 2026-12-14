@@ -29,6 +29,7 @@ export function chatRoutes(container: AppContainer) {
         references: body.references,
         agentId: body.agentId,
         decision: body.decision,
+        generation: body.generation,
       } satisfies RunAgentInput
 
       if (container.eventManager[body.runId]) {

@@ -9,6 +9,8 @@ import { clearReferences, referencePaths } from "./artifacts.store";
 import type { GeneratedArtifact, MessageWithArtifacts } from "../types/artifacts";
 import { CANCELLED_ARTIFACT_ERROR } from "../types/artifacts";
 import { selectedAgent } from "./chatInput.store";
+import { clearOverrides, isOverridden, overrides } from "./generation.store";
+import type { GenerationOverrides } from "../types/generation";
 import { revalidate } from "@solidjs/router";
 
 export const [runId, setRunId] = createSignal<string>();
@@ -404,6 +406,36 @@ export function stopStream() {
   setState({ status: 'idle' });
 }
 
+/**
+ * Reads the active agent's per-message overrides and builds the wire
+ * `generation` object, keeping only valid fields: `seconds`/`count` must be
+ * finite integers >= 1, strings are trimmed and dropped when empty. Returns
+ * null when nothing valid remains so the POST body is left unchanged.
+ */
+function buildGenerationOverrides(): GenerationOverrides | null {
+  const raw = overrides();
+  const gen: GenerationOverrides = {};
+
+  if (isOverridden("seconds")) {
+    const n = Number(raw.seconds);
+    if (Number.isInteger(n) && n >= 1) gen.seconds = n;
+  }
+  if (isOverridden("count")) {
+    const n = Number(raw.count);
+    if (Number.isInteger(n) && n >= 1) gen.count = n;
+  }
+  if (isOverridden("size")) {
+    const s = raw.size?.trim();
+    if (s) gen.size = s;
+  }
+  if (isOverridden("voice")) {
+    const s = raw.voice?.trim();
+    if (s) gen.voice = s;
+  }
+
+  return Object.keys(gen).length > 0 ? gen : null;
+}
+
 export function callstreamandhandleevents(message: string) {
   setState({ status: 'running' })
 
@@ -465,14 +497,24 @@ export function callstreamandhandleevents(message: string) {
       const referencesForTurn = referencePaths();
       clearReferences();
 
-      api.chat.post({
+      // Per-message generation overrides are read once and consumed below.
+      const generation = buildGenerationOverrides();
+
+      const postPromise = api.chat.post({
         message: { role: 'user', content: message || '(attached files)' },
         runId: id,
         threadId: 'frontend-dev-1',
         agentId: agent,
         attachmentIds: uploadData.map((file) => file.id),
         references: referencesForTurn.length > 0 ? referencesForTurn : undefined,
-      }, { fetch: { signal: abortController.signal } }).then(({ data, error }: { data: any; error: any }) => {
+        ...(generation ? { generation } : {}),
+      } as unknown as Parameters<typeof api.chat.post>[0], { fetch: { signal: abortController.signal } });
+
+      // One-message only: drop the overrides for this agent as soon as the
+      // request is issued, alongside clearReferences().
+      clearOverrides();
+
+      postPromise.then(({ data, error }: { data: any; error: any }) => {
         if (error) {
           console.error('Chat post failed', error);
           setState({ status: 'idle' });

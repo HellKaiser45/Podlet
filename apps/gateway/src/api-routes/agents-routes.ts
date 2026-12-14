@@ -12,7 +12,8 @@ const AgentThinkingSchema = t.Optional(t.Union([
 
 const AgentGenerationFields = {
   size: t.Optional(t.String()),
-  seconds: t.Optional(t.String()),
+  seconds: t.Optional(t.Number()),
+  count: t.Optional(t.Number()),
   voice: t.Optional(t.String()),
 };
 

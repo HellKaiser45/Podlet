@@ -1,8 +1,10 @@
 import { rename } from 'node:fs/promises';
+import { basename } from 'node:path';
 import { randomUUIDv7 } from 'bun';
 import { EventType } from '@ag-ui/core';
 import {
   Agent,
+  AgentGeneration,
   AgentState,
   CustomBaseEvent,
   ExecutionContext,
@@ -54,6 +56,13 @@ const MIME_EXT: Record<string, string> = {
 };
 
 const IMAGE_EXT = /\.(png|jpe?g|webp|gif|bmp|svg)$/i;
+const AUDIO_EXT = /\.(mp3|wav|ogg|m4a|flac)$/i;
+
+/**
+ * A virtual path to a generated or workspace image mentioned in a prompt, e.g.
+ * "animate artifacts/generated/image-123.png".
+ */
+const PROMPT_IMAGE_PATH = /(?:artifacts|workspace|files)\/[\w./-]+\.(?:png|jpe?g|webp|gif|bmp)/gi;
 
 function customEvent(agentId: string, name: string, data: Record<string, unknown>): CustomBaseEvent {
   return { AgentId: agentId, type: 'CUSTOM', name, data } as unknown as CustomBaseEvent;
@@ -99,12 +108,61 @@ function isImagePath(vfs: VirtualFileSystem, vpath: string): boolean {
   return IMAGE_EXT.test(vpath);
 }
 
-/** Absolute local paths of the images that actually exist; the rest are skipped. */
-async function resolveReferences(vfs: VirtualFileSystem, vpaths: string[]): Promise<string[]> {
-  const references: string[] = [];
+/** True when the virtual path holds audio, by mime type or by extension. */
+function isAudioPath(vfs: VirtualFileSystem, vpath: string): boolean {
+  try {
+    const file = vfs.getFile(vpath);
+    if (typeof file.type === 'string' && file.type.startsWith('audio/')) return true;
+  } catch {
+    return false;
+  }
+  return AUDIO_EXT.test(vpath);
+}
+
+/** Virtual image paths mentioned in a prompt, deduplicated (extension-insensitive). */
+function promptImagePaths(text: string): string[] {
+  const seen = new Set<string>();
+  const paths: string[] = [];
+  for (const match of text.matchAll(PROMPT_IMAGE_PATH)) {
+    const vpath = match[0];
+    const key = vpath.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    paths.push(vpath);
+  }
+  return paths;
+}
+
+/** Drop empty / non-string / repeated entries, keeping the first occurrence. */
+function dedupeVpaths(vpaths: readonly unknown[]): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
   for (const vpath of vpaths) {
-    if (typeof vpath !== 'string' || vpath.length === 0) continue;
-    if (!isImagePath(vfs, vpath)) continue;
+    if (typeof vpath !== 'string') continue;
+    const trimmed = vpath.trim();
+    if (trimmed.length === 0) continue;
+    if (seen.has(trimmed)) continue;
+    seen.add(trimmed);
+    out.push(trimmed);
+  }
+  return out;
+}
+
+/**
+ * Absolute local paths of the files that exist and pass `accept`; the rest are
+ * skipped silently when they are the wrong kind, with a warning when they are
+ * the right kind but missing.
+ */
+async function resolveFiles(
+  vfs: VirtualFileSystem,
+  vpaths: string[],
+  accept: (vfs: VirtualFileSystem, vpath: string) => boolean,
+): Promise<string[]> {
+  const resolved: string[] = [];
+  const seen = new Set<string>();
+
+  for (const vpath of vpaths) {
+    if (!accept(vfs, vpath)) continue;
 
     try {
       const absolute = vfs.resolveVirtual(vpath);
@@ -112,12 +170,103 @@ async function resolveReferences(vfs: VirtualFileSystem, vpaths: string[]): Prom
         console.warn(`[generation] reference ${vpath} does not exist — skipped`);
         continue;
       }
-      references.push(absolute);
+      if (seen.has(absolute)) continue;
+      seen.add(absolute);
+      resolved.push(absolute);
     } catch (err) {
       console.warn(`[generation] reference ${vpath} could not be resolved — skipped:`, err);
     }
   }
-  return references;
+  return resolved;
+}
+
+/** Absolute local paths of the images that actually exist; the rest are skipped. */
+async function resolveReferences(vfs: VirtualFileSystem, vpaths: string[]): Promise<string[]> {
+  return resolveFiles(vfs, vpaths, isImagePath);
+}
+
+/** Absolute local paths of the audio files that actually exist. */
+async function resolveAudioReferences(vfs: VirtualFileSystem, vpaths: string[]): Promise<string[]> {
+  return resolveFiles(vfs, vpaths, isAudioPath);
+}
+
+/**
+ * An optional integer request field. Agents saved before the numeric contract
+ * still store strings ("5"), so a string is coerced first; anything that is not
+ * a finite integer at or above `min` is dropped.
+ */
+function optionalInteger(value: unknown, min: number): number | null {
+  if (value === undefined || value === null || value === '') return null;
+  const n = typeof value === 'number' ? value : Number(value);
+  if (!Number.isFinite(n) || !Number.isInteger(n) || n < min) return null;
+  return n;
+}
+
+/** A non-blank string, or null. */
+function nonEmptyString(value: unknown): string | null {
+  if (typeof value !== 'string') return null;
+  return value.trim().length > 0 ? value : null;
+}
+
+/** True when the caller actually supplied a value for the field. */
+function isSupplier(value: unknown): boolean {
+  return value !== undefined && value !== null && value !== '';
+}
+
+/**
+ * An integer request field: the per-call value wins, an invalid per-call value
+ * is dropped with a warning and lets the agent default apply, and an absent
+ * value leaves the field out entirely so the provider default is used.
+ */
+function pickInteger(name: string, request: unknown, fallback: unknown, min: number): number | null {
+  const fromRequest = optionalInteger(request, min);
+  if (fromRequest !== null) return fromRequest;
+  if (isSupplier(request)) {
+    console.warn(
+      `[generation] per-request ${name} ${JSON.stringify(request)} is not a whole number >= ${min} — ignored`,
+    );
+  }
+  return optionalInteger(fallback, min);
+}
+
+/**
+ * The generation options to send for one run of a generator agent: each field
+ * comes from the per-call request first, then the agent's stored default, and
+ * is left out when neither has one (the Python side then falls back to the
+ * model's `request_body` / the provider default).
+ *
+ * Only the options a kind understands are emitted: `size` + `seconds` for
+ * video, `size` + `count` for image, `voice` for speech.
+ */
+export function resolveGenerationOptions(
+  kind: ModelKind,
+  request?: AgentGeneration,
+  defaults?: AgentGeneration,
+): Record<string, unknown> {
+  const resolved: Record<string, unknown> = {};
+
+  const wantsSize = kind === 'image' || kind === 'video';
+  if (wantsSize) {
+    const size = nonEmptyString(request?.size) ?? nonEmptyString(defaults?.size);
+    if (size !== null) resolved.size = size;
+  }
+
+  if (kind === 'video') {
+    const seconds = pickInteger('seconds', request?.seconds, defaults?.seconds, 1);
+    if (seconds !== null) resolved.seconds = seconds;
+  }
+
+  if (kind === 'image') {
+    const count = pickInteger('count', request?.count, defaults?.count, 1);
+    if (count !== null) resolved.count = count;
+  }
+
+  if (kind === 'speech') {
+    const voice = nonEmptyString(request?.voice) ?? nonEmptyString(defaults?.voice);
+    if (voice !== null) resolved.voice = voice;
+  }
+
+  return resolved;
 }
 
 /**
@@ -146,7 +295,8 @@ export async function runGeneration(options: GenerationRunnerOptions): Promise<v
     return;
   }
 
-  const prompt = `${agentDef.system_prompt}\n\n${lastUserText(context)}`;
+  const userText = lastUserText(context);
+  const prompt = `${agentDef.system_prompt}\n\n${userText}`;
 
   const artifact: GeneratedArtifact = {
     id: randomUUIDv7(),
@@ -170,6 +320,8 @@ export async function runGeneration(options: GenerationRunnerOptions): Promise<v
   };
 
   let outPath = '';
+  /** The path we asked the route to write, before any rename. */
+  let requestedOutPath = '';
   let vpath = '';
 
   try {
@@ -180,19 +332,34 @@ export async function runGeneration(options: GenerationRunnerOptions): Promise<v
     const ext = KIND_EXT[kind];
     vpath = `artifacts/generated/${kind}-${Date.now()}.${ext}`;
     outPath = vfs.resolveVirtual(vpath);
+    requestedOutPath = outPath;
     artifact.path = vpath;
 
     // `{ ...artifact }`: the event stream serialises at yield time, so the live
     // object would be seen with its later state (a STARTED event as `done`).
     emit(customEvent(agentDef.agentId, 'GENERATION_STARTED', { messageId, artifact: { ...artifact } }));
 
-    const candidates = [
+    // Explicit `references` (a parent agent naming the image to animate), then
+    // image paths the task text names, then the turn's own attachments. A
+    // sub-agent's `context.input` is the parent's input, so the explicit list
+    // is whatever the parent tool call put there.
+    const candidates = dedupeVpaths([
       ...(context.input.references ?? []),
+      ...promptImagePaths(userText),
       ...(context.input.attachmentIds ?? []),
-    ];
+    ]);
     let references = await resolveReferences(vfs, candidates);
     if (kind === 'video') references = references.slice(0, 1);
     else if (kind === 'speech') references = [];
+
+    let audioReferences: string[] = [];
+    if (kind === 'video') {
+      const audioCandidates = dedupeVpaths([
+        ...(context.input.audioReferences ?? []),
+        ...(context.input.attachmentIds ?? []),
+      ]);
+      audioReferences = (await resolveAudioReferences(vfs, audioCandidates)).slice(0, 1);
+    }
 
     const requestBody: Record<string, unknown> = {
       kind,
@@ -206,11 +373,12 @@ export async function runGeneration(options: GenerationRunnerOptions): Promise<v
     if (model.api_key_name) requestBody.api_key_name = model.api_key_name;
     if (model.base_url) requestBody.base_url = model.base_url;
     if (model.request_body) requestBody.request_body = model.request_body;
+    if (audioReferences.length > 0) requestBody.audio_references = audioReferences;
 
-    const generation = agentDef.generation;
-    if (generation?.size) requestBody.size = generation.size;
-    if (generation?.seconds) requestBody.seconds = generation.seconds;
-    if (generation?.voice) requestBody.voice = generation.voice;
+    Object.assign(
+      requestBody,
+      resolveGenerationOptions(kind, context.input.generation, agentDef.generation),
+    );
 
     const url = container.initConfig.llmApiUrl.replace(/\/$/, '') + '/generate/stream';
 
@@ -235,7 +403,12 @@ export async function runGeneration(options: GenerationRunnerOptions): Promise<v
     }
 
     let failure: string | null = null;
-    let doneFrame: { mime: string | null; bytes: number | null } | null = null;
+    let doneFrame: {
+      path: string | null;
+      paths: string[];
+      mime: string | null;
+      bytes: number | null;
+    } | null = null;
     let cancelled = false;
 
     const handleFrame = (raw: string): void => {
@@ -268,6 +441,10 @@ export async function runGeneration(options: GenerationRunnerOptions): Promise<v
 
       if (frame.type === 'done') {
         doneFrame = {
+          path: typeof frame.path === 'string' ? frame.path : null,
+          paths: Array.isArray(frame.paths)
+            ? frame.paths.filter((p): p is string => typeof p === 'string' && p.length > 0)
+            : [],
           mime: typeof frame.mime === 'string' ? frame.mime : null,
           bytes: typeof frame.bytes === 'number' ? frame.bytes : null,
         };
@@ -327,7 +504,12 @@ export async function runGeneration(options: GenerationRunnerOptions): Promise<v
 
     // The route wrote the file; adopt the extension its mime implies when it
     // differs from the one we asked for (png asked, jpeg rendered).
-    const done = doneFrame as { mime: string | null; bytes: number | null };
+    const done = doneFrame as {
+      path: string | null;
+      paths: string[];
+      mime: string | null;
+      bytes: number | null;
+    };
     const mime = done.mime;
     const canonical = mime ? MIME_EXT[mime] : undefined;
     const currentExt = vpath.split('.').pop() ?? '';
@@ -342,19 +524,43 @@ export async function runGeneration(options: GenerationRunnerOptions): Promise<v
       }
     }
 
-    artifact.path = vpath;
+    // One artifact per written output. The frame's `paths` wins; a single
+    // output without `paths` keeps the old behaviour and stays at `out_path`.
+    const directory = vpath.slice(0, vpath.lastIndexOf('/'));
+    const absolutePaths = (done.paths.length > 0 ? done.paths : [requestedOutPath])
+      .map((absolute) => (absolute === requestedOutPath ? outPath : absolute));
+    const writtenVpaths = absolutePaths.map(
+      (absolute) => `${directory}/${basename(absolute.replace(/\/+$/, ''))}`,
+    );
+
+    artifact.path = writtenVpaths[0] ?? vpath;
     artifact.mime = mime;
     artifact.bytes = done.bytes;
     artifact.status = 'done';
     artifact.error = null;
 
-    emit(customEvent(agentDef.agentId, 'GENERATION_FINISHED', { messageId, artifact: { ...artifact } }));
+    const artifacts: GeneratedArtifact[] = [artifact];
+    for (let i = 1; i < writtenVpaths.length; i++) {
+      artifacts.push({
+        ...artifact,
+        id: randomUUIDv7(),
+        path: writtenVpaths[i]!,
+        bytes: null,
+      });
+    }
 
-    const fallback = `Generated ${kind}: ${vpath}`;
+    emit(customEvent(agentDef.agentId, 'GENERATION_FINISHED', {
+      messageId,
+      // The first artifact stays at `artifact` so the web app is unchanged.
+      artifact: { ...artifact },
+      artifacts: artifacts.map((entry) => ({ ...entry })),
+    }));
+
+    const fallback = `Generated ${kind}: ${writtenVpaths.join(', ')}`;
     const assistantMessage = {
       role: 'assistant',
       content: fallback,
-      artifacts: [artifact],
+      artifacts,
     } as unknown as LiteLLMMessage;
     context.frame.history.push(assistantMessage);
 

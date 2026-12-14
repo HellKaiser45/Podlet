@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { VirtualFileSystem } from '../src/system/sandbox';
 import { runGeneration } from '../src/agent-loop/generation-runner';
 import { hydrateArtifactHistory } from '../src/system/artifact-hydrate';
+import { AgentToolManager } from '../src/tools/agents-as-tools';
 import {
   Agent,
   AgentState,
@@ -312,6 +313,490 @@ describe('runGeneration', () => {
 
     expect(context.currentState).toBe(AgentState.COMPLETED);
     expect(stream.names()).not.toContain('GENERATION_PROGRESS');
+  });
+
+  test('an image path named in the task text becomes a reference', async () => {
+    await Bun.write(vfs.resolveVirtual('artifacts/generated/image-1.png'), IMAGE_BYTES);
+
+    const { context, container, agentDef } = makeHarness({
+      history: [{ role: 'user', content: 'animate artifacts/generated/image-1.png into a loop' } as any],
+    });
+    const { fetchImpl, requests } = makeFetch({
+      writeBytes: IMAGE_BYTES,
+      frames: [JSON.stringify({ type: 'done', path: 'ignored', mime: 'image/png', bytes: 4 })],
+    });
+
+    await runGeneration({
+      container,
+      agentDef,
+      context,
+      vfs,
+      emit: (event) => stream.push(event),
+      transition: (state) => { context.currentState = state; },
+      fetchImpl,
+    });
+
+    expect(requests[0]!.body.references).toEqual([vfs.resolveVirtual('artifacts/generated/image-1.png')]);
+    // The path token is not stripped from the prompt.
+    expect(requests[0]!.body.prompt).toContain('artifacts/generated/image-1.png');
+  });
+
+  test('a path in the task text that does not exist is skipped', async () => {
+    const { context, container, agentDef } = makeHarness({
+      history: [{ role: 'user', content: 'animate artifacts/generated/missing.png' } as any],
+    });
+    const { fetchImpl, requests } = makeFetch({
+      writeBytes: IMAGE_BYTES,
+      frames: [JSON.stringify({ type: 'done', path: 'ignored', mime: 'image/png', bytes: 4 })],
+    });
+
+    await runGeneration({
+      container,
+      agentDef,
+      context,
+      vfs,
+      emit: (event) => stream.push(event),
+      transition: (state) => { context.currentState = state; },
+      fetchImpl,
+    });
+
+    expect(requests[0]!.body.references).toEqual([]);
+  });
+
+  test('explicit references come first, then task-text paths, then attachments', async () => {
+    await Bun.write(vfs.resolveVirtual('artifacts/a.png'), IMAGE_BYTES);
+    await Bun.write(vfs.resolveVirtual('workspace/b.png'), IMAGE_BYTES);
+
+    const { context, container, agentDef } = makeHarness({
+      history: [{ role: 'user', content: 'use artifacts/a.png' } as any],
+      input: { references: ['workspace/b.png'], attachmentIds: ['artifacts/a.png'] },
+    });
+    const { fetchImpl, requests } = makeFetch({
+      writeBytes: IMAGE_BYTES,
+      frames: [JSON.stringify({ type: 'done', path: 'ignored', mime: 'image/png', bytes: 4 })],
+    });
+
+    await runGeneration({
+      container,
+      agentDef,
+      context,
+      vfs,
+      emit: (event) => stream.push(event),
+      transition: (state) => { context.currentState = state; },
+      fetchImpl,
+    });
+
+    expect(requests[0]!.body.references).toEqual([
+      vfs.resolveVirtual('workspace/b.png'),
+      vfs.resolveVirtual('artifacts/a.png'),
+    ]);
+  });
+
+  test('a legacy string seconds "5" is sent as the number 5', async () => {
+    const agent: Agent = { ...AGENT, generation: { seconds: '5' as unknown as number } };
+    // `seconds` is a video option, so the legacy string is checked on a video model.
+    const { context, container, agentDef } = makeHarness({
+      agent,
+      models: { 'imager-model': { provider: 'acme', model: 'video-1', kind: 'video' } },
+    });
+    const { fetchImpl, requests } = makeFetch({
+      writeBytes: IMAGE_BYTES,
+      frames: [JSON.stringify({ type: 'done', path: 'ignored', mime: 'image/png', bytes: 4 })],
+    });
+
+    await runGeneration({
+      container,
+      agentDef,
+      context,
+      vfs,
+      emit: (event) => stream.push(event),
+      transition: (state) => { context.currentState = state; },
+      fetchImpl,
+    });
+
+    expect(requests[0]!.body.seconds).toBe(5);
+  });
+
+  test('a fractional seconds value is not sent', async () => {
+    const agent: Agent = { ...AGENT, generation: { seconds: 5.5 } };
+    const { context, container, agentDef } = makeHarness({ agent });
+    const { fetchImpl, requests } = makeFetch({
+      writeBytes: IMAGE_BYTES,
+      frames: [JSON.stringify({ type: 'done', path: 'ignored', mime: 'image/png', bytes: 4 })],
+    });
+
+    await runGeneration({
+      container,
+      agentDef,
+      context,
+      vfs,
+      emit: (event) => stream.push(event),
+      transition: (state) => { context.currentState = state; },
+      fetchImpl,
+    });
+
+    expect('seconds' in requests[0]!.body).toBe(false);
+  });
+
+  test('count is sent for an image and never for a video', async () => {
+    const imageAgent: Agent = { ...AGENT, generation: { count: 3 } };
+    const image = makeHarness({ agent: imageAgent });
+    const imageFetch = makeFetch({
+      writeBytes: IMAGE_BYTES,
+      frames: [JSON.stringify({ type: 'done', path: 'ignored', mime: 'image/png', bytes: 4 })],
+    });
+
+    await runGeneration({
+      container: image.container,
+      agentDef: image.agentDef,
+      context: image.context,
+      vfs,
+      emit: (event) => stream.push(event),
+      transition: (state) => { image.context.currentState = state; },
+      fetchImpl: imageFetch.fetchImpl,
+    });
+
+    expect(imageFetch.requests[0]!.body.count).toBe(3);
+
+    const videoAgent: Agent = { ...AGENT, agentId: 'filmer', model: 'filmer-model', generation: { count: 3 } };
+    const video = makeHarness({
+      agent: videoAgent,
+      models: { 'filmer-model': { provider: 'acme', model: 'video-1', kind: 'video' } },
+    });
+    const videoFetch = makeFetch({
+      writeBytes: IMAGE_BYTES,
+      frames: [JSON.stringify({ type: 'done', path: 'ignored', mime: 'video/mp4', bytes: 4 })],
+    });
+
+    await runGeneration({
+      container: video.container,
+      agentDef: video.agentDef,
+      context: video.context,
+      vfs,
+      emit: (event) => stream.push(event),
+      transition: (state) => { video.context.currentState = state; },
+      fetchImpl: videoFetch.fetchImpl,
+    });
+
+    expect('count' in videoFetch.requests[0]!.body).toBe(false);
+  });
+
+  test('a per-request seconds beats the agent default', async () => {
+    const agent: Agent = { ...AGENT, generation: { seconds: 5 } };
+    const { context, container, agentDef } = makeHarness({
+      agent,
+      models: { 'imager-model': { provider: 'acme', model: 'video-1', kind: 'video' } },
+      input: { generation: { seconds: 8 } },
+    });
+    const { fetchImpl, requests } = makeFetch({
+      writeBytes: IMAGE_BYTES,
+      frames: [JSON.stringify({ type: 'done', path: 'ignored', mime: 'video/mp4', bytes: 4 })],
+    });
+
+    await runGeneration({
+      container,
+      agentDef,
+      context,
+      vfs,
+      emit: (event) => stream.push(event),
+      transition: (state) => { context.currentState = state; },
+      fetchImpl,
+    });
+
+    expect(requests[0]!.body.seconds).toBe(8);
+  });
+
+  test('an invalid per-request seconds falls back to the agent default', async () => {
+    const agent: Agent = { ...AGENT, generation: { seconds: 6 } };
+    const { context, container, agentDef } = makeHarness({
+      agent,
+      models: { 'imager-model': { provider: 'acme', model: 'video-1', kind: 'video' } },
+      input: { generation: { seconds: 2.5 } },
+    });
+    const { fetchImpl, requests } = makeFetch({
+      writeBytes: IMAGE_BYTES,
+      frames: [JSON.stringify({ type: 'done', path: 'ignored', mime: 'video/mp4', bytes: 4 })],
+    });
+
+    await runGeneration({
+      container,
+      agentDef,
+      context,
+      vfs,
+      emit: (event) => stream.push(event),
+      transition: (state) => { context.currentState = state; },
+      fetchImpl,
+    });
+
+    expect(requests[0]!.body.seconds).toBe(6);
+  });
+
+  test('neither a per-request nor an agent default sends no option at all', async () => {
+    const video = makeHarness({
+      models: { 'imager-model': { provider: 'acme', model: 'video-1', kind: 'video' } },
+    });
+    const videoFetch = makeFetch({
+      writeBytes: IMAGE_BYTES,
+      frames: [JSON.stringify({ type: 'done', path: 'ignored', mime: 'video/mp4', bytes: 4 })],
+    });
+
+    await runGeneration({
+      container: video.container,
+      agentDef: video.agentDef,
+      context: video.context,
+      vfs,
+      emit: (event) => stream.push(event),
+      transition: (state) => { video.context.currentState = state; },
+      fetchImpl: videoFetch.fetchImpl,
+    });
+
+    expect('seconds' in videoFetch.requests[0]!.body).toBe(false);
+    expect('size' in videoFetch.requests[0]!.body).toBe(false);
+    expect('count' in videoFetch.requests[0]!.body).toBe(false);
+
+    const image = makeHarness();
+    const imageFetch = makeFetch({
+      writeBytes: IMAGE_BYTES,
+      frames: [JSON.stringify({ type: 'done', path: 'ignored', mime: 'image/png', bytes: 4 })],
+    });
+
+    await runGeneration({
+      container: image.container,
+      agentDef: image.agentDef,
+      context: image.context,
+      vfs,
+      emit: (event) => stream.push(event),
+      transition: (state) => { image.context.currentState = state; },
+      fetchImpl: imageFetch.fetchImpl,
+    });
+
+    expect('count' in imageFetch.requests[0]!.body).toBe(false);
+    expect('size' in imageFetch.requests[0]!.body).toBe(false);
+  });
+
+  test('a per-request count is sent for an image and dropped for a video', async () => {
+    const image = makeHarness({ input: { generation: { count: 4 } } });
+    const imageFetch = makeFetch({
+      writeBytes: IMAGE_BYTES,
+      frames: [JSON.stringify({ type: 'done', path: 'ignored', mime: 'image/png', bytes: 4 })],
+    });
+
+    await runGeneration({
+      container: image.container,
+      agentDef: image.agentDef,
+      context: image.context,
+      vfs,
+      emit: (event) => stream.push(event),
+      transition: (state) => { image.context.currentState = state; },
+      fetchImpl: imageFetch.fetchImpl,
+    });
+
+    expect(imageFetch.requests[0]!.body.count).toBe(4);
+
+    const video = makeHarness({
+      models: { 'imager-model': { provider: 'acme', model: 'video-1', kind: 'video' } },
+      input: { generation: { count: 4 } },
+    });
+    const videoFetch = makeFetch({
+      writeBytes: IMAGE_BYTES,
+      frames: [JSON.stringify({ type: 'done', path: 'ignored', mime: 'video/mp4', bytes: 4 })],
+    });
+
+    await runGeneration({
+      container: video.container,
+      agentDef: video.agentDef,
+      context: video.context,
+      vfs,
+      emit: (event) => stream.push(event),
+      transition: (state) => { video.context.currentState = state; },
+      fetchImpl: videoFetch.fetchImpl,
+    });
+
+    expect('count' in videoFetch.requests[0]!.body).toBe(false);
+  });
+
+  test('voice is sent for speech and never for an image', async () => {
+    const speech = makeHarness({
+      models: { 'imager-model': { provider: 'acme', model: 'speech-1', kind: 'speech' } },
+      input: { generation: { voice: 'alloy' } },
+    });
+    const speechFetch = makeFetch({
+      writeBytes: IMAGE_BYTES,
+      frames: [JSON.stringify({ type: 'done', path: 'ignored', mime: 'audio/mpeg', bytes: 4 })],
+    });
+
+    await runGeneration({
+      container: speech.container,
+      agentDef: speech.agentDef,
+      context: speech.context,
+      vfs,
+      emit: (event) => stream.push(event),
+      transition: (state) => { speech.context.currentState = state; },
+      fetchImpl: speechFetch.fetchImpl,
+    });
+
+    expect(speechFetch.requests[0]!.body.voice).toBe('alloy');
+
+    const image = makeHarness({ input: { generation: { voice: 'alloy' } } });
+    const imageFetch = makeFetch({
+      writeBytes: IMAGE_BYTES,
+      frames: [JSON.stringify({ type: 'done', path: 'ignored', mime: 'image/png', bytes: 4 })],
+    });
+
+    await runGeneration({
+      container: image.container,
+      agentDef: image.agentDef,
+      context: image.context,
+      vfs,
+      emit: (event) => stream.push(event),
+      transition: (state) => { image.context.currentState = state; },
+      fetchImpl: imageFetch.fetchImpl,
+    });
+
+    expect('voice' in imageFetch.requests[0]!.body).toBe(false);
+  });
+
+  test('an audio attachment of a video turn becomes audio_references', async () => {
+    await Bun.write(vfs.resolveVirtual('artifacts/voice.mp3'), new Uint8Array([0x49, 0x44, 0x33]));
+
+    const agent: Agent = { ...AGENT, agentId: 'filmer', model: 'filmer-model' };
+    const { context, container, agentDef } = makeHarness({
+      agent,
+      models: { 'filmer-model': { provider: 'acme', model: 'video-1', kind: 'video' } },
+      input: { attachmentIds: ['artifacts/voice.mp3'] },
+    });
+    const { fetchImpl, requests } = makeFetch({
+      writeBytes: IMAGE_BYTES,
+      frames: [JSON.stringify({ type: 'done', path: 'ignored', mime: 'video/mp4', bytes: 4 })],
+    });
+
+    await runGeneration({
+      container,
+      agentDef,
+      context,
+      vfs,
+      emit: (event) => stream.push(event),
+      transition: (state) => { context.currentState = state; },
+      fetchImpl,
+    });
+
+    expect(requests[0]!.body.audio_references).toEqual([vfs.resolveVirtual('artifacts/voice.mp3')]);
+    expect(requests[0]!.body.references).toEqual([]);
+  });
+
+  test('a done frame with three paths yields three artifacts', async () => {
+    const { context, container, agentDef } = makeHarness();
+    const { fetchImpl } = makeFetch({
+      writeBytes: IMAGE_BYTES,
+      frames: [JSON.stringify({
+        type: 'done',
+        path: '/tmp/aaa.png',
+        paths: ['/tmp/aaa.png', '/tmp/bbb.png', '/tmp/ccc.png'],
+        mime: 'image/png',
+        bytes: 4,
+      })],
+    });
+
+    await runGeneration({
+      container,
+      agentDef,
+      context,
+      vfs,
+      emit: (event) => stream.push(event),
+      transition: (state) => { context.currentState = state; },
+      fetchImpl,
+    });
+
+    const message = context.frame.history.at(-1) as any;
+    const artifacts = message.artifacts as GeneratedArtifact[];
+    expect(artifacts).toHaveLength(3);
+    expect(artifacts.map((artifact) => artifact.path.split('/').pop())).toEqual([
+      'aaa.png', 'bbb.png', 'ccc.png',
+    ]);
+    for (const artifact of artifacts) {
+      expect(artifact.status).toBe('done');
+      expect(artifact.path.startsWith('artifacts/generated/')).toBe(true);
+    }
+    expect(artifacts[0]!.bytes).toBe(4);
+    expect(artifacts[1]!.bytes).toBeNull();
+    expect(artifacts[2]!.bytes).toBeNull();
+
+    const finished = stream.events.find((event) => event.name === 'GENERATION_FINISHED');
+    expect(finished.data.artifacts).toHaveLength(3);
+    expect(finished.data.artifact.path).toBe(artifacts[0]!.path);
+
+    const chunk = stream.events.find((event) => event.type === 'TEXT_MESSAGE_CHUNK');
+    expect(chunk.delta).toBe(
+      `Generated image: ${artifacts.map((artifact) => artifact.path).join(', ')}`,
+    );
+  });
+});
+
+describe('AgentToolManager.getAgentAsToolDefinition', () => {
+  const agents: Record<string, Agent> = {
+    imager: { ...AGENT },
+    filmer: { ...AGENT, agentId: 'filmer', model: 'filmer-model' },
+    talker: { ...AGENT, agentId: 'talker', model: 'talker-model' },
+    chatter: { ...AGENT, agentId: 'chatter', model: 'chat-model' },
+  };
+  const models: Record<string, ModelConfig> = {
+    'imager-model': IMAGE_MODEL,
+    'filmer-model': { provider: 'acme', model: 'video-1', kind: 'video' },
+    'talker-model': { provider: 'acme', model: 'speech-1', kind: 'speech' },
+    'chat-model': { provider: 'acme', model: 'gpt-x' },
+  };
+
+  test('only image and video children are offered a references argument', async () => {
+    const container = {
+      agentManager: { agents },
+      modelManager: { load: (name: string) => models[name] },
+    };
+    const manager = new AgentToolManager(container as any);
+    const tools = await manager.getAgentAsToolDefinition(['imager', 'filmer', 'talker', 'chatter']);
+    const byName = new Map(tools.map((tool) => [tool.function.name, tool]));
+
+    const hasReferences = (name: string): boolean =>
+      'references' in ((byName.get(name)!.function.parameters as any).properties);
+
+    expect(hasReferences('agent_imager')).toBe(true);
+    expect(hasReferences('agent_filmer')).toBe(true);
+    expect(hasReferences('agent_talker')).toBe(false);
+    expect(hasReferences('agent_chatter')).toBe(false);
+  });
+
+  test('a child is offered only the generation options its kind understands', async () => {
+    const container = {
+      agentManager: { agents },
+      modelManager: { load: (name: string) => models[name] },
+    };
+    const manager = new AgentToolManager(container as any);
+    const tools = await manager.getAgentAsToolDefinition(['imager', 'filmer', 'talker', 'chatter']);
+    const byName = new Map(tools.map((tool) => [tool.function.name, tool]));
+    const properties = (name: string): Record<string, any> =>
+      (byName.get(name)!.function.parameters as any).properties;
+
+    const video = properties('agent_filmer');
+    expect('seconds' in video).toBe(true);
+    expect('size' in video).toBe(true);
+    expect('count' in video).toBe(false);
+    expect('voice' in video).toBe(false);
+
+    const image = properties('agent_imager');
+    expect('size' in image).toBe(true);
+    expect('count' in image).toBe(true);
+    expect('seconds' in image).toBe(false);
+    expect('voice' in image).toBe(false);
+
+    const speech = properties('agent_talker');
+    expect('voice' in speech).toBe(true);
+    expect('size' in speech).toBe(false);
+    expect('count' in speech).toBe(false);
+    expect('seconds' in speech).toBe(false);
+
+    const chat = properties('agent_chatter');
+    for (const option of ['size', 'seconds', 'count', 'voice']) {
+      expect(option in chat).toBe(false);
+    }
   });
 });
 

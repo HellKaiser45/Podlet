@@ -48,6 +48,14 @@ def _image_response(b64_json=None, url=None, output_format=None):
     return SimpleNamespace(data=[image], output_format=output_format)
 
 
+def _image_response_items(items, output_format=None):
+    """A multi-item image response; ``items`` is a list of (b64_json, url)."""
+    return SimpleNamespace(
+        data=[SimpleNamespace(b64_json=b64, url=url) for b64, url in items],
+        output_format=output_format,
+    )
+
+
 class GenerateTestsBase(unittest.TestCase):
     def setUp(self):
         self.client = _client()
@@ -531,6 +539,140 @@ class DescribeErrorTests(unittest.TestCase):
         exc.response = _Broken()
 
         self.assertEqual(core._describe_error(exc), "boom")
+
+
+class MultiOutputAndParameterTests(GenerateTestsBase):
+    def test_multiple_image_items_write_sibling_files(self):
+        payloads = [b"\x89PNGone", b"\x89PNGtwo", b"\x89PNGthree"]
+        fake = mock.AsyncMock(
+            return_value=_image_response_items(
+                [(base64.b64encode(payload).decode(), None) for payload in payloads]
+            )
+        )
+        with mock.patch.object(core.litellm, "aimage_generation", fake):
+            res = self._post()
+
+        events = _parse_sse(res.text)
+        done = [e for e in events if e != "[DONE]" and e["type"] == "done"][0]
+        self.assertEqual(len(done["paths"]), 3)
+        self.assertEqual(len(set(done["paths"])), 3)
+        self.assertEqual(done["path"], self._out())
+        self.assertEqual(done["paths"][0], self._out())
+        self.assertEqual(done["paths"][1], core._sibling_out_path(self._out(), 2))
+        self.assertEqual(done["paths"][2], core._sibling_out_path(self._out(), 3))
+        for index, expected in enumerate(payloads):
+            self.assertEqual(self._read(done["paths"][index]), expected)
+        self.assertEqual(done["bytes"], len(payloads[0]))
+
+    def test_count_is_forwarded_as_n_for_images(self):
+        fake = mock.AsyncMock(
+            return_value=_image_response(b64_json=base64.b64encode(b"J").decode())
+        )
+        with mock.patch.object(core.litellm, "aimage_generation", fake):
+            self._post(count=3)
+
+        _, kwargs = fake.await_args
+        self.assertEqual(kwargs["n"], 3)
+
+    def test_count_is_not_sent_to_edit(self):
+        edit = mock.AsyncMock(
+            return_value=_image_response(b64_json=base64.b64encode(b"J").decode())
+        )
+        with mock.patch.object(core.litellm, "aimage_edit", edit):
+            self._post(references=[self._out("ref.png")], count=2)
+
+        _, kwargs = edit.await_args
+        self.assertNotIn("n", kwargs)
+
+
+class SecondsTests(GenerateTestsBase):
+    def test_non_integer_seconds_is_rejected(self):
+        self.assertEqual(self._post(kind="video", seconds=5.5).status_code, 422)
+
+    def test_zero_seconds_is_rejected(self):
+        self.assertEqual(self._post(kind="video", seconds=0).status_code, 422)
+
+    def test_integer_seconds_is_forwarded_as_int(self):
+        generate = mock.AsyncMock(
+            return_value=SimpleNamespace(id="vid_1", status="queued")
+        )
+        status = mock.AsyncMock(
+            return_value=SimpleNamespace(status="completed", progress=100)
+        )
+        content = mock.AsyncMock(return_value=b"MP4BYTES")
+        with mock.patch.object(core.litellm, "avideo_generation", generate), mock.patch.object(
+            core.litellm, "avideo_status", status
+        ), mock.patch.object(core.litellm, "avideo_content", content):
+            res = self._post(kind="video", seconds=7)
+
+        self.assertEqual(res.status_code, 200)
+        _, kwargs = generate.await_args
+        self.assertEqual(kwargs["seconds"], 7)
+        self.assertIsInstance(kwargs["seconds"], int)
+
+
+class VideoReferenceTests(GenerateTestsBase):
+    def _run(self, generate, **overrides):
+        status = mock.AsyncMock(
+            return_value=SimpleNamespace(status="completed", progress=100)
+        )
+        content = mock.AsyncMock(return_value=b"MP4BYTES")
+        with mock.patch.object(core.litellm, "avideo_generation", generate), mock.patch.object(
+            core.litellm, "avideo_status", status
+        ), mock.patch.object(core.litellm, "avideo_content", content):
+            res = self._post(kind="video", **overrides)
+        return res, status
+
+    def test_local_reference_is_sent_as_an_open_binary_file(self):
+        ref = self._out("ref.png")
+        with open(ref, "wb") as fh:
+            fh.write(b"\x89PNGreference")
+        generate = mock.AsyncMock(
+            return_value=SimpleNamespace(id="vid_1", status="queued")
+        )
+
+        res, _ = self._run(generate, references=[ref])
+
+        self.assertEqual(res.status_code, 200)
+        events = _parse_sse(res.text)
+        self.assertEqual(events[-1], "[DONE]")
+        _, kwargs = generate.await_args
+        passed = kwargs["input_reference"]
+        self.assertNotEqual(passed, ref)
+        self.assertIsInstance(passed, tuple)
+        filename, handle = passed
+        self.assertEqual(filename, "ref.png")
+        self.assertTrue(handle.closed)
+
+    def test_http_reference_is_passed_unchanged(self):
+        url = "http://example.test/ref.png"
+        generate = mock.AsyncMock(
+            return_value=SimpleNamespace(id="vid_1", status="queued")
+        )
+
+        self._run(generate, references=[url])
+
+        _, kwargs = generate.await_args
+        self.assertEqual(kwargs["input_reference"], url)
+
+    def test_audio_reference_becomes_a_data_url(self):
+        audio = self._out("voice.mp3")
+        with open(audio, "wb") as fh:
+            fh.write(b"MP3BYTES")
+        generate = mock.AsyncMock(
+            return_value=SimpleNamespace(id="vid_1", status="queued")
+        )
+
+        _, status = self._run(generate, audio_references=[audio])
+
+        _, kwargs = generate.await_args
+        audio_url = kwargs["audio_url"]
+        self.assertTrue(audio_url.startswith("data:audio/mpeg;base64,"))
+        self.assertEqual(
+            base64.b64decode(audio_url.split(",", 1)[1]), b"MP3BYTES"
+        )
+        _, status_kwargs = status.await_args
+        self.assertNotIn("audio_url", status_kwargs)
 
 
 if __name__ == "__main__":
