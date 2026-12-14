@@ -137,9 +137,28 @@ class ImageTests(GenerateTestsBase):
 
         self.assertEqual(fake.await_count, 2)
         (args1, kwargs1), (args2, kwargs2) = fake.await_args_list
-        self.assertEqual(args1[1], "openai/m")
-        self.assertEqual(args2[1], "fakeprovider/m")
-        self.assertEqual(kwargs1, kwargs2)
+        self.assertEqual(kwargs1["model"], "openai/m")
+        self.assertEqual(kwargs2["model"], "fakeprovider/m")
+        without_model = lambda kw: {k: v for k, v in kw.items() if k != "model"}
+        self.assertEqual(without_model(kwargs1), without_model(kwargs2))
+
+    def test_generation_passes_prompt_and_model_as_keywords(self):
+        """litellm 1.113.1 reads args[0] as the model in aimage_generation."""
+        calls = []
+
+        async def fake_generation(*args, **kwargs):
+            calls.append((args, kwargs))
+            return _image_response(b64_json=base64.b64encode(b"J").decode())
+
+        with mock.patch.object(core.litellm, "aimage_generation", fake_generation):
+            res = self._post(provider="openai", model="gpt-image-1")
+
+        self.assertEqual(res.status_code, 200)
+        self.assertEqual(len(calls), 1)
+        args, kwargs = calls[0]
+        self.assertEqual(args, ())
+        self.assertEqual(kwargs["prompt"], "a cat")
+        self.assertEqual(kwargs["model"], "openai/gpt-image-1")
 
 
 class SpeechTests(GenerateTestsBase):

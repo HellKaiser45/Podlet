@@ -832,7 +832,9 @@ async def _run_image(req: GenerateRequest, started_at: float):
             model=model, prompt=req.prompt, image=list(req.references), **kwargs
         )
     else:
-        response = await litellm.aimage_generation(req.prompt, model, **kwargs)
+        # litellm 1.113.1's aimage_generation reads args[0] as the model, so the
+        # prompt must be passed as a keyword or it is used as the model name.
+        response = await litellm.aimage_generation(prompt=req.prompt, model=model, **kwargs)
 
     data = getattr(response, "data", None) or []
     if not data:
