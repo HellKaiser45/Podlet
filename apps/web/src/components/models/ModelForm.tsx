@@ -15,9 +15,11 @@ import {
   updateModel,
   deleteModel,
   fetchSecretStatus,
+  detectModel,
+  modelKind,
   type ModelPatch,
 } from '../../stores/models.store';
-import type { ModelConfig } from '../../stores/agent-builder.store';
+import type { ModelConfig, ModelKind } from '../../stores/agent-builder.store';
 import { usageOf } from '../../stores/resources.store';
 
 export interface ModelFormProps {
@@ -62,13 +64,59 @@ export function createModelForm(props: ModelFormProps): ModelFormState {
   const [busy, setBusy] = createSignal(false);
   const [keyStatus, setKeyStatus] = createSignal<Record<string, boolean>>({});
   const [references, setReferences] = createSignal<string[] | null>(null);
+  const [autoKind, setAutoKind] = createSignal(false);
+  const [manualKind, setManualKind] = createSignal(false);
+  const [detectNull, setDetectNull] = createSignal(false);
 
   const config = (): ModelConfig | undefined => {
     const name = modelName();
     return name ? models()[name] : undefined;
   };
 
-  const patch = (p: Partial<Draft>) => setDraft({ ...draft(), ...p });
+  const patch = (p: Partial<Draft>) => {
+    const next = { ...draft(), ...p };
+    setDraft(next);
+    // A provider change with a model already typed is worth a fresh look.
+    if (p.provider !== undefined && next.model.trim() !== '') {
+      void runDetection(next);
+    }
+  };
+
+  /**
+   * Asks the gateway what the typed provider/model produce. The kind is only
+   * applied while the user has not touched the TYPE control, and a stale reply
+   * (model edited mid-flight) is dropped.
+   */
+  const runDetection = async (d: Draft) => {
+    const provider = d.provider.trim();
+    const model = d.model.trim();
+    if (!provider || !model || manualKind()) return;
+    const detected = await detectModel(provider, model, d.base_url.trim());
+    if (manualKind()) return;
+    const current = draft();
+    if (current.provider.trim() !== provider || current.model.trim() !== model) return;
+    if (detected.kind) {
+      setDraft({ ...current, kind: detected.kind });
+      setAutoKind(true);
+      setDetectNull(false);
+    } else {
+      // `mode` string => litellm knows the model, it just is not a generator
+      // (a chat model): nothing to hint about. `mode` null => no entry at all.
+      setDetectNull(detected.mode === null);
+    }
+  };
+
+  const setKind = (kind: ModelKind | 'chat') => {
+    setManualKind(true);
+    setAutoKind(false);
+    setDetectNull(false);
+    patch({ kind });
+  };
+
+  const kindHint = () =>
+    detectNull()
+      ? 'Unknown to LiteLLM. Leave as Chat, or pick a type if this model generates media.'
+      : '';
 
   const refreshKeyStatus = async () => {
     setKeyStatus(await fetchSecretStatus());
@@ -86,12 +134,19 @@ export function createModelForm(props: ModelFormProps): ModelFormState {
       setReferences(null);
       setSaving(false);
       setBusy(false);
+      setAutoKind(false);
+      setManualKind(false);
+      setDetectNull(false);
       if (name) {
         const cfg = models()[name];
+        const next = fromConfig(cfg);
         setNameDraft(name);
         setHadCapabilities(!!cfg?.capabilities);
-        setDraft(fromConfig(cfg));
+        setDraft(next);
         setMode(props.initialMode ?? 'view');
+        // A model saved before TYPE existed: ask once so the editor opens on
+        // the right kind. Nothing is written until the user saves.
+        if (cfg && !cfg.kind) void runDetection(next);
       } else {
         setNameDraft('');
         setHadCapabilities(false);
@@ -145,6 +200,10 @@ export function createModelForm(props: ModelFormProps): ModelFormState {
       body.capabilities = { ...d.capabilities };
     }
 
+    // Chat is the stored absence: created without the field, cleared on edit.
+    if (d.kind !== 'chat') body.kind = d.kind;
+    else if (wasEdit) body.kind = null;
+
     const parsed = parseRequestBody(d.request_body);
     if (!parsed.ok) {
       setMessage(parsed.error);
@@ -157,7 +216,7 @@ export function createModelForm(props: ModelFormProps): ModelFormState {
     setMessage('');
     const result = wasEdit
       ? await updateModel(name, body)
-      : await createModel(name, body as ModelConfig);
+      : await createModel(name, body as unknown as ModelConfig);
     setSaving(false);
     void refreshKeyStatus();
     if (!result.ok) {
@@ -244,6 +303,10 @@ export function createModelForm(props: ModelFormProps): ModelFormState {
           editing={mode() === 'edit'}
           keyStatus={keyStatus()}
           onKeySaved={refreshKeyStatus}
+          autoKind={autoKind()}
+          kindHint={kindHint()}
+          onKindChange={setKind}
+          onModelBlur={() => void runDetection(draft())}
         />
       }
     >
@@ -251,6 +314,10 @@ export function createModelForm(props: ModelFormProps): ModelFormState {
         <ReadOnlyValue label="Name" value={modelName() ?? ''} />
         <ReadOnlyValue label="Provider" value={config()?.provider ?? ''} />
         <ReadOnlyValue label="Model" value={config()?.model ?? ''} />
+        <ReadOnlyValue
+          label="Type"
+          value={modelKind(config()) === 'chat' ? 'chat' : modelKind(config())}
+        />
         <ReadOnlyValue label="API key variable" value={keyVariable()} />
         <Show when={keyVariable() !== '—'}>
           <div class="text-[10px] font-bold uppercase tracking-[0.14em] text-base-content/40">

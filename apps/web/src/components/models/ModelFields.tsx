@@ -1,8 +1,9 @@
-import { type Component, Show, createSignal } from "solid-js";
+import { type Component, For, Show, createSignal } from "solid-js";
 import { keyNameForProvider } from "@podlet/types";
 import type {
   ModelConfig,
   ModelCapabilities,
+  ModelKind,
 } from "../../stores/agent-builder.store";
 import CapabilitiesInput from "./CapabilitiesInput";
 import ApiKeyField from "./ApiKeyField";
@@ -13,6 +14,8 @@ export const INPUT_CLS =
 export interface Draft {
   provider: string;
   model: string;
+  /** `chat` is the absence of a kind: it is never sent as a value. */
+  kind: ModelKind | "chat";
   api_key_name: string;
   base_url: string;
   temperature: string;
@@ -23,6 +26,7 @@ export interface Draft {
 export const emptyDraft = (): Draft => ({
   provider: "",
   model: "",
+  kind: "chat",
   api_key_name: "",
   base_url: "",
   temperature: "",
@@ -35,6 +39,7 @@ export function fromConfig(cfg: ModelConfig | undefined): Draft {
   return {
     provider: cfg.provider ?? "",
     model: cfg.model ?? "",
+    kind: cfg.kind ?? "chat",
     api_key_name: cfg.api_key_name ?? "",
     base_url: cfg.base_url ?? "",
     temperature:
@@ -88,6 +93,13 @@ const Field: Component<{ label: string; extra?: any; children: any }> = (
   </div>
 );
 
+export const KINDS: { label: string; value: ModelKind | "chat" }[] = [
+  { label: "CHAT", value: "chat" },
+  { label: "IMAGE", value: "image" },
+  { label: "VIDEO", value: "video" },
+  { label: "SPEECH", value: "speech" },
+];
+
 interface ModelFieldsProps {
   draft: Draft;
   patch: (p: Partial<Draft>) => void;
@@ -97,6 +109,12 @@ interface ModelFieldsProps {
   editing: boolean;
   keyStatus: Record<string, boolean>;
   onKeySaved: () => void;
+  /** True while the current kind came from detection, not from the user. */
+  autoKind: boolean;
+  /** Non-empty when detection found nothing to go on. */
+  kindHint: string;
+  onKindChange: (kind: ModelKind | "chat") => void;
+  onModelBlur: () => void;
 }
 
 const ModelFields: Component<ModelFieldsProps> = (props) => {
@@ -159,9 +177,51 @@ const ModelFields: Component<ModelFieldsProps> = (props) => {
             spellcheck={false}
             value={props.draft.model}
             onInput={(e) => props.patch({ model: e.currentTarget.value })}
+            onBlur={() => props.onModelBlur()}
           />
         </Field>
       </div>
+
+      <Field
+        label="TYPE"
+        extra={
+          <Show when={props.autoKind}>
+            <span class="text-[10px] font-mono text-base-content/40">
+              {(KINDS.find((k) => k.value === props.draft.kind)?.label ??
+                "CHAT") + " · auto"}
+            </span>
+          </Show>
+        }
+      >
+        <div class="flex flex-wrap gap-1" role="group" aria-label="Model type">
+          <For each={KINDS}>
+            {(entry) => {
+              const selected = () => props.draft.kind === entry.value;
+              return (
+                <button
+                  type="button"
+                  aria-pressed={selected()}
+                  onClick={() => props.onKindChange(entry.value)}
+                  class={`px-2 py-1 border text-[10px] font-bold uppercase tracking-widest font-mono transition-colors ${
+                    selected()
+                      ? "border-primary bg-primary/10 text-primary"
+                      : "border-base-content/20 text-base-content/50 hover:border-base-content/40 hover:text-base-content/80"
+                  }`}
+                >
+                  {entry.label}
+                </button>
+              );
+            }}
+          </For>
+        </div>
+        <div class="text-[10px] text-base-content/40 font-mono mt-1">
+          What this model produces. Chat models answer; the others generate
+          media and can be bound to an agent like any other model.
+        </div>
+        <Show when={props.kindHint !== ""}>
+          <div class="text-[10px] text-base-content/40 font-mono">{props.kindHint}</div>
+        </Show>
+      </Field>
 
       <Field
         label="API_KEY"

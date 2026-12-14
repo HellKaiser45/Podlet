@@ -2,6 +2,8 @@ import { createSignal, For, Show } from "solid-js";
 import { state, mainInstanceId } from "../../stores/chat.store";
 import type { ToolCall, ThinkingEntry } from "../../stores/chat.store";
 import type { ChatCompletionMessageParam } from "@podlet/types";
+import ArtifactCard from "./artifact-card";
+import { messageArtifacts } from "../../types/artifacts";
 
 // ─── Tool Call Row ────────────────────────────────────────────────────────────
 
@@ -196,9 +198,18 @@ function SubagentRow(props: { agentId: string; messages: ChatCompletionMessagePa
         <div class="border-t border-base-300 px-3 py-2 space-y-2 max-h-48 overflow-y-auto">
           <For each={props.messages}>
             {(msg) => (
-              <p class="text-xs text-base-content/70 leading-relaxed">
-                {typeof msg.content === 'string' ? msg.content : ''}
-              </p>
+              <>
+                <Show when={messageArtifacts(msg).length > 0}>
+                  <div class="flex flex-col gap-2 mb-2">
+                    <For each={messageArtifacts(msg)}>
+                      {(artifact) => <ArtifactCard artifact={artifact} />}
+                    </For>
+                  </div>
+                </Show>
+                <p class="text-xs text-base-content/70 leading-relaxed">
+                  {typeof msg.content === 'string' ? msg.content : ''}
+                </p>
+              </>
             )}
           </For>
         </div>

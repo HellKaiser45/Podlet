@@ -1,64 +1,19 @@
 import { ChatCompletionMessageParam } from "@podlet/types";
 import { createSignal, For, Show } from "solid-js";
 import ChatBubble from "./chat-bubbles";
+import ArtifactCard from "./artifact-card";
+import { messageArtifacts } from "../../types/artifacts";
 import ActivityPanel from "./ActivityPanel";
-import { state, runId } from "../../stores/chat.store";
-import { BASE_URL } from "../../utils/api/share.api";
-
+import { state } from "../../stores/chat.store";
 export default function Conversation(props: { messages: ChatCompletionMessageParam[] }) {
   return (
     <div class="flex flex-col gap-4">
       <For each={props.messages}>
         {(message) => <ChatBubble message={message} />}
       </For>
-      <GeneratedMedia />
       <SubagentBlocks />
       <ActivityPanel />
     </div>
-  );
-}
-
-/**
- * Same download URL the file drawer uses: the gateway streams the bytes, so the
- * element can play/scroll them without the page holding a blob.
- */
-function mediaUrl(path: string): string {
-  const id = runId() ?? "";
-  return `${BASE_URL}/api/file/download/${encodeURIComponent(id)}/${encodeURIComponent(path)}`;
-}
-
-/**
- * Files the agent produced during the run (providers generate them out-of-band,
- * so they never appear as message parts). Rendered under the transcript, above
- * the agent-activity panel.
- */
-export function GeneratedMedia() {
-  return (
-    <Show when={state.media.length > 0}>
-      <div class="flex flex-col gap-2">
-        <For each={state.media}>
-          {(item) => (
-            <div class="rounded-lg border border-base-300 bg-base-200/40 p-2 flex flex-col gap-1">
-              <Show when={item.mime.startsWith("image/")}>
-                <img
-                  src={mediaUrl(item.path)}
-                  alt={item.path}
-                  class="max-h-64 rounded object-contain self-start"
-                  loading="lazy"
-                />
-              </Show>
-              <Show when={item.mime.startsWith("audio/")}>
-                <audio controls src={mediaUrl(item.path)} class="max-w-full" />
-              </Show>
-              <Show when={item.mime.startsWith("video/")}>
-                <video controls src={mediaUrl(item.path)} class="max-h-64 max-w-full rounded" />
-              </Show>
-              <span class="text-[10px] font-mono text-base-content/40 truncate">{item.path}</span>
-            </div>
-          )}
-        </For>
-      </div>
-    </Show>
   );
 }
 
@@ -92,10 +47,20 @@ export function SubagentBlocks() {
                 <Show when={open()}>
                   <div class="mt-2 text-sm prose prose-sm prose-invert max-w-none">
                     <For each={msgs()}>
-                      {(msg) => <p>{typeof msg.content === 'string' ? msg.content : ''}</p>}
+                      {(msg) => (
+                        <>
+                          <Show when={messageArtifacts(msg).length > 0}>
+                            <div class="flex flex-col gap-2 mb-2 not-prose">
+                              <For each={messageArtifacts(msg)}>
+                                {(artifact) => <ArtifactCard artifact={artifact} />}
+                              </For>
+                            </div>
+                          </Show>
+                          <p>{typeof msg.content === 'string' ? msg.content : ''}</p>
+                        </>
+                      )}
                     </For>
-                  </div>
-                </Show>
+                  </div>                </Show>
               </div>
             </div>
           );

@@ -6,6 +6,7 @@ import AppContainer from "../runtime";
 import { EventType } from "@ag-ui/core";
 import { randomUUIDv7 } from "bun";
 import { VirtualFileSystem } from "../system/sandbox";
+import { runGeneration } from "./generation-runner";
 
 export class AgentChatLoop {
   private context: ExecutionContext;
@@ -36,9 +37,7 @@ export class AgentChatLoop {
     this.agentDef = this.appContainer.agentManager.agents[agentId]
     this.context = ex
     this.vfs = new VirtualFileSystem(this.appContainer.initConfig.podletDir, this.context.input.runId, { skillManager: this.appContainer.skillManager, skills: this.agentDef.skills })
-    // The container is needed by the generation tools, which resolve models and
-    // POST to the Python service.
-    this.coreToolsManager = new CoreToolsManager(this.vfs, { container: appcontainer })
+    this.coreToolsManager = new CoreToolsManager(this.vfs)
   }
 
   async execute(): Promise<AgentStackFrame> {
@@ -116,6 +115,20 @@ export class AgentChatLoop {
 
 
   private async callLLM() {
+    // A generator model (image / video / speech) does not stream chat tokens:
+    // one media file is rendered for this turn and the loop finishes with it.
+    if (this.appContainer.modelManager.load(this.agentDef.model)?.kind) {
+      await runGeneration({
+        container: this.appContainer,
+        agentDef: this.agentDef,
+        context: this.context,
+        vfs: this.vfs,
+        emit: (event) => this.emit(event),
+        transition: (state) => this.transitionTo(state),
+      });
+      return;
+    }
+
     // Silence watchdog: while the model produces nothing the browser is told
     // how long it has been silent, so the UI can show "Waiting for the model,
     // 0:07" instead of a blank screen. The clock starts with the call, every
@@ -434,24 +447,6 @@ export class AgentChatLoop {
                 role: "tool",
                 content,
               });
-
-              // A generation tool reports what it wrote. The UI needs the path
-              // the moment the tool finishes, so the artifacts are surfaced as
-              // their own event rather than parsed out of the tool result there.
-              try {
-                const parsed = JSON.parse(content) as { artifacts?: unknown } | null;
-                const artifacts = parsed !== null && Array.isArray(parsed.artifacts) ? parsed.artifacts : [];
-                if (artifacts.length > 0) {
-                  emit({
-                    AgentId: this.agentDef.agentId,
-                    type: "CUSTOM" as any,
-                    name: "ARTIFACT_CREATED",
-                    data: { toolCallId: call.id, artifacts },
-                  } as any);
-                }
-              } catch {
-                // Not JSON: an ordinary tool result, nothing to announce.
-              }
 
               return result;
             },

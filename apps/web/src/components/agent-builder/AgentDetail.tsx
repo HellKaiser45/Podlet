@@ -11,11 +11,13 @@ import {
   confirmDelete,
   initiateChat,
 } from "../../stores/agent-builder.store";
-import { models, modelInputs } from "../../stores/models.store";
+import { models, modelInputs, modelKind } from "../../stores/models.store";
+import type { AgentGeneration } from "../../stores/agent-builder.store";
 import { AgentAvatar } from "../ui/Avatar";
 import { PanelFrame } from "../ui/PanelFrame";
 import CapabilityToggles from "./CapabilityToggles";
 import ThinkingSelector from "./ThinkingSelector";
+import { INPUT_CLS } from "../models/ModelFields";
 import { PromptSection } from "./PromptSection";
 import {
   McpsSection,
@@ -134,6 +136,78 @@ const AgentDetail: Component = () => {
     }
   };
 
+  /** `image` / `video` / `speech` when the bound model generates media. */
+  const agentKind = () => modelKind(models()[agent()?.model ?? ""]);
+  const isGenerator = () => agentKind() !== "chat";
+
+  const commitGeneration = (key: keyof AgentGeneration, raw: string) => {
+    const value = raw.trim();
+    const next: AgentGeneration = { ...(agent()?.generation ?? {}) };
+    if (value === "") delete next[key];
+    else next[key] = value;
+    const hasAny = Object.keys(next).length > 0;
+    void updateAgentField({ generation: hasAny ? next : null });
+  };
+
+  const GenerationFields: Component = () => (
+    <div class="flex flex-col gap-3">
+      <Show when={agentKind() === "image" || agentKind() === "video"}>
+        <div class="flex flex-col gap-1">
+          <span class="text-[10px] font-bold uppercase tracking-widest text-primary">
+            SIZE
+          </span>
+          <input
+            class={INPUT_CLS}
+            aria-label="Generation size"
+            placeholder="1024x1024"
+            spellcheck={false}
+            value={agent()?.generation?.size ?? ""}
+            onBlur={(e) => commitGeneration("size", e.currentTarget.value)}
+          />
+          <span class="text-[10px] text-base-content/40 font-mono">
+            Provider format; leave empty for the model default
+          </span>
+        </div>
+      </Show>
+      <Show when={agentKind() === "video"}>
+        <div class="flex flex-col gap-1">
+          <span class="text-[10px] font-bold uppercase tracking-widest text-primary">
+            SECONDS
+          </span>
+          <input
+            class={INPUT_CLS}
+            aria-label="Generation seconds"
+            placeholder="5"
+            spellcheck={false}
+            value={agent()?.generation?.seconds ?? ""}
+            onBlur={(e) => commitGeneration("seconds", e.currentTarget.value)}
+          />
+          <span class="text-[10px] text-base-content/40 font-mono">
+            Clip length; leave empty for the model default
+          </span>
+        </div>
+      </Show>
+      <Show when={agentKind() === "speech"}>
+        <div class="flex flex-col gap-1">
+          <span class="text-[10px] font-bold uppercase tracking-widest text-primary">
+            VOICE
+          </span>
+          <input
+            class={INPUT_CLS}
+            aria-label="Generation voice"
+            placeholder="provider voice id"
+            spellcheck={false}
+            value={agent()?.generation?.voice ?? ""}
+            onBlur={(e) => commitGeneration("voice", e.currentTarget.value)}
+          />
+          <span class="text-[10px] text-base-content/40 font-mono">
+            Provider voice id; leave empty for the model default
+          </span>
+        </div>
+      </Show>
+    </div>
+  );
+
   return (
     <Show
       when={selectedAgentId() !== null}
@@ -179,27 +253,47 @@ const AgentDetail: Component = () => {
         <div class="flex-1 min-h-0 overflow-y-auto overscroll-contain p-4 space-y-3">
           <ModelSection />
 
-          <PanelFrame
-            type="model"
-            title="Model inputs"
-            count={inputCount()}
-            empty={!agent()?.model}
-          >
-            <CapabilityToggles />
-          </PanelFrame>
+          <Show when={isGenerator()}>
+            <PanelFrame type="subagent" title="Generation">
+              <GenerationFields />
+            </PanelFrame>
+          </Show>
 
-          {/* Neutral panel styling: thinking is not a resource type. */}
-          <PanelFrame type="subagent" title="Thinking">
-            <ThinkingSelector />
-          </PanelFrame>
+          <Show when={!isGenerator()}>
+            <PanelFrame
+              type="model"
+              title="Model inputs"
+              count={inputCount()}
+              empty={!agent()?.model}
+            >
+              <CapabilityToggles />
+            </PanelFrame>
+
+            {/* Neutral panel styling: thinking is not a resource type. */}
+            <PanelFrame type="subagent" title="Thinking">
+              <ThinkingSelector />
+            </PanelFrame>
+          </Show>
 
           <PromptSection />
 
-          <SkillsSection />
+          <Show
+            when={isGenerator()}
+            fallback={
+              <>
+                <SkillsSection />
 
-          <McpsSection />
+                <McpsSection />
 
-          <SubAgentsSection />
+                <SubAgentsSection />
+              </>
+            }
+          >
+            <div class="text-[10px] text-base-content/40 font-mono">
+              This agent renders media from your message; tools, skills and
+              sub-agents do not apply.
+            </div>
+          </Show>
         </div>
 
         <Show when={pendingDelete()}>

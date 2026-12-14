@@ -48,6 +48,15 @@ export async function downloadFile(
   anchor.remove();
 }
 
+/**
+ * Bytes of a generated artifact, for every media element and link on a card.
+ * The path is a virtual path ("artifacts/generated/x.png") and is encoded whole,
+ * so the slashes survive as part of one path segment.
+ */
+export function artifactFileUrl(runId: string, filePath: string): string {
+  return `${BASE_URL}/api/file/download/${encodeURIComponent(runId)}/${encodeURIComponent(filePath)}`;
+}
+
 export async function deleteFile(
   runId: string,
   filePath: string

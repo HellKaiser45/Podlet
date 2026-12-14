@@ -4,6 +4,7 @@ import AppContainer from './runtime';
 import { getCoreToolDefinitions } from './tools/core/core_tools';
 import { VirtualFileSystem } from './system/sandbox';
 import { hydrateVisionHistory } from './system/vision-hydrate';
+import { hydrateArtifactHistory } from './system/artifact-hydrate';
 import { modelCapabilities } from './system/capabilities';
 
 export class AgentClient {
@@ -43,6 +44,7 @@ export class AgentClient {
     const updatedSystemPrompt = await vfileSystem.getContextTree()
 
     const hydrated = await hydrateVisionHistory(history, vfileSystem);
+    const withArtifacts = await hydrateArtifactHistory(hydrated, vfileSystem, caps);
 
     return {
       provider: model.provider,
@@ -55,7 +57,7 @@ export class AgentClient {
         : undefined,
       base_url: model.base_url ?? undefined,
       system_prompt: systemPrompt + `\n\n` + updatedSystemPrompt,
-      history: hydrated as AgentRequest['history'],
+      history: withArtifacts as AgentRequest['history'],
       tools: cleanedTools.length > 0 ? cleanedTools : undefined,
       response_format: agent.response_format,
       request_body: model.request_body,
