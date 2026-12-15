@@ -219,6 +219,12 @@ interface VirtualContext {
   runId: string;
   /** Names of the skills assigned to this run; anything else is off-limits. */
   allowedSkills: string[];
+  /**
+   * Frontmatter name -> directory under `<podletDir>/skills/` for each allowed
+   * skill. A skill is addressed by its name; where its SKILL.md is stored is an
+   * internal detail of the scan and need not equal the name.
+   */
+  skillDirs: Record<string, string>;
 }
 
 /** `<podletDir>/runs/<runId>` — the shell cwd and the stable pwd. */
@@ -272,9 +278,16 @@ export function resolveVirtual(rel: string, ctx: VirtualContext): string {
   const { root, rest } = splitVirtual(rel);
 
   if (root === "skills") {
-    const skillName = rest.split("/")[0];
-    if (!ctx.allowedSkills.includes(skillName)) {
-      throw new PathEscape(`Skill not assigned to this run: "${skillName || rest}"`);
+    const slash = rest.indexOf("/");
+    const skillName = slash === -1 ? rest : rest.slice(0, slash);
+    if (skillName !== "" && !ctx.allowedSkills.includes(skillName)) {
+      throw new PathEscape(`Skill not assigned to this run: "${skillName}"`);
+    }
+    const dir = Object.hasOwn(ctx.skillDirs, skillName) ? ctx.skillDirs[skillName] : undefined;
+    // `skills/<name>/<rest>` is served from the skill's real directory.
+    if (skillName !== "" && dir !== undefined) {
+      const tail = slash === -1 ? "" : rest.slice(slash + 1);
+      return resolveWithin(join(ctx.podletDir, "skills"), tail === "" ? dir : `${dir}/${tail}`);
     }
   }
 
@@ -303,47 +316,81 @@ async function ensureSymlink(target: string, linkPath: string): Promise<void> {
   try {
     await symlink(target, linkPath, "junction");
   } catch (err) {
+    // A concurrent caller may have created the very same link first.
+    try {
+      const info = await lstat(linkPath);
+      if (info.isSymbolicLink()) {
+        const current = await readlink(linkPath);
+        if (resolve(dirname(linkPath), current) === resolve(target)) return;
+      }
+    } catch { /* fall through to the warning */ }
     console.warn(`[vfs] Could not link ${linkPath} -> ${target}:`, err);
   }
 }
+
+/**
+ * One `ensureRunRoot` execution per run root, shared by every concurrent caller
+ * (the orchestrator starts all leaf loops at once and parallel sub-agent tool
+ * calls each initialize their own loop).
+ */
+const runRootInFlight = new Map<string, Promise<string>>();
 
 /**
  * Create the per-run layout:
  *   <podletDir>/runs/<runId>/              (run root, shell cwd)
  *   <podletDir>/runs/<runId>/artifacts/    (real, writable)
  *   <podletDir>/runs/<runId>/workspace/    (real; 0755 for the human, read-only for the agent via the tool layer)
- *   <podletDir>/runs/<runId>/skills/<name> -> <podletDir>/skills/<name>
+ *   <podletDir>/runs/<runId>/skills/<name> -> <podletDir>/skills/<dir>
  */
 export async function ensureRunRoot(
   podletDir: string,
   runId: string,
-  allowedSkills: string[] = [],
+  skills: Array<{ name: string; location: string }> = [],
 ): Promise<string> {
   const runRoot = runRootPath(podletDir, runId);
-  const workspaceRoot = join(runRoot, "workspace");
+  const inFlight = runRootInFlight.get(runRoot);
+  if (inFlight) return inFlight;
 
-  // Workspace is group/world writable by mode so the human can delete and edit
-  // files there directly on disk without sudo. It stays read-only FOR THE
-  // AGENT through the tool layer (assertWritableRoot).
-  await mkdir(workspaceRoot, { recursive: true, mode: 0o755 });
-  await mkdir(join(runRoot, "artifacts"), { recursive: true });
-  await mkdir(join(runRoot, "skills"), { recursive: true });
+  const work = (async (): Promise<string> => {
+    const workspaceRoot = join(runRoot, "workspace");
 
-  for (const name of allowedSkills) {
-    const target = join(podletDir, "skills", name);
-    try {
-      if (!(await stat(target)).isDirectory()) {
-        console.warn(`[vfs] run ${runId}: skill "${name}" resolves to ${target} which is not a directory; not linked`);
+    // Workspace is group/world writable by mode so the human can delete and edit
+    // files there directly on disk without sudo. It stays read-only FOR THE
+    // AGENT through the tool layer (assertWritableRoot).
+    await mkdir(workspaceRoot, { recursive: true, mode: 0o755 });
+    await mkdir(join(runRoot, "artifacts"), { recursive: true });
+    await mkdir(join(runRoot, "skills"), { recursive: true });
+
+    const skillsRoot = resolve(join(runRoot, "skills"));
+
+    for (const skill of skills) {
+      const target = skill.location;
+      try {
+        if (!(await stat(target)).isDirectory()) {
+          console.warn(`[vfs] run ${runId}: skill "${skill.name}" resolves to ${target} which is not a directory; not linked`);
+          continue;
+        }
+      } catch {
+        console.warn(`[vfs] run ${runId}: skill "${skill.name}" is not installed (no ${target}); nothing to link`);
         continue;
       }
-    } catch {
-      console.warn(`[vfs] run ${runId}: skill "${name}" is not installed (no ${target}); nothing to link`);
-      continue;
+      // The frontmatter name comes from a file on disk, so it is untrusted: it
+      // is only usable when it stays a single segment under skills/.
+      const linkPath = resolve(join(runRoot, "skills", skill.name));
+      if (dirname(linkPath) !== skillsRoot) {
+        console.warn(`[vfs] run ${runId}: skill "${skill.name}" has an unusable name; not linked`);
+        continue;
+      }
+      await ensureSymlink(target, linkPath);
     }
-    await ensureSymlink(target, join(runRoot, "skills", name));
-  }
 
-  return runRoot;
+    return runRoot;
+  })().finally(() => {
+    runRootInFlight.delete(runRoot);
+  });
+
+  runRootInFlight.set(runRoot, work);
+  return work;
 }
 
 /**
@@ -379,6 +426,8 @@ export class VirtualFileSystem {
   private readonly rootDir: string;
   private readonly runId: string;
   private readonly allowedSkills: string[];
+  private readonly skillLinks: Array<{ name: string; location: string }>;
+  private readonly skillDirs: Record<string, string>;
   private serialQueue = new SerialQueue();
 
   constructor(
@@ -392,6 +441,16 @@ export class VirtualFileSystem {
     this.allowedSkills = assigned.filter(
       name => !options.skillManager || !!options.skillManager.availableSkills[name],
     );
+    const skillLinks: Array<{ name: string; location: string }> = [];
+    const skillDirs: Record<string, string> = {};
+    for (const name of this.allowedSkills) {
+      const skill = options.skillManager?.availableSkills[name];
+      if (!skill) continue;
+      if (skill.dir !== undefined) skillDirs[name] = skill.dir;
+      skillLinks.push({ name: skill.name, location: skill.location });
+    }
+    this.skillLinks = skillLinks;
+    this.skillDirs = skillDirs;
 
     const dropped = assigned.filter(name => !this.allowedSkills.includes(name));
     if (dropped.length > 0) {
@@ -408,6 +467,7 @@ export class VirtualFileSystem {
       podletDir: this.rootDir,
       runId: this.runId,
       allowedSkills: this.allowedSkills,
+      skillDirs: this.skillDirs,
     };
   }
 
@@ -427,7 +487,7 @@ export class VirtualFileSystem {
 
   /** Create the per-run layout. Safe to call repeatedly. */
   async ensureRunRoot(): Promise<string> {
-    return ensureRunRoot(this.rootDir, this.runId, this.allowedSkills);
+    return ensureRunRoot(this.rootDir, this.runId, this.skillLinks);
   }
 
   // ---------------------------------------------------------------------------
@@ -532,6 +592,11 @@ export class VirtualFileSystem {
       [this.runRoot, "."],
       [this.rootDir, ""],
     ];
+    // A skill's real directory name is longer than the generic `skills` entry,
+    // so the length sort below already prefers these more specific mappings.
+    for (const link of this.skillLinks) {
+      rawReplacements.push([link.location, `skills/${link.name}`]);
+    }
     const replacements = [...rawReplacements].sort((a, b) => b[0].length - a[0].length);
 
     let result = msg;
