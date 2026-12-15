@@ -184,6 +184,8 @@ export interface SkillFrontmatter {
 
 export interface Skillneeded extends SkillFrontmatter {
   location: string;
+  /** Directory holding the SKILL.md, relative to the skills root, `/`-separated. Internal: callers use `name`. */
+  dir: string;
 }
 
 /** Skill as listed in the skills UI (no filesystem location exposed) */

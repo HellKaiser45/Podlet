@@ -1,7 +1,7 @@
 import { mkdir, readdir, rm, stat } from "node:fs/promises";
 import type { SkillDetail, SkillFrontmatter, SkillInfo, Skillneeded } from "../types.js";
 import { YAML } from "bun";
-import { dirname, join, relative, resolve, sep } from 'node:path'
+import { dirname, join, resolve, sep } from 'node:path'
 import { VirtualFileSystem } from "./sandbox.js"
 import { SerialQueue } from "../utils/serial-queue.js"
 
@@ -64,6 +64,7 @@ export default class SkillsManager {
       name: frontmatter.name,
       description: frontmatter.description,
       location: join(this.filepath, dirname(path)),
+      dir: dirname(path).split(sep).join('/'),
     }
   }
 
@@ -160,11 +161,16 @@ export default class SkillsManager {
   //---------------------------------------------------------------------
 
   private resolveDir(name: string): string {
-    if (!SKILL_NAME_PATTERN.test(name)) {
+    // Callers use the frontmatter name; the directory it lives in is an internal detail.
+    const base = resolve(this.filepath)
+    const known = this.availableSkills[name]?.dir
+    const rel = known ?? name
+    // Only new (not yet loaded) names need to be valid slugs; a loaded skill's
+    // directory comes from our own scan and is trusted, but still confined.
+    if (known === undefined && !SKILL_NAME_PATTERN.test(rel)) {
       throw new Error("Invalid skill name: " + name)
     }
-    const base = resolve(this.filepath)
-    const dir = resolve(join(this.filepath, name))
+    const dir = resolve(join(this.filepath, rel))
     if (!dir.startsWith(base + sep)) {
       throw new Error("Invalid skill name: " + name)
     }
@@ -215,9 +221,9 @@ export default class SkillsManager {
         continue
       }
       const skill = this.availableSkills[name]
-      // Skill paths are relative to the run root: `skills/<skill dir>/SKILL.md`.
-      const relDir = relative(this.filepath, skill.location).split(sep).join('/')
-      const skillDirVpath = `skills/${relDir}`
+      // Skill paths are keyed by the frontmatter name: the directory the
+      // SKILL.md lives in is an internal storage detail the model never sees.
+      const skillDirVpath = `skills/${skill.name}`
       const skillEntryVpath = `${skillDirVpath}/SKILL.md`
       validEntries.push({ skill, skillDirVpath, skillEntryVpath })
     }
