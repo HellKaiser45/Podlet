@@ -49,6 +49,19 @@ export interface ConfigFile {
       max_images_per_call?: number;
     };
   };
+  sandbox?: {
+    /** Absolute paths the jailed shell may READ. Never writable. */
+    readablePaths?: string[];
+  };
+}
+
+/**
+ * Resolved sandbox settings. `readablePaths` only ever widens READS inside the
+ * Landlock jail; the writable set stays confined to the run's artifacts/,
+ * .tmp/ and .cache/ no matter what is configured here.
+ */
+export interface SandboxSettings {
+  readablePaths: string[];
 }
 
 export interface VisionSettings {
@@ -95,4 +108,5 @@ export interface AppConfig {
   corsOrigin: string;
   safemode: boolean;
   vision: VisionSettings;
+  sandbox: SandboxSettings;
 }

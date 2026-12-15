@@ -10,7 +10,9 @@ import { applyLandlock, type LandlockOptions, type LandlockStatus } from './land
 // where `<spec>` is JSON:
 //   {
 //     "writableDirs":  ["/abs/dir", ...],       // recursive write access
-//     "writableFiles": ["/dev/null", ...]       // WRITE_FILE only (devices)
+//     "writableFiles": ["/dev/null", ...],      // WRITE_FILE only (devices)
+//     "readableDirs":  ["/abs/dir", ...],       // optional extra read roots
+//     "readableFiles": ["/abs/file", ...]       // optional extra readable files
 //   }
 //
 // A bare absolute path is still accepted and read as a one-entry
@@ -58,17 +60,32 @@ function parseJailSpec(raw: string): LandlockOptions {
     fail('jail spec is not valid JSON');
   }
 
-  const spec = parsed as { writableDirs?: unknown; writableFiles?: unknown };
+  const spec = parsed as {
+    writableDirs?: unknown;
+    writableFiles?: unknown;
+    readableDirs?: unknown;
+    readableFiles?: unknown;
+  };
   if (!isStringArray(spec.writableDirs) || spec.writableDirs.length === 0) {
     fail('jail spec needs a non-empty "writableDirs" array of paths');
   }
   if (spec.writableFiles !== undefined && !isStringArray(spec.writableFiles)) {
     fail('jail spec "writableFiles" must be an array of paths');
   }
+  if (spec.readableDirs !== undefined && !isStringArray(spec.readableDirs)) {
+    fail('jail spec "readableDirs" must be an array of paths');
+  }
+  if (spec.readableFiles !== undefined && !isStringArray(spec.readableFiles)) {
+    fail('jail spec "readableFiles" must be an array of paths');
+  }
 
   return {
     writableDirs: spec.writableDirs,
     writableFiles: spec.writableFiles ?? DEFAULT_WRITABLE_FILES,
+    // Read allowlist. Omitted -> applyLandlock uses its own defaults; supplied
+    // -> it REPLACES those defaults, so the caller must include them itself.
+    ...(spec.readableDirs !== undefined ? { readableDirs: spec.readableDirs } : {}),
+    ...(spec.readableFiles !== undefined ? { readableFiles: spec.readableFiles } : {}),
   };
 }
 
