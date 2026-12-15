@@ -158,7 +158,10 @@ export type LandlockStatus = LandlockApplied | LandlockUnavailable;
 /**
  * Read-only roots granted on top of the write roots (which are always readable
  * too). These are the Debian/OCI runtime paths a shell, a TLS stack and a
- * dynamic loader need.
+ * dynamic loader need, plus the common system tool locations (`/usr/local`,
+ * `/opt`, `/snap`) where host CLI tools are installed. The shell tool adds
+ * every directory on PATH and the two git/ssh files (~/.gitconfig,
+ * ~/.ssh/known_hosts) on top of this list.
  *
  * `/etc` is on the list for one reason: TLS. `ca-certificates.crt`, the
  * resolver config and the dynamic loader's config all live there, and denying
@@ -173,7 +176,11 @@ export type LandlockStatus = LandlockApplied | LandlockUnavailable;
  * `/proc` and the rest of `/dev` are NOT allowlisted for that reason.
  */
 // `/tmp` stays readable, so a jailed shell can read other processes' temp files in the container.
-export const DEFAULT_READ_DIRS: readonly string[] = ['/usr', '/lib', '/lib64', '/bin', '/sbin', '/etc', '/tmp'];
+// `/usr/local`, `/opt` and `/snap` are optional tool locations: applyLandlock
+// skips read roots that do not exist on the host.
+export const DEFAULT_READ_DIRS: readonly string[] = [
+  '/usr', '/usr/local', '/lib', '/lib64', '/bin', '/sbin', '/opt', '/snap', '/etc', '/tmp',
+];
 
 /**
  * Char devices that must stay readable. `READ_DIR` is meaningless on them (they

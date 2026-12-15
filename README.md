@@ -228,13 +228,33 @@ Agents cannot touch anything outside these roots or the `~/.podlet/skills/` fold
 
 ## Sandboxing & Security
 
-Shell commands the agent runs are confined by **Landlock**, a Linux security module applied by a short-lived helper process that then `execvp`s the real command. Confinement covers **reads and writes**: the only writable locations are the run's `workspace/` and `artifacts/` roots, and the only readable locations are those roots plus `/usr`, `/lib`, `/lib64`, `/bin`, `/sbin`, `/etc`, `/tmp`, `/dev/null` and `/dev/urandom`. `/root`, `~/.ssh` and `/proc/*/environ` are not reachable from inside a jail.
+Shell commands the agent runs are confined by **Landlock**, a Linux security module applied by a short-lived helper process that then `execvp`s the real command. Confinement covers **reads and writes**: the only writable locations are the run's `workspace/` and `artifacts/` roots. Readable are the run roots, the scratch dirs, `/usr`, `/usr/local`, `/lib`, `/lib64`, `/bin`, `/sbin`, `/opt`, `/snap`, `/etc`, `/tmp`, every directory on the gateway's `PATH` (except credential directories such as `~/.config` and `~/.ssh`), `/dev/null`, `/dev/urandom`, plus the single files `~/.gitconfig` and `~/.ssh/known_hosts`. Private keys in `~/.ssh` are **not** readable: SSH works through the user's SSH agent, so `SSH_AUTH_SOCK` must be set where the gateway runs. `/root`, the rest of `~/.ssh` and `/proc/*/environ` are not reachable from inside a jail.
 
 On a kernel too old to express read confinement, the jail falls back to a **write-only** ruleset and logs a loud `[landlock] WARNING:` — reads are then unconfined. Outside Linux (or in an unprivileged environment) Landlock is unavailable and the command runs unconfined.
 
 A separate pre-spawn command filter (`shell_guard`) rejects obvious credential reads, but it is a UX guard, not the security boundary — it is bypassable by design and must not be relied on.
 
 Provider API keys live in `~/.podlet/.env` and are never loaded into the gateway process environment; they are injected into LLM calls only.
+
+### Extra readable paths
+
+When a tool lives somewhere the jail does not grant, add it to `sandbox.readablePaths`:
+
+```json
+{
+  "sandbox": {
+    "readablePaths": ["/home/me/.config/gh", "/opt/custom-tool"]
+  }
+}
+```
+
+- Absolute paths only; relative entries are dropped.
+- A path may be a file or a directory.
+- A path that does not exist on the host is ignored with a warning.
+- Entries are **never** writable — this only widens reads.
+- Empty by default: nothing is granted unless you list it.
+
+Allowing a directory that holds secrets (for example all of `~/.ssh`) makes those secrets readable to the agent — list the narrowest path that works.
 
 **Verifying the jail:** Landlock cannot run on macOS, so verification happens inside the container. Build the image, then:
 
