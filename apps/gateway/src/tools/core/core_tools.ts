@@ -1,19 +1,15 @@
-import { existsSync, statSync } from 'node:fs';
-import { mkdir, readdir } from 'node:fs/promises';
-import { homedir } from 'node:os';
-import { join, relative } from 'node:path';
+import { mkdir } from 'node:fs/promises';
+import { join } from 'node:path';
 import { ChatCompletionTool, ChatCompletionToolMessageParam } from 'openai/resources/chat/completions';
 import type { SeeImageReceipt } from '@podlet/types';
 import { VirtualFileSystem, resolveWithin } from '../../system/sandbox';
 import { prepareImage, normaliseMime, type PreparedImage } from '../../system/vision';
 import { visionCache } from '../../system/vision-cache';
 import {
-  DEFAULT_READ_DIRS,
-  DEFAULT_READ_FILES,
+  JAIL_REFUSED_EXIT,
   probeLandlock,
   type LandlockStatus,
 } from '../../system/landlock';
-import { prodConfig } from '@podlet/config';
 import { checkShellCommand } from '../../system/shell_guard';
 
 interface ITool {
@@ -124,11 +120,11 @@ export interface ShellExecutionResult {
   confinement?: ShellConfinement;
 }
 
-// What the command was actually confined by. `mode: 'none'` is a real warning:
-// the command ran with the gateway's full filesystem rights. `mode: 'unknown'`
-// means the launcher never reported a verdict, so no claim is made either way.
+// What the command was actually confined by. The launcher never runs a command
+// unconfined, so there is no `none` mode: `mode: 'unknown'` means the launcher
+// never reported a verdict, so no claim is made either way.
 export interface ShellConfinement {
-  mode: 'landlock' | 'none' | 'unknown';
+  mode: 'landlock' | 'unknown';
   abi?: number;
   reason?: string;
 }
@@ -142,10 +138,7 @@ const JAIL_LAUNCHER = join(import.meta.dir, '..', '..', 'system', 'jail_launcher
 
 function confinementNote(confinement: ShellConfinement | undefined): string | undefined {
   if (!confinement || confinement.mode === 'landlock') return undefined;
-  if (confinement.mode === 'unknown') {
-    return `CONFINEMENT UNCONFIRMED — the jail launcher never reported whether Landlock was applied (${confinement.reason ?? 'no status line'}). Do not assume this command's writes were confined to artifacts/.`;
-  }
-  return `CONFINEMENT INACTIVE — this command ran WITHOUT filesystem write restrictions (${confinement.reason ?? 'unknown reason'}). It could write anywhere on the host, not just artifacts/. Treat any files it reported writing as untrusted and prefer artifacts/.`;
+  return `CONFINEMENT UNCONFIRMED — the jail launcher did not confirm that write confinement was applied (${confinement.reason ?? 'no status line'}). Do not assume this command's writes were confined to artifacts/.`;
 }
 
 /**
@@ -169,7 +162,7 @@ function extractConfinement(stderr: string): { stderr: string; confinement: Shel
       const status = JSON.parse(line.slice(JAIL_STATUS_PREFIX.length)) as LandlockStatus;
       confinement = status.applied
         ? { mode: 'landlock', abi: status.abi }
-        : { mode: 'none', reason: status.message };
+        : { mode: 'unknown', reason: status.message };
     } catch {
       confinement = { mode: 'unknown', reason: 'jail status line was unreadable' };
     }
@@ -185,110 +178,6 @@ function extractConfinement(stderr: string): { stderr: string; confinement: Shel
   return { stderr: kept.join('\n'), confinement };
 }
 
-// The run root's cwd holds exactly these children. Anything else that appears
-// there was created by a shell command and is invisible to every other tool.
-const VISIBLE_RUN_ROOT_ENTRIES = new Set(['workspace', 'artifacts', 'skills']);
-
-// Paths already reported as missing, so a stale config entry warns once per
-// process instead of on every shell call.
-const warnedMissingReadablePaths = new Set<string>();
-
-// Home-directory files the shell may read so git and ssh work. Single FILES,
-// never the directory: ~/.ssh/id_* and anything else next to them stay unreadable.
-const HOME_READ_FILES = ['.ssh/known_hosts', '.gitconfig', '.config/git/config'];
-
-// Home subdirectories that hold credentials. A PATH entry inside one of these is
-// never auto-allowed (the user can still allow it explicitly via readablePaths).
-const HOME_DENIED_DIRS = ['.ssh', '.aws', '.gnupg', '.kube', '.docker', '.config', '.npm', '.password-store'];
-
-const warnedSkippedPathDirs = new Set<string>();
-
-/**
- * Split the configured read allowlist into directories and files, because
- * Landlock grants READ_DIR per directory root and READ_FILE per file: passing a
- * file as a directory root (or the reverse) is rejected by the kernel.
- *
- * A path that does not exist on this host is skipped with a single warning — a
- * stale config entry must never break the shell. With `silent` the path is
- * skipped without warning.
- */
-function resolveReadableAllowlist(entries: readonly string[], opts?: { silent?: boolean }): { dirs: string[]; files: string[] } {
-  const dirs: string[] = [];
-  const files: string[] = [];
-
-  for (const entry of entries) {
-    try {
-      if (statSync(entry).isDirectory()) dirs.push(entry);
-      else files.push(entry);
-    } catch {
-      if (!opts?.silent && !warnedMissingReadablePaths.has(entry)) {
-        warnedMissingReadablePaths.add(entry);
-        console.warn(`[execute_shell] ignoring sandbox.readablePaths entry "${entry}": path does not exist`);
-      }
-    }
-  }
-
-  return { dirs, files };
-}
-
-/**
- * Directories on the gateway's PATH, so host CLI tools are readable inside the
- * jail. Only absolute entries are useful, and an entry inside a credential
- * directory is never auto-allowed — that would hand back exactly what the jail
- * is there to protect.
- */
-function pathToolDirs(home: string): string[] {
-  const seen = new Set<string>();
-  const kept: string[] = [];
-
-  for (const entry of (process.env.PATH ?? '').split(':')) {
-    if (!entry.startsWith('/')) continue;
-    if (entry === '/') continue;
-    if (entry === home) continue;
-    if (seen.has(entry)) continue;
-    seen.add(entry);
-
-    const rel = relative(home, entry);
-    const denied = HOME_DENIED_DIRS.find(dir => rel === dir || rel.startsWith(`${dir}/`));
-    if (denied) {
-      if (!warnedSkippedPathDirs.has(entry)) {
-        warnedSkippedPathDirs.add(entry);
-        console.warn(
-          `[execute_shell] not auto-allowing PATH entry "${entry}": it is under the credential directory ~/${denied}. ` +
-            'Allow it explicitly via sandbox.readablePaths if that tool is needed.',
-        );
-      }
-      continue;
-    }
-
-    kept.push(entry);
-  }
-
-  return kept.filter(entry => {
-    try {
-      return statSync(entry).isDirectory();
-    } catch {
-      return false;
-    }
-  });
-}
-
-/** Home-directory config files the shell may read, as absolute paths. */
-function homeReadFiles(home: string): string[] {
-  return HOME_READ_FILES
-    .map(rel => join(home, ...rel.split('/')))
-    .filter(path => existsSync(path));
-}
-
-async function listRunRootEntries(runRoot: string): Promise<Set<string> | null> {
-  try {
-    const entries = await readdir(runRoot, { withFileTypes: true });
-    return new Set(entries.map(entry => entry.name));
-  } catch {
-    return null;
-  }
-}
-
 class ShellTool implements ITool {
   readonly name = 'execute_shell';
 
@@ -302,16 +191,12 @@ class ShellTool implements ITool {
         'NEVER use cat, echo, tee, sed, awk, patch, or similar to handle file content.',
         '',
         'RULES:',
-        '- The cwd is your run root: `cat workspace/foo` and `cat artifacts/foo` both just work',
-        '- All paths are relative to the run root and start with workspace/, artifacts/ or skills/',
-        '- Absolute paths to files outside the run root (/etc/..., ~/...) are rejected as command arguments',
-        '- Shell output may leak real filesystem paths — always continue using relative paths in follow-up tool calls',
-        '- Only workspace/, artifacts/ and skills/ are visible to the other tools. A bare `git clone <url>` creates a directory in the run root that NO tool can read — clone into artifacts/ instead (e.g. `git clone <url> artifacts/<name>`, or pass working_directory: "artifacts").',
-        '- Anything created outside those three directories is invisible and does not appear in the file tree.',
-        '- Writes are confined to artifacts/ and a per-run scratch directory by the Landlock jail.',
-        '- If Landlock is unavailable on this host the command is refused: it never runs. There is no unconfined execution.',
-        '- Reading provider credentials from the environment, dumping the environment, and reading outside the run directory are blocked before execution and fail with a "Blocked:" message. Do not retry them or try to work around them.',
-        '- Command-line tools on PATH are usable; git and ssh read ~/.gitconfig and ~/.ssh/known_hosts only — SSH keys are not readable, authentication uses the SSH agent.',
+        '- The cwd is the run root; all paths are relative and start with workspace/, artifacts/ or skills/ (e.g. `cat workspace/foo`, `cat artifacts/foo`).',
+        '- Only artifacts/ is writable (enforced by the OS); a write anywhere else fails with "Permission denied". Temp files and tool caches also go under artifacts/.',
+        '- workspace/ and skills/ are read-only; only those three directories are visible to the other tools, so clone/build/output into artifacts/ (e.g. `git clone <url> artifacts/<name>`). Anything elsewhere is invisible and does not appear in the file tree.',
+        '- Shell output may leak real filesystem paths; keep using relative paths in later tool calls.',
+        '- `cd ..`, absolute/`~` paths to files outside the run directory as command arguments, environment dumps and privilege escalation are blocked before execution with a "Blocked:" message; do not retry or work around them.',
+        '- If write confinement cannot be applied the command is refused; it never runs unconfined.',
         '',
         'NOT FOR: long-running servers, interactive commands (vim/ssh), watch modes, background processes.',
         'Timeout: default 30s, max 300s.',
@@ -391,37 +276,14 @@ class ShellTool implements ITool {
         ? resolveWithin(runRoot, working_directory)
         : runRoot;
 
-      // Jail-local scratch space. Created here too, not only in
-      // ensureRunRoot(), because tests and older run dirs predate these dirs
-      // and a missing TMPDIR target breaks every tool that needs a temp file.
-      const jailTmp = join(runRoot, '.tmp');
-      const jailCache = join(runRoot, '.cache');
-      await mkdir(jailTmp, { recursive: true, mode: 0o700 });
-      await mkdir(jailCache, { recursive: true, mode: 0o700 });
+      // artifacts/ is the only writable directory in the jail, so it is also
+      // the only scratch space: temp files and tool caches all land here.
+      const artifactsDir = join(runRoot, 'artifacts');
+      await mkdir(artifactsDir, { recursive: true });
 
-      const before = await listRunRootEntries(runRoot);
-
-      // artifacts/ plus the two hidden scratch dirs are writable; workspace/ and
-      // skills/ stay read-only input. The device files get WRITE_FILE only.
-      //
-      // Reads come from three sources: DEFAULT_READ_DIRS/FILES (the system
-      // runtime paths and devices), the sandbox.readablePaths config allowlist
-      // (passed verbatim), and the auto set — every directory on the gateway's
-      // PATH plus the git/ssh config files (~/.gitconfig, ~/.ssh/known_hosts).
-      // The private key in ~/.ssh is deliberately NOT included: SSH
-      // authentication goes through the user's agent, not the key file.
-      // Nothing here can make a path WRITABLE.
-      const home = homedir();
-      const extraReadable = resolveReadableAllowlist(prodConfig.sandbox.readablePaths);
-      const readableDirs = [...new Set([...DEFAULT_READ_DIRS, ...extraReadable.dirs, ...pathToolDirs(home)])];
-      const readableFiles = [...new Set([...DEFAULT_READ_FILES, ...extraReadable.files, ...homeReadFiles(home)])];
       const jailSpec = JSON.stringify({
-        writableDirs: [join(runRoot, 'artifacts'), jailTmp, jailCache],
+        writableDirs: [artifactsDir],
         writableFiles: ['/dev/null', '/dev/tty', '/dev/stdout', '/dev/stderr'],
-        // applyLandlock REPLACES its own defaults with whatever is passed, so
-        // the system read roots and devices are listed out explicitly.
-        readableDirs,
-        readableFiles,
       });
 
       const spawnArgv = [process.execPath, JAIL_LAUNCHER, jailSpec, '--', 'bash', '-c', command];
@@ -430,38 +292,27 @@ class ShellTool implements ITool {
         stdout: 'pipe',
         stderr: 'pipe',
         env: {
-          // Everything else is passed through unchanged — several tools need the
-          // real environment (API keys, tokens, locale) to work at all.
+          // The gateway environment is passed through; temp files and tool
+          // caches are redirected into artifacts/ because it is the only
+          // writable directory.
           ...process.env,
           PATH: process.env.PATH || '/usr/local/bin:/usr/bin:/bin',
           DEBIAN_FRONTEND: 'noninteractive',
-
-          // Redirect every temp and cache location the common toolchains use
-          // into the two jail-local dirs, which are inside the writable set.
-          TMPDIR: jailTmp,
-          TMP: jailTmp,
-          TEMP: jailTmp,
-          XDG_CACHE_HOME: jailCache,
-          BUN_TMPDIR: jailTmp,
-          BUN_INSTALL_CACHE_DIR: join(jailCache, 'bun'),
-          npm_config_cache: join(jailCache, 'npm'),
-          UV_CACHE_DIR: join(jailCache, 'uv'),
-          // uv writes tool environments (and their .tmp dirs) outside
-          // UV_CACHE_DIR; without this, `uvx` still dies on ~/.local/share/uv.
-          UV_TOOL_DIR: join(jailCache, 'uv', 'tools'),
-          PIP_CACHE_DIR: join(jailCache, 'pip'),
-
-          // Rust / Go / pnpm caches write into HOME by default; send them to the run cache.
-          CARGO_HOME: join(jailCache, 'cargo'),
-          GOPATH: join(jailCache, 'go'),
-          GOMODCACHE: join(jailCache, 'go', 'pkg', 'mod'),
-          GOCACHE: join(jailCache, 'go', 'build'),
-          XDG_DATA_HOME: join(jailCache, 'xdg-data'),
-
-          // HOME is not redirected. Reads in HOME are denied by the kernel
-          // except the git/ssh files and PATH dirs allowed above; writes to
-          // HOME stay denied. SSH authentication goes through the user's agent
-          // via SSH_AUTH_SOCK, which is inherited from process.env.
+          TMPDIR: artifactsDir,
+          TMP: artifactsDir,
+          TEMP: artifactsDir,
+          BUN_TMPDIR: artifactsDir,
+          XDG_CACHE_HOME: artifactsDir,
+          BUN_INSTALL_CACHE_DIR: join(artifactsDir, 'bun'),
+          npm_config_cache: join(artifactsDir, 'npm'),
+          UV_CACHE_DIR: join(artifactsDir, 'uv'),
+          UV_TOOL_DIR: join(artifactsDir, 'uv', 'tools'),
+          PIP_CACHE_DIR: join(artifactsDir, 'pip'),
+          CARGO_HOME: join(artifactsDir, 'cargo'),
+          GOPATH: join(artifactsDir, 'go'),
+          GOMODCACHE: join(artifactsDir, 'go', 'pkg', 'mod'),
+          GOCACHE: join(artifactsDir, 'go', 'build'),
+          XDG_DATA_HOME: join(artifactsDir, 'xdg-data'),
         },
       });
 
@@ -474,23 +325,25 @@ class ShellTool implements ITool {
       ]);
 
       const extracted = extractConfinement(rawStderr);
-      let stderr = extracted.stderr;
+      const stderr = extracted.stderr;
       const confinement = extracted.confinement;
-
-      if (!process.env.SSH_AUTH_SOCK && /Permission denied \(publickey/.test(stderr)) {
-        stderr += '\n\n[SSH could not authenticate: no SSH agent is available to the shell (SSH_AUTH_SOCK is unset) and private keys are not readable inside the jail. Start an agent (ssh-add) where the gateway runs, or allow the key file via sandbox.readablePaths.]';
-      }
 
       clearTimeout(killTimer);
       const duration = Date.now() - startTime;
 
-      const after = await listRunRootEntries(runRoot);
-      const createdOutsideRoots = before !== null && after !== null
-        ? [...after].filter(name => !before.has(name) && !VISIBLE_RUN_ROOT_ENTRIES.has(name))
-        : [];
-      const warning = createdOutsideRoots.length > 0
-        ? `Files were created outside the visible roots: ${createdOutsideRoots.join(', ')}. Those paths are invisible to read_file/write_file/apply_diff and do not appear in the file tree. Anything you produce must live under artifacts/ — re-run with working_directory: "artifacts", or move the output there with the shell.`
-        : undefined;
+      // The launcher refuses to run a command at all when Landlock cannot be
+      // applied, so nothing executed and there is no confinement to report.
+      if (exitCode === JAIL_REFUSED_EXIT && stdout === '') {
+        return {
+          success: false,
+          stdout: '',
+          stderr,
+          exitCode: null,
+          timedOut: false,
+          duration,
+          blocked: { rule: 'jail-unavailable' },
+        };
+      }
 
       if (timedOut) {
         return {
@@ -500,7 +353,6 @@ class ShellTool implements ITool {
           exitCode: null,
           timedOut: true,
           duration,
-          ...(warning ? { warning } : {}),
           confinement,
         };
       }
@@ -512,7 +364,6 @@ class ShellTool implements ITool {
         exitCode,
         timedOut: false,
         duration,
-        ...(warning ? { warning } : {}),
         confinement,
       };
     } catch (error) {
