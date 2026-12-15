@@ -119,6 +119,41 @@ export async function loadConversation() {
     throw new Error(`Failed to load history for runId "${id}": API returned no data`)
   }
   setState({ messages: data, status: 'idle' })
+  // A refresh, or a switch back to a conversation, must land on the run the
+  // gateway is still executing rather than on a transcript that stops moving.
+  await attachToRun(id)
+}
+
+/**
+ * Follows a run the gateway is already executing. The browser is the side that
+ * dropped the connection (refresh, conversation switch, a 409 on POST), so the
+ * turn is replayed from its start and then followed live; a 404 simply means
+ * nothing is in flight any more.
+ */
+async function attachToRun(id: string) {
+  invalidateStream()
+  const myVersion = _streamVersion
+  const abortController = new AbortController()
+  _activeAbortController = abortController
+
+  const { data, error } = await api.chat({ runid: id }).stream.get({
+    fetch: { signal: abortController.signal },
+  })
+
+  if (error) {
+    if (_activeAbortController === abortController) {
+      _activeAbortController = null
+    }
+    setState({ status: 'idle' })
+    return
+  }
+
+  setState({ status: 'running' })
+  void consumeStream(asChunkStream(data), {
+    myVersion,
+    abortController,
+    replay: true,
+  })
 }
 
 export function clearConversation() {
@@ -423,10 +458,26 @@ function buildMessageWithAttachments(textMessage: string): ChatCompletionMessage
 }
 
 
-export function stopStream() {
+/**
+ * A stop must reach the gateway, not just this tab: closing the stream only
+ * detaches. The cancel call deliberately carries no AbortSignal — the abort
+ * above kills the stream, and the cancel request has to survive that.
+ */
+export async function stopStream() {
+  const id = runId()
+
   invalidateStream();
   markPendingArtifactsCancelled();
   setState({ status: 'idle' });
+
+  if (!id) return
+
+  const { error } = await api.chat({ runid: id }).cancel.post()
+  // 404 means the run already settled on its own; there is nothing to report.
+  if (failureOf(error)?.status === 404) return
+
+  // Show exactly what the gateway persisted, so a later refresh is identical.
+  await loadConversation()
 }
 
 /**
@@ -473,6 +524,9 @@ interface StreamEvent {
   delta?: string;
   content?: string;
   message?: string;
+  /** CUSTOM events carry their own name and payload. */
+  name?: string;
+  data?: any;
 }
 
 interface StreamChunk {
@@ -488,23 +542,31 @@ function asChunkStream(value: unknown): AsyncIterable<StreamChunk> {
 interface ConsumeStreamOptions {
   myVersion: number;
   abortController: AbortController;
-  mainInstanceIdForTurn: string;
-  /** Runs after the stream settles, and only while this stream is still the live one. */
-  onSettled?: () => void;
+  /** Known up front on the POST path; a replayed run learns it from TURN_STARTED. */
+  mainInstanceIdForTurn?: string;
+  /**
+   * True for a stream that carries a turn this tab did not start, so the state
+   * the POST path builds up front (user message, main instance, assistant
+   * bubble) has to be rebuilt from the stream's own TURN_STARTED.
+   */
+  replay?: boolean;
 }
 
 /**
- * The single consumer of a chat event stream. A fresh turn and a HIL resume
- * differ only in what happens once the stream settles, which the caller passes
- * as `onSettled`; the loop, the failure path and the teardown are shared so the
- * two paths cannot drift apart again.
+ * The single consumer of a chat event stream, shared by a fresh turn, a HIL
+ * resume and a replay. In `replay` mode the stream carries a turn this tab did
+ * not start, so the user message, the main instance id and the assistant bubble
+ * are rebuilt from its TURN_STARTED event; on the POST paths the caller has
+ * already built them and TURN_STARTED is ignored.
  */
 async function consumeStream(data: AsyncIterable<StreamChunk>, opts: ConsumeStreamOptions) {
-  const { myVersion, abortController, mainInstanceIdForTurn, onSettled } = opts;
+  const { myVersion, abortController, replay } = opts;
+  let mainInstanceIdForTurn = opts.mainInstanceIdForTurn ?? '';
+  let turnRendered = replay !== true;
   let warnedMissingInstanceId = false;
 
   try {
-    for await (const chunk of data) {
+    loop: for await (const chunk of data) {
       if (!isStreamAlive(myVersion)) break;
 
       if (!chunk.data) { console.log('No data chunk: \n', chunk); continue; }
@@ -545,6 +607,41 @@ async function consumeStream(data: AsyncIterable<StreamChunk>, opts: ConsumeStre
             event.content);
           break;
         case "CUSTOM": {
+          if (event.name === 'RUN_CANCELLED') {
+            // A user stop is not a failure: the gateway persists the partial
+            // turn, so the stream simply ends here and the finally block
+            // settles the status like any other normal end.
+            setState({ status: 'idle' });
+            break loop;
+          }
+          // TURN_STARTED is ignored on the POST path, which already added these
+          // messages before the stream began; only a replay rebuilds them.
+          if (event.name === 'TURN_STARTED' && replay && !turnRendered) {
+            turnRendered = true;
+            const turn = event.data ?? {};
+            const agentId: string | undefined = typeof turn.agentId === 'string'
+              ? turn.agentId
+              : event.AgentId;
+            // The gateway pushes the whole user message object, not a string.
+            // An approval-resume POST carries an empty content and must not
+            // create an empty bubble; and a suspended turn is already persisted
+            // in history, which loadConversation just loaded, so history ends
+            // with that user message and adding it again would duplicate it.
+            const content = turn.message?.content;
+            const hasContent = (typeof content === 'string' && content.length > 0)
+              || (Array.isArray(content) && content.length > 0);
+            const lastMessage = state.messages[state.messages.length - 1];
+            if (hasContent && lastMessage?.role !== 'user') {
+              addMessage({ role: 'user', content });
+            }
+            if (agentId) {
+              mainInstanceIdForTurn = agentId;
+              setMainInstanceId(agentId);
+            }
+            // Exactly one assistant message, because every later delta appends
+            // to the last message in the transcript.
+            addMessage({ role: 'assistant', content: '' });
+          }
           applyCustomEvent(event, mainInstanceIdForTurn);
           break;
         }
@@ -580,7 +677,6 @@ async function consumeStream(data: AsyncIterable<StreamChunk>, opts: ConsumeStre
       setState({ status: 'idle' });
     }
     revalidate('runIds');
-    if (isStreamAlive(myVersion) && onSettled) onSettled();
   }
 }
 
@@ -677,30 +773,35 @@ export function callstreamandhandleevents(message: string) {
 
       postPromise.then(({ data, error }) => {
         if (error) {
-          console.error('Chat post failed', error);
-          setState({ status: 'idle' });
           if (_activeAbortController === abortController) {
             _activeAbortController = null;
           }
+
+          // 409: the gateway is already running this runId (a retry after a
+          // dropped connection, most often). Drop the message this POST added
+          // optimistically — the run's own TURN_STARTED restores it — and
+          // follow the run that is already in flight instead of erroring.
+          if (failureOf(error)?.status === 409) {
+            setState({ status: 'running', messages: state.messages.slice(0, -1) });
+            void attachToRun(id);
+            return;
+          }
+
+          console.error('Chat post failed', error);
+          setState({ status: 'idle' });
           return;
         }
 
         addMessage({ role: 'assistant', content: '' })
 
-        // A fresh turn is the only path that labels the conversation: the label
-        // is the user's own opening text, which a resume does not have.
+        // The label is the gateway's job now: it is set once, at creation, so a
+        // manual rename is never overwritten by a later turn.
+        revalidate('runIds');
+
         void consumeStream(asChunkStream(data), {
           myVersion,
           abortController,
           mainInstanceIdForTurn,
-          onSettled: () => {
-            const previewText = typeof messagetosend.content === 'string'
-              ? messagetosend.content.slice(0, 100)
-              : '';
-            if (previewText) {
-              api.history.label({ runid: id }).patch({ label: previewText }).catch(() => {});
-            }
-          },
         });
       })
       .catch((err) => {
@@ -770,7 +871,7 @@ export function resumeWithDecision(decisions: Record<string, { approved: boolean
         return;
       }
 
-      // No onSettled: a resumed run must not relabel the conversation.
+      // A resumed run continues the same turn and must not relabel it.
       void consumeStream(asChunkStream(data), {
         myVersion,
         abortController,

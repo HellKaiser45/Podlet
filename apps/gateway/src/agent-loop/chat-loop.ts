@@ -8,6 +8,9 @@ import { randomUUIDv7 } from "bun";
 import { VirtualFileSystem } from "../system/sandbox";
 import { runGeneration } from "./generation-runner";
 
+/** The single wording of a user-initiated stop, shared by every path below. */
+const CANCELLED_MESSAGE = 'Run cancelled by the user';
+
 export class AgentChatLoop {
   private context: ExecutionContext;
   private agentDef: Agent;
@@ -28,6 +31,30 @@ export class AgentChatLoop {
     stream.push(event);
   }
 
+  /**
+   * The run's cancel signal. The route keeps the eventManager entry until the
+   * run is terminal, so it is readable for the whole life of the run; a missing
+   * entry simply means there is nothing that can be cancelled.
+   */
+  private runSignal(): AbortSignal | undefined {
+    return this.appContainer.eventManager[this.context.input.runId]?.signal;
+  }
+
+  /**
+   * Terminal, user-initiated stop. No RUN_ERROR: the UI renders RUN_ERROR as a
+   * red failure banner, and the user stopping the run is not a failure.
+   */
+  private cancelRun(): void {
+    this.context.error = CANCELLED_MESSAGE;
+    this.emit({
+      AgentId: this.agentDef.agentId,
+      type: EventType.CUSTOM,
+      name: 'RUN_CANCELLED',
+      data: { message: CANCELLED_MESSAGE },
+    } as CustomBaseEvent);
+    this.transitionTo(AgentState.FAILED);
+  }
+
   constructor(
     ex: ExecutionContext,
     appcontainer: AppContainer,
@@ -44,6 +71,20 @@ export class AgentChatLoop {
     let iterations = 0;
 
     while (iterations < this.context.maxIterations) {
+      // Checked before the LLM is called, so a cancel never lands in the middle
+      // of a turn: every tool result of the previous iteration is already in
+      // history and the transcript stays a valid conversation.
+      if (this.runSignal()?.aborted) {
+        // callLLM's catch already emitted RUN_CANCELLED and moved to FAILED; emitting again would double the event.
+        if (this.context.currentState !== AgentState.FAILED) {
+          this.cancelRun();
+        }
+        // Returning here skips the FAILED case below, so the frame is marked
+        // exactly where that case would have marked it.
+        this.context.frame.status = "error";
+        return this.context.frame;
+      }
+
       switch (this.context.currentState) {
         case AgentState.INITIALIZING: {
           // Create runs/<runId>/(artifacts, workspace -> global, skills -> assigned)
@@ -165,8 +206,11 @@ export class AgentChatLoop {
     }
     schedule(SILENCE_AFTER_MS);
 
+    // Declared outside the try: an aborted stream throws, and the partial text
+    // accumulated so far is what the cancel path below saves into history.
+    const accu = new MessageAccumulator();
+
     try {
-      const accu = new MessageAccumulator();
       let terminalFinishReason: "stop" | "tool_calls" | null = null;
 
       const messageId = randomUUIDv7()
@@ -187,7 +231,7 @@ export class AgentChatLoop {
         } as any)
       }
 
-      for await (const choice of this.appContainer.agentClient.chatStream(this.agentDef.agentId, this.context.frame.history, this.vfs)) {
+      for await (const choice of this.appContainer.agentClient.chatStream(this.agentDef.agentId, this.context.frame.history, this.vfs, this.runSignal())) {
         if (!choice.choices || choice.choices.length === 0) continue;
 
         const chunk = choice.choices[0];
@@ -350,6 +394,21 @@ export class AgentChatLoop {
         this.transitionTo(AgentState.COMPLETED)
       }
     } catch (error) {
+      // A stream cut by the run signal is the user's Stop, not a failure: keep
+      // the text that did arrive so the transcript shows what was said, then
+      // end the run with the cancel event instead of the red RUN_ERROR banner.
+      if (this.runSignal()?.aborted) {
+        const partial = accu.buildMessage();
+        // No tool_calls: whatever calls arrived were half-received, and an
+        // assistant message with tool_calls but no tool results would make the
+        // next request die on AI_MissingToolResultsError.
+        if (typeof partial.content === 'string' && partial.content.length > 0) {
+          this.context.frame.history.push({ role: 'assistant', content: partial.content, refusal: null });
+        }
+        this.cancelRun();
+        return;
+      }
+
       const errMsg = error instanceof Error ? error.message : String(error);
       this.context.error = errMsg;
       console.error('[chat-loop] callLLM failed:', error);
@@ -415,7 +474,7 @@ export class AgentChatLoop {
         let toolPromise: Promise<LiteLLMMessage>;
 
         if (this.coreToolsManager?.isCoreTool(call.function.name)) {
-          toolPromise = this.coreToolsManager.execute(call.function.name, call.id, args);
+          toolPromise = this.coreToolsManager.execute(call.function.name, call.id, args, this.runSignal());
         } else if (this.appContainer.agentToolsManager.isAgentTool(call.function.name)) {
           toolPromise = this.appContainer.agentToolsManager.execute(
             call.function.name,
@@ -427,7 +486,7 @@ export class AgentChatLoop {
             (this.context.iteration || 0)
           );
         } else if (this.appContainer.mcpManager.isRunning(call.function.name)) {
-          toolPromise = this.appContainer.mcpManager.call(call.function.name, call.id, args);
+          toolPromise = this.appContainer.mcpManager.call(call.function.name, call.id, args, this.runSignal());
         } else {
           throw new Error(`Tool not found: ${call.function.name}`);
         }

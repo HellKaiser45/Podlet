@@ -1,7 +1,7 @@
 import { createAsync, useNavigate, query, revalidate } from "@solidjs/router";
 import { api } from "../utils/api/share.api";
 import uuidv4 from "../utils/uuid";
-import { createMemo, createSignal, For, Show } from "solid-js";
+import { createMemo, createSignal, For, onCleanup, onMount, Show } from "solid-js";
 import { Portal } from "solid-js/web";
 
 const getRunIds = query(async () => {
@@ -29,6 +29,20 @@ export default function Sidebar(props: { children: any }) {
 
   const [searchQuery, setSearchQuery] = createSignal<string>("");
   const [tooltip, setTooltip] = createSignal<{ text: string; x: number; y: number } | null>(null);
+
+  // A run's status only changes on the gateway, so the history is polled while
+  // some run is in flight. Nothing is fetched while every row is idle, so an
+  // idle sidebar does no background work.
+  let statusPoll: ReturnType<typeof setInterval> | undefined;
+  const hasActiveRun = () => (runids() ?? []).some(r => r.status != null);
+
+  onMount(() => {
+    statusPoll = setInterval(() => {
+      if (hasActiveRun()) revalidate('runIds');
+    }, 10_000);
+  });
+
+  onCleanup(() => clearInterval(statusPoll));
 
   const filteredRunIds = createMemo(() => {
     const query = searchQuery().toLowerCase().trim();
@@ -182,6 +196,22 @@ export default function Sidebar(props: { children: any }) {
                       <svg xmlns="http://www.w3.org/2000/svg" class="size-4 shrink-0 opacity-60" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.5">
                         <path stroke-linecap="round" stroke-linejoin="round" d="M7.5 8.25h9m-9 3H12m-9.75 1.51c0 1.6 1.123 2.994 2.707 3.227 1.129.166 2.27.293 3.423.379.35.026.67.21.865.501L12 21l2.755-4.133a1.14 1.14 0 0 1 .865-.501 48.172 48.172 0 0 0 3.423-.379c1.584-.233 2.707-1.626 2.707-3.228V6.741c0-1.602-1.123-2.995-2.707-3.228A48.394 48.394 0 0 0 12 3c-2.392 0-4.744.175-7.043.513C3.373 3.746 2.25 5.14 2.25 6.741v6.018Z" />
                       </svg>
+
+                      {/* The run outlives this browser's stream, so the row itself
+                          has to say whether it is still working. */}
+                      <Show when={runid.status === 'running'}>
+                        <span
+                          class="loading loading-spinner loading-xs shrink-0 opacity-60"
+                          title="Agent is working"
+                        />
+                      </Show>
+                      <Show when={runid.status === 'awaiting_approval'}>
+                        <span class="shrink-0 text-warning" title="Paused — waiting for your approval">
+                          <svg xmlns="http://www.w3.org/2000/svg" class="size-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
+                            <path stroke-linecap="round" stroke-linejoin="round" d="M10 4v16M14 4v16" />
+                          </svg>
+                        </span>
+                      </Show>
 
                       <div class="is-drawer-close:hidden flex items-center gap-1 flex-1 min-w-0">
                         {isEditing() ? (

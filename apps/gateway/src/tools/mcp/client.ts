@@ -78,7 +78,12 @@ export default class MCPManager {
     await Promise.all(servertostart)
   }
 
-  async call(toolname: string, toolCallId: string, args: Record<string, unknown>): Promise<LiteLLMMessage> {
+  async call(
+    toolname: string,
+    toolCallId: string,
+    args: Record<string, unknown>,
+    signal?: AbortSignal,
+  ): Promise<LiteLLMMessage> {
     let mcpId: string | null = null;
     let actualToolName: string | null = null;
     for (const [id, instance] of Object.entries(this.runningInstances)) {
@@ -95,7 +100,13 @@ export default class MCPManager {
     if (!mcpId || actualToolName === null) {
       throw new Error(`No running MCP instance found for tool: ${toolname}`);
     }
-    const result = await this.runningInstances[mcpId].client.callTool({ name: actualToolName, arguments: args })
+    // The signal rides on the SDK's per-request options, so a user Stop cancels
+    // the in-flight MCP request rather than abandoning it mid-call.
+    const result = await this.runningInstances[mcpId].client.callTool(
+      { name: actualToolName, arguments: args },
+      undefined,
+      { signal },
+    )
     return {
       role: "tool",
       tool_call_id: toolCallId,
