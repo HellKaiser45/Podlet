@@ -1,23 +1,21 @@
 import { dlopen, FFIType, ptr } from 'bun:ffi';
-import { applyLandlock, type LandlockOptions, type LandlockStatus } from './landlock';
+import { applyLandlock, JAIL_REFUSED_EXIT, type LandlockOptions, type LandlockStatus } from './landlock';
 
 // ---------------------------------------------------------------------------
 // Landlock jail launcher
 // ---------------------------------------------------------------------------
 //
-// Invoked as:  bun run jail_launcher.ts '<spec>' -- <command> [args...]
+// Invoked as:  bun run jail_launcher.ts '<json-spec>' -- <command> [args...]
 //
-// where `<spec>` is JSON:
+// where `<spec>` is JSON and nothing else:
 //   {
-//     "writableDirs":  ["/abs/dir", ...],       // recursive write access
-//     "writableFiles": ["/dev/null", ...],      // WRITE_FILE only (devices)
-//     "readableDirs":  ["/abs/dir", ...],       // optional extra read roots
-//     "readableFiles": ["/abs/file", ...]       // optional extra readable files
+//     "writableDirs":  ["/abs/dir", ...],       // required, non-empty, recursive
+//     "writableFiles": ["/dev/null", ...]       // optional, WRITE_FILE only
 //   }
 //
-// A bare absolute path is still accepted and read as a one-entry
-// `writableDirs` (with /dev/null and /dev/tty as the only writable files), so
-// older callers keep working.
+// The jail confines WRITES only: anything outside `writableDirs` /
+// `writableFiles` is unwritable by the kernel. Reads are NOT confined here; a
+// separate command guard rejects obvious attempts before a command runs.
 //
 // Landlock confinement is per-process and irreversible, so it can never be
 // applied inside the gateway: the gateway would jail itself and every later
@@ -26,9 +24,10 @@ import { applyLandlock, type LandlockOptions, type LandlockStatus } from './land
 // execvp. The result is a shell that is both jailed and orphaned — no jailed
 // parent lingers to be inherited by anything else.
 //
-// The status line below is the only channel back to the gateway. It is printed
-// before the exec, so the parent reads the truth about whether confinement
-// actually took effect rather than assuming it did.
+// Fail closed: if the ruleset cannot be applied, the command NEVER runs. The
+// process prints why and exits JAIL_REFUSED_EXIT. When it does apply, the
+// status line below is printed before the exec, so the parent reads the truth
+// about whether confinement actually took effect rather than assuming it did.
 
 const STATUS_PREFIX = '[podlet-jail] ';
 
@@ -49,10 +48,6 @@ function isStringArray(value: unknown): value is string[] {
 
 /** Parse the spec argument into the options applyLandlock() wants. */
 function parseJailSpec(raw: string): LandlockOptions {
-  if (!raw.trimStart().startsWith('{')) {
-    return { writableDirs: [raw], writableFiles: DEFAULT_WRITABLE_FILES };
-  }
-
   let parsed: unknown;
   try {
     parsed = JSON.parse(raw);
@@ -63,8 +58,6 @@ function parseJailSpec(raw: string): LandlockOptions {
   const spec = parsed as {
     writableDirs?: unknown;
     writableFiles?: unknown;
-    readableDirs?: unknown;
-    readableFiles?: unknown;
   };
   if (!isStringArray(spec.writableDirs) || spec.writableDirs.length === 0) {
     fail('jail spec needs a non-empty "writableDirs" array of paths');
@@ -72,20 +65,10 @@ function parseJailSpec(raw: string): LandlockOptions {
   if (spec.writableFiles !== undefined && !isStringArray(spec.writableFiles)) {
     fail('jail spec "writableFiles" must be an array of paths');
   }
-  if (spec.readableDirs !== undefined && !isStringArray(spec.readableDirs)) {
-    fail('jail spec "readableDirs" must be an array of paths');
-  }
-  if (spec.readableFiles !== undefined && !isStringArray(spec.readableFiles)) {
-    fail('jail spec "readableFiles" must be an array of paths');
-  }
 
   return {
     writableDirs: spec.writableDirs,
     writableFiles: spec.writableFiles ?? DEFAULT_WRITABLE_FILES,
-    // Read allowlist. Omitted -> applyLandlock uses its own defaults; supplied
-    // -> it REPLACES those defaults, so the caller must include them itself.
-    ...(spec.readableDirs !== undefined ? { readableDirs: spec.readableDirs } : {}),
-    ...(spec.readableFiles !== undefined ? { readableFiles: spec.readableFiles } : {}),
   };
 }
 
@@ -93,7 +76,7 @@ const argv = process.argv.slice(2);
 const separator = argv.indexOf('--');
 
 if (separator < 1) {
-  process.stderr.write("usage: jail_launcher.ts '<json-spec>| <writable-root>' -- <command> [args...]\n");
+  process.stderr.write("usage: jail_launcher.ts '<json-spec>' -- <command> [args...]\n");
   process.exit(64);
 }
 
@@ -105,9 +88,16 @@ if (command.length === 0) {
   process.exit(64);
 }
 
-// Degraded, not crashed: if Landlock is unavailable the command still runs, and
-// the caller is told so it can warn the user.
 const status = applyLandlock(jailOptions);
+
+// Fail closed: no jail, no command. Nothing is emitted on the status channel
+// because there is no status worth reporting to the gateway.
+if (!status.applied) {
+  process.stderr.write(
+    `jail_launcher: refusing to run ${command[0]}: Landlock unavailable (${status.message})\n`,
+  );
+  process.exit(JAIL_REFUSED_EXIT);
+}
 
 emitStatus(status);
 
