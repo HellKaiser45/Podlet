@@ -228,33 +228,15 @@ Agents cannot touch anything outside these roots or the `~/.podlet/skills/` fold
 
 ## Sandboxing & Security
 
-Shell commands the agent runs are confined by **Landlock**, a Linux security module applied by a short-lived helper process that then `execvp`s the real command. Confinement covers **reads and writes**: the only writable locations are the run's `workspace/` and `artifacts/` roots. Readable are the run roots, the scratch dirs, `/usr`, `/usr/local`, `/lib`, `/lib64`, `/bin`, `/sbin`, `/opt`, `/snap`, `/etc`, `/tmp`, every directory on the gateway's `PATH` (except credential directories such as `~/.config` and `~/.ssh`), `/dev/null`, `/dev/urandom`, plus the single files `~/.gitconfig` and `~/.ssh/known_hosts`. Private keys in `~/.ssh` are **not** readable: SSH works through the user's SSH agent, so `SSH_AUTH_SOCK` must be set where the gateway runs. `/root`, the rest of `~/.ssh` and `/proc/*/environ` are not reachable from inside a jail.
+Shell commands the agent runs are confined by **Landlock**, a Linux security module applied by a short-lived helper process that then `execvp`s the real command. The jail is **write-only**:
 
-On a kernel too old to express read confinement, the jail falls back to a **write-only** ruleset and logs a loud `[landlock] WARNING:` — reads are then unconfined. Outside Linux (or in an unprivileged environment) Landlock is unavailable and the command runs unconfined.
-
-A separate pre-spawn command filter (`shell_guard`) rejects obvious credential reads, but it is a UX guard, not the security boundary — it is bypassable by design and must not be relied on.
+1. **Writes:** the shell can write only inside the run's `artifacts/` directory. The kernel (Landlock) blocks every other write, including `workspace/`, `skills/` and the rest of the run directory.
+2. **Reads:** not confined by the kernel. The command guard (`shell_guard.ts`) rejects the obvious attempts before a command runs: `cd ..`, absolute or `~` paths to files outside the run directory used as command arguments, environment dumps, privilege escalation.
+3. **No Landlock, no shell:** if write confinement cannot be applied the command is refused and never runs unconfined.
+4. **Temporary files and tool caches** (bun, npm, uv, pip, cargo, go) are redirected under `artifacts/`, the only writable place.
+5. **There is no sandbox configuration.**
 
 Provider API keys live in `~/.podlet/.env` and are never loaded into the gateway process environment; they are injected into LLM calls only.
-
-### Extra readable paths
-
-When a tool lives somewhere the jail does not grant, add it to `sandbox.readablePaths`:
-
-```json
-{
-  "sandbox": {
-    "readablePaths": ["/home/me/.config/gh", "/opt/custom-tool"]
-  }
-}
-```
-
-- Absolute paths only; relative entries are dropped.
-- A path may be a file or a directory.
-- A path that does not exist on the host is ignored with a warning.
-- Entries are **never** writable — this only widens reads.
-- Empty by default: nothing is granted unless you list it.
-
-Allowing a directory that holds secrets (for example all of `~/.ssh`) makes those secrets readable to the agent — list the narrowest path that works.
 
 **Verifying the jail:** Landlock cannot run on macOS, so verification happens inside the container. Build the image, then:
 
@@ -262,7 +244,7 @@ Allowing a directory that holds secrets (for example all of `~/.ssh`) makes thos
 docker compose run --rm gateway bun run scripts/verify-jail.ts /app/workspace
 ```
 
-The script applies the production ruleset to itself and probes reads and writes on both sides of the allowlist, printing a PASS/FAIL table and exiting non-zero on any deviation. The Docker image build is **not yet verified** — this command is how to verify it; nothing in this repo has confirmed a successful jail run inside a built image.
+The script applies the production ruleset to itself and probes writes inside `artifacts/` and outside it, printing a PASS/FAIL table and exiting non-zero on any deviation. The Docker image build is **not yet verified** — this command is how to verify it; nothing in this repo has confirmed a successful jail run inside a built image.
 
 ---
 

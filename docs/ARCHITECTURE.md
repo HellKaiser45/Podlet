@@ -55,7 +55,7 @@ apps/
       system/                  everything stateful
         sandbox.ts             VirtualFileSystem — virtual paths, tree, uploads, archives
         tree-policy.ts         gitignore parser + NOISE/HEAVY classification
-        landlock.ts            Landlock READ **and** WRITE confinement via bun:ffi
+        landlock.ts            Landlock WRITE confinement via bun:ffi (reads are not confined)
         jail_launcher.ts       short-lived process: confine self, then execvp the command
         shell_guard.ts         pre-spawn command filter (UX + defense in depth only)
         agents.ts  prompts.ts  skills.ts  models.ts  mcp/  secrets.ts
@@ -97,7 +97,7 @@ agent_core_py/                 FastAPI LLM/STT service
 scripts/
   init.ts                      interactive setup wizard
   start.ts                     dev supervisor (python + gateway + web)
-  verify-jail.ts               self-jails and probes Landlock reads/writes (Linux/container only)
+  verify-jail.ts               self-jails and probes that writes outside the root are denied (Linux/container only)
 ```
 
 **Boundary rule:** `packages/types` may be imported by gateway and web. The web app must never import from `apps/gateway/src/**` except the `App` **type**.
@@ -133,7 +133,7 @@ Docker bind-mounts this to `/root/.podlet`; `HOME=/root` is pinned in the image 
 | `artifacts` | `runs/<runId>/artifacts` | yes | yes |
 | `skills` | `~/.podlet/skills` | no | yes |
 
-Every tool path must start with `workspace/`, `artifacts/`, or `skills/` — anything else is rejected. These three roots are also exactly what the Landlock jail gets as writable/readable run roots (§6).
+Every tool path must start with `workspace/`, `artifacts/`, or `skills/` — anything else is rejected. Of these three roots, only `artifacts/` is writable inside the Landlock jail (§6).
 
 **Never** build a real filesystem path from user/model input without routing it through `resolveVirtual()`. That function is the path-traversal boundary: it rejects `..`, absolute paths, and symlink escapes.
 
@@ -282,29 +282,28 @@ Two layers. Exactly one of them is the boundary.
 A Linux LSM applied by a short-lived helper process, which then `execvp`s the real command (`jail_launcher.ts`). Confinement is inherited by every child and is **irreversible** — which is why it can never be applied inside the gateway process itself.
 
 - Raw syscalls via `bun:ffi`; there are no glibc wrappers.
-- **Reads and writes are both confined.** Better to allowlist every interpreter and binary in the image than to leave read access open.
+- **Writes only are confined.** Reads are not confined by the kernel; they are guarded by `shell_guard.ts` before a command runs.
 - Deny-by-default ruleset, allowlisted:
 
   | Kind | Paths |
   |---|---|
-  | Write roots (also readable) | the run roots the gateway hands to shell tools — `workspace/` and `artifacts/` for that run |
-  | Read-only dirs (`DEFAULT_READ_DIRS`) | `/usr`, `/lib`, `/lib64`, `/bin`, `/sbin`, `/etc`, `/tmp` |
-  | Read-only files (`DEFAULT_READ_FILES`) | `/dev/null`, `/dev/urandom` |
+  | Writable dirs | the run's `artifacts/` — and nothing else |
+  | Writable files | `/dev/null`, `/dev/tty`, `/dev/stdout`, `/dev/stderr` |
+  | Reads | not confined by the kernel (guarded by `shell_guard.ts`) |
 
-  `/proc`, the rest of `/dev`, and `/root` are deliberately **not** allowlisted. `/etc` is readable as a documented trade-off (the TLS stack and `git` need it); `/proc/self/environ` is not.
-- Reads are granted with both `READ_FILE` and `READ_DIR`: `READ_FILE` alone breaks tree walks, `READ_DIR` alone lets a process `stat` a directory it can never open a file in.
-- **Degrade loudly, never silently.** On a kernel whose ABI cannot express read confinement, the jail retries as a **write-only** ruleset and prints a loud `[landlock] WARNING:` line on stderr saying that reads are unconfined and `~/.ssh`, `/root`, `/proc/*/environ` are reachable. On a non-Linux host, or if even the write-only ruleset fails, `applyLandlock` returns `applied: false` and the command still runs. The reported status/ABI is how the gateway knows which mode it is in.
-- Because macOS cannot run Landlock, **this code can only be verified inside the container.**
+  Everything outside `artifacts/` — including `workspace/`, `skills/` and the rest of the run directory — fails with EACCES on write. There is no read allowlist and no sandbox configuration.
+- Temporary files and tool caches (bun, npm, uv, pip, cargo, go) are redirected under `artifacts/`, the only writable place.
+- **Fail closed.** If write confinement cannot be applied, the command is refused and never runs unconfined: `applyLandlock` reporting `applied: false` is an error, not a quiet downgrade. Because macOS cannot run Landlock, **this code can only be verified inside the container.**
 
 #### How to verify the jail
 
-`scripts/verify-jail.ts` is the verification harness: it applies the **production** `applyLandlock` (imported from `system/landlock.ts`, same ruleset shell tools get), then runs probes for reads and writes both inside and outside the allowlist and exits non-zero on any deviation. It **must run as a non-root user**: the denied-read probes use the caller's own home directory as the forbidden target, so as root they would hit a path the process already owns and prove nothing. Run it through the container:
+`scripts/verify-jail.ts` is the verification harness: it applies the **production** `applyLandlock` (imported from `system/landlock.ts`, same ruleset shell tools get), then checks that writes outside the writable directory are denied while reads still work, and exits non-zero on any deviation. It **must run as a non-root user** (the script refuses root). Run it through the container:
 
 ```bash
 docker compose run --rm gateway bun run scripts/verify-jail.ts /app/workspace
 ```
 
-Expected: `landlock ABI <n>` and every probe PASS — the canary file in the caller's home directory, `readdir` of the home directory and `/proc/self/environ` denied; `/etc/passwd`, `/usr/lib`, `/dev/urandom` and run-root files allowed; writes to `/tmp` and to the home directory denied; writes inside the run root allowed. The script creates the canary before jailing itself and refuses to run as root, since `/root`-based probes pass on file ownership alone and would prove nothing about Landlock.
+Expected: `landlock ABI <n>` and every probe PASS — writes to `/tmp`, to the home directory and a `mkdir` next to the run root denied; writes and reads inside the run root allowed; reading the home directory, `/etc/passwd` and `/dev/urandom` allowed, because reads are not confined. The script creates its probe files before jailing itself, since nothing outside the run root can be written afterwards.
 
 **Status: the Docker build itself is unverified.** No build of the image has been run and confirmed from this repo state, so do not describe the jail as "verified in Docker" — the honest claim is that the harness exists and is the way to verify. Any change to `landlock.ts`, `jail_launcher.ts`, or the Dockerfile is unverified until that command passes inside a built image.
 
@@ -312,7 +311,7 @@ Expected: `landlock ABI <n>` and every probe PASS — the canary file in the cal
 
 A pre-spawn string filter that rejects obvious credential reads and returns a readable message. It is **best-effort and bypassable** — interpreter one-liners, `xargs`, `find -exec`, env-var indirection, and `${IFS}` all get through. It exists to fail fast with a good error, not to stop a determined attacker.
 
-**Do not treat `shell_guard` as the security boundary, and do not add rules to it expecting them to hold.** If a rule needs to actually hold, it belongs in Landlock. The same goes for its role in the write-only fallback above: in that mode reads are guarded by nothing but `shell_guard`, which is precisely why the warning is loud.
+**Do not treat `shell_guard` as the security boundary, and do not add rules to it expecting them to hold.** If a rule needs to actually hold, it belongs in Landlock. Reads outside the run directory are guarded by nothing but `shell_guard`: the kernel jail confines writes only, so a command that gets past the guard can read any file the gateway user can read.
 
 ### Other invariants
 
