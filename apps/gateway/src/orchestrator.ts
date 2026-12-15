@@ -57,6 +57,7 @@ export class AgentOrchestrator {
   }
 
   async EndingEventHandler(input: RunAgentInput, res: AgentStackFrame) {
+    const cancelled = this.appContainer.eventManager[input.runId]?.signal.aborted === true;
     const conversationHistory = res.history.filter(m => {
       if (m.role === 'user') return true
       if (m.role === 'assistant' && !('tool_calls' in m && (m as any).tool_calls?.length)) return true
@@ -79,7 +80,13 @@ export class AgentOrchestrator {
     if (res.status === 'error') {
       // A failed or user-cancelled run still owns the user's turn and whatever
       // the assistant already produced: dropping it loses the user's message.
-      console.error(`[Orchestrator] Run ${input.runId} ended with status: error`);
+      // A user stop is logged separately, so the error line below is reserved
+      // for real failures.
+      if (cancelled) {
+        console.info(`[Orchestrator] Run ${input.runId} cancelled by the user`);
+      } else {
+        console.error(`[Orchestrator] Run ${input.runId} ended with status: error`);
+      }
     }
     else {
       this.appContainer.eventManager[input.runId].push({
