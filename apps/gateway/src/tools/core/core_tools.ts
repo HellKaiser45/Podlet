@@ -118,6 +118,8 @@ export interface ShellExecutionResult {
   blocked?: { rule: string };
   /** What the command was actually confined by. Absent when no command ran. */
   confinement?: ShellConfinement;
+  /** Set when the user stopped the run; the process was killed like a timeout. */
+  cancelled?: boolean;
 }
 
 // What the command was actually confined by. The launcher never runs a command
@@ -227,7 +229,7 @@ class ShellTool implements ITool {
   private vfs?: VirtualFileSystem;
   setVfs(vfs: VirtualFileSystem) { this.vfs = vfs; }
 
-  async execute(args: Record<string, any>): Promise<ShellExecutionResult> {
+  async execute(args: Record<string, any>, signal?: AbortSignal): Promise<ShellExecutionResult> {
     const { command, working_directory, timeout = 30 } = args;
     const startTime = Date.now();
     let timedOut = false;
@@ -318,6 +320,12 @@ class ShellTool implements ITool {
 
       const killTimer = setTimeout(() => { timedOut = true; proc.kill(); }, timeout * 1000);
 
+      // A user cancel kills the direct child the same way the timeout does.
+      // Grandchildren of the command are not killed -- a known limit.
+      let cancelledByUser = false;
+      const onAbort = () => { cancelledByUser = true; proc.kill(); };
+      signal?.addEventListener('abort', onAbort, { once: true });
+
       const [stdout, rawStderr, exitCode] = await Promise.all([
         new Response(proc.stdout).text().catch(() => ''),
         new Response(proc.stderr).text().catch(() => ''),
@@ -329,6 +337,8 @@ class ShellTool implements ITool {
       const confinement = extracted.confinement;
 
       clearTimeout(killTimer);
+      // The process is gone: no abort listener may outlive it.
+      signal?.removeEventListener('abort', onAbort);
       const duration = Date.now() - startTime;
 
       // The launcher refuses to run a command at all when Landlock cannot be
@@ -342,6 +352,19 @@ class ShellTool implements ITool {
           timedOut: false,
           duration,
           blocked: { rule: 'jail-unavailable' },
+        };
+      }
+
+      if (cancelledByUser) {
+        return {
+          success: false,
+          stdout,
+          stderr: stderr + '\n\n[Command cancelled by the user]',
+          exitCode: null,
+          timedOut: false,
+          duration,
+          cancelled: true,
+          confinement,
         };
       }
 
@@ -792,7 +815,8 @@ export class CoreToolsManager {
   async execute(
     toolName: string,
     toolCallId: string,
-    args: Record<string, unknown>
+    args: Record<string, unknown>,
+    signal?: AbortSignal
   ): Promise<ChatCompletionToolMessageParam> {
     const tool = this.tools.get(toolName);
     if (!tool) return this.makeError(toolCallId, `Core tool not found: ${toolName}`);
@@ -806,7 +830,9 @@ export class CoreToolsManager {
       // ShellTool itself resolves `working_directory` against the run root and
       // defaults to it, so arguments are forwarded untouched. Only the output
       // needs sanitising, because commands like `pwd` print real paths.
-      const result = withConfinementNote(await tool.execute(args) as ShellExecutionResult);
+      // The shell tool is the only core tool that can be interrupted: it holds a
+      // live process, everything else is a short in-process call.
+      const result = withConfinementNote(await this.shellTool.execute(args, signal) as ShellExecutionResult);
 
       // Sanitize stdout and stderr — commands like `pwd` or `ls -la` will
       // print real filesystem paths that must not reach the model.

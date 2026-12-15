@@ -1393,6 +1393,9 @@ async def generate_stream(req: GenerateRequest):
     async def event_generator():
         last_job_id: Optional[str] = None
         iterator = source.__aiter__()
+        # Hoisted out of the loop: on cancellation it holds the step that was
+        # still in flight, which the except branch below must cancel.
+        pending: Optional[asyncio.Future] = None
         try:
             while True:
                 # Drive __anext__ as a Task so a keep-alive frame can be sent
@@ -1414,9 +1417,20 @@ async def generate_stream(req: GenerateRequest):
                     last_job_id = event["job_id"]
                 yield f"data: {json.dumps(event)}\n\n"
         except asyncio.CancelledError:
-            # The client disconnected. The provider job is not cancelled here:
-            # it may keep running (and being billed) server-side, which is
-            # expected and documented.
+            # The client disconnected. Cancel the step still in flight so the
+            # local litellm call stops: no image is downloaded and written to
+            # out_path and video polling stops. A video job already submitted
+            # to the provider may still run (and be billed) server-side, which
+            # cannot be cancelled from here.
+            if pending is not None and not pending.done():
+                # Never let a cancel failure swallow the re-raise below.
+                try:
+                    pending.cancel()
+                except Exception as cancel_err:  # noqa: BLE001 -- best effort
+                    print(
+                        f"Could not cancel in-flight generation step: "
+                        f"{type(cancel_err).__name__}: {cancel_err}"
+                    )
             print(
                 f"Generation cancelled: kind={req.kind} "
                 f"provider={req.provider} model={req.model} job_id={last_job_id}"

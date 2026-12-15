@@ -10,26 +10,33 @@ export class HistoryCRUDClient {
 
   private extractPreview(content: LiteLLMMessage['content'], maxLength: number): string | null {
     if (typeof content === 'string') {
-      return content.slice(0, maxLength);
+      const text = content.trim();
+      return text.length > 0 ? text.slice(0, maxLength) : null;
     }
     if (Array.isArray(content)) {
       const textParts = content
         .filter(part => part.type === 'text')
-        .map(part => (part as any).text)
-        .join(' ');
+        .map(part => (part as any).text as string)
+        .filter(text => typeof text === 'string' && !text.startsWith('[ATTACHED]'))
+        .join(' ')
+        .trim();
       return textParts.length > 0 ? textParts.slice(0, maxLength) : null;
     }
     return null;
   }
 
   /**
-   * Create a new history entry for a run
+   * Create a new history entry for a run.
+   *
+   * The label is derived from the user's first message at creation and is never
+   * rewritten by the gateway afterwards, so manual renames persist.
    */
   async create(runId: string, initialHistory: LiteLLMMessage[] = [], previewLength = 100): Promise<void> {
     const firstContent = initialHistory[0]?.content;
     const preview = firstContent ? this.extractPreview(firstContent, previewLength) : null;
+    const label = firstContent ? this.extractPreview(firstContent, this.LABEL_MAX_LENGTH) : null;
 
-    await this.db.insert(run_history).values({ runId, history: initialHistory, preview });
+    await this.db.insert(run_history).values({ runId, history: initialHistory, preview, label });
   }
 
   /**

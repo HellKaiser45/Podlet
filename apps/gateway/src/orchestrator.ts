@@ -17,6 +17,12 @@ function detectnewleaf(input: AgentStackFrame): boolean {
   else if (input.status === "completed") {
     return false
   }
+  // A run cancelled while it was resuming from an approval comes back as an
+  // error leaf. It is still the newest leaf of the stack, so it is returned
+  // instead of thrown away: EndingEventHandler then persists the partial turn.
+  else if (input.status === "error") {
+    return true
+  }
   else {
     throw new Error(`Unexpected state: ${input.status}`)
   }
@@ -56,19 +62,24 @@ export class AgentOrchestrator {
       if (m.role === 'assistant' && !('tool_calls' in m && (m as any).tool_calls?.length)) return true
       return false
     })
-    if (res.status === 'error' || res.status === 'running') {
-      console.error(`[Orchestrator] Run ${input.runId} ended with status: ${res.status}`);
-      // The loop already emitted a descriptive RUN_ERROR for 'error' status
-      // Only emit our own for unexpected 'running' status
-      if (res.status === 'running') {
-        this.appContainer.eventManager[input.runId].push({
-          AgentId: input.agentId,
-          type: EventType.RUN_ERROR,
-          message: `Agent ended unexpectedly with status: running. This indicates a bug in the agent loop.`,
-          threadId: input.threadId,
-          runId: input.runId,
-        })
-      }
+    if (res.status === 'running') {
+      console.error(`[Orchestrator] Run ${input.runId} ended with status: running`);
+      // The loop emits its own descriptive RUN_ERROR for 'error'; a 'running'
+      // leaf is a bug in the loop, so this is the only event for it.
+      this.appContainer.eventManager[input.runId].push({
+        AgentId: input.agentId,
+        type: EventType.RUN_ERROR,
+        message: `Agent ended unexpectedly with status: running. This indicates a bug in the agent loop.`,
+        threadId: input.threadId,
+        runId: input.runId,
+      })
+      return
+    }
+
+    if (res.status === 'error') {
+      // A failed or user-cancelled run still owns the user's turn and whatever
+      // the assistant already produced: dropping it loses the user's message.
+      console.error(`[Orchestrator] Run ${input.runId} ended with status: error`);
     }
     else {
       this.appContainer.eventManager[input.runId].push({
@@ -78,8 +89,14 @@ export class AgentOrchestrator {
         runId: input.runId,
         result: res,
       })
-      await this.appContainer.historyManager.update(input.runId, conversationHistory)
     }
+
+    // Persist on every terminal status, including 'suspended'. update() replaces
+    // the whole history, so the suspended turn (the user message) must be made
+    // durable here: it has to survive a gateway restart, and a browser that
+    // reloads while the run awaits approval must find it in history. The
+    // resumed turn replaces the history with the complete one when it ends.
+    await this.appContainer.historyManager.update(input.runId, conversationHistory)
   }
   /** Main entry point to sort and route depending if we are resuming or not */
   async executeAgent(input: RunAgentInput) {

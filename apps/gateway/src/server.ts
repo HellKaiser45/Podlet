@@ -15,12 +15,63 @@ import promptsRoutes from './api-routes/prompts-routes';
 import resourcesRoutes from './api-routes/resources-routes';
 import cors from '@elysiajs/cors';
 import { VirtualFileSystem } from './system/sandbox';
+import { mkdir } from 'node:fs/promises';
+import { join } from 'path';
 
+/** A run that has emitted nothing for this long is abandoned. */
+const REAP_IDLE_MS = 30 * 60 * 1000
+/** How often the reaper sweeps the live sessions. */
+const REAP_INTERVAL_MS = 5 * 60 * 1000
+/** A tool may ignore its cancel signal; the cancel request must still answer. */
+const CANCEL_WAIT_MS = 10_000
 
+/**
+ * How the run list presents a run, derived from its live session. A run is
+ * live exactly as long as its session is non-terminal, so an absent or
+ * terminal session means "no run".
+ */
+function liveRunStatus(
+  container: AppContainer,
+  runId: string,
+): 'running' | 'awaiting_approval' | null {
+  const session = container.eventManager[runId]
+  if (!session) return null
+  if (session.status === 'running') return 'running'
+  // 'suspended' is a run paused on a human approval, not a dead one.
+  if (session.status === 'suspended') return 'awaiting_approval'
+  return null
+}
 
 export function chatRoutes(container: AppContainer) {
+  // One directory for every run's event log. Created once with the routes, so
+  // a request only ever awaits an already-starting mkdir.
+  const logDir = join(container.initConfig.podletDir, 'logs', 'agent-events')
+  const logDirReady = mkdir(logDir, { recursive: true }).catch((err) => {
+    console.error(`[chat] Failed to create agent event log directory ${logDir}:`, err)
+  })
+
+  // Runs outlive their SSE connection, so an abandoned run would otherwise sit
+  // in memory forever: reap anything that went quiet too long.
+  const reaper = setInterval(() => {
+    for (const [runId, session] of Object.entries(container.eventManager)) {
+      if (session.status !== 'running' && session.status !== 'suspended') {
+        // The route deletes a terminal session; this covers losing that race.
+        if (container.eventManager[runId] === session) delete container.eventManager[runId]
+        continue
+      }
+      if (session.idleMs < REAP_IDLE_MS) continue
+
+      console.warn(`[reaper] Reaping idle run ${runId} after ${Math.round(session.idleMs / 60000)}m`)
+      session.cancel()
+      void session.finish('error')
+      if (container.eventManager[runId] === session) delete container.eventManager[runId]
+    }
+  }, REAP_INTERVAL_MS)
+  // The reaper must never be a reason for the process to stay alive.
+  ;(reaper as unknown as { unref?: () => void }).unref?.()
+
   return new Elysia()
-    .post('/chat', async function* ({ body, set, request }) {
+    .post('/chat', async function* ({ body, set }) {
       const input = {
         threadId: body.threadId,
         runId: body.runId,
@@ -33,50 +84,73 @@ export function chatRoutes(container: AppContainer) {
         generation: body.generation,
       } satisfies RunAgentInput
 
-      if (container.eventManager[body.runId]) {
+      // Synchronous from here to the status transition: no await may separate
+      // the guard from it, or two POSTs could both start the same run.
+      const existing = container.eventManager[body.runId]
+      if (existing && existing.status === 'running') {
         set.status = 409;
         return { message: "A stream is already active for this runId" };
       }
 
-      const stream = new AgentEventStream();
-      container.eventManager[body.runId] = stream;
+      let stream: AgentEventStream
+      if (existing && existing.status === 'suspended') {
+        // Resumed from an approval: same session, new turn. The previous turn's
+        // events are dropped so an attached browser replays only this one.
+        existing.reset()
+        existing.setStatus('running')
+        stream = existing
+      } else {
+        stream = new AgentEventStream(join(logDir, `${body.runId}.log`))
+        container.eventManager[body.runId] = stream
+      }
 
-      request.signal.addEventListener('abort', async () => {
-        try {
-          console.log('[Route] Abort signal received. Closing stream...');
-          await stream.close();
-          console.log('[Route] Stream closed. Agent loop will clean up when done.');
-        } catch (err) {
-          console.error('[Route] ERROR during abort cleanup:', err);
-        }
+      // The turn's first event is in the log before any subscriber can iterate
+      // and before the agent runs, so a late client still sees its own turn.
+      await logDirReady
+      stream.push({
+        AgentId: body.agentId,
+        type: EventType.CUSTOM,
+        name: 'TURN_STARTED',
+        data: { message: body.message, agentId: body.agentId },
       });
 
-      container.orchestrator.executeAgent(input)
-        .catch((err) => {
+      // No abort listener on request.signal: a client disconnect only detaches
+      // this subscriber, the run keeps going and keeps its log.
+      void (async () => {
+        try {
+          const frame = await container.orchestrator.executeAgent(input)
+          if (frame.status === 'suspended') {
+            // Paused for approval: the entry stays so the decision POST resumes it.
+            stream.setStatus('suspended')
+            return
+          }
+          await stream.finish(
+            stream.signal.aborted ? 'cancelled' : frame.status === 'error' ? 'error' : 'finished',
+          )
+        } catch (err) {
+          // The rejection carries no terminal event of its own, unlike the loop's
+          // own error path, so push one before finishing.
           stream.push({
             AgentId: body.agentId,
             type: EventType.RUN_ERROR,
-            message: err?.message ?? 'Unknown orchestration error'
-          });
-        })
-        .finally(() => {
-          stream.close().catch(() => { });
-          if (container.eventManager[body.runId] === stream) {
+            message: err instanceof Error ? err.message : 'Unknown orchestration error',
+          })
+          await stream.finish(stream.signal.aborted ? 'cancelled' : 'error')
+        } finally {
+          // A suspended run keeps its entry: it will be resumed, not restarted.
+          if (stream.status !== 'suspended' && container.eventManager[body.runId] === stream) {
             delete container.eventManager[body.runId];
           }
-        });
+        }
+      })();
 
       set.headers['Connection'] = 'keep-alive';
       set.headers['Cache-Control'] = 'no-cache';
       set.headers['X-Accel-Buffering'] = 'no';
 
       try {
-        for await (const event of stream) {
-          try {
-            yield sse({ data: event });
-          } catch (yieldErr) {
-            console.error('[route] Failed to yield event:', yieldErr, event);
-          }
+        for await (const event of stream.iterate(0)) {
+          yield sse({ data: event });
         }
       } catch (streamErr) {
         console.error('[route] Stream iteration error:', streamErr);
@@ -84,11 +158,42 @@ export function chatRoutes(container: AppContainer) {
     }, {
       body: RunAgentInputSchema,
     })
+    .get('/chat/:runid/stream', async function* ({ params, set }) {
+      const session = container.eventManager[params.runid]
+      if (!session) {
+        set.status = 404;
+        return { message: `No active stream for runId: ${params.runid}` };
+      }
+
+      set.headers['Connection'] = 'keep-alive';
+      set.headers['Cache-Control'] = 'no-cache';
+      set.headers['X-Accel-Buffering'] = 'no';
+
+      // Replays the whole retained log, then follows live. Losing this client
+      // closes only this generator: the session and its entry are untouched.
+      for await (const event of session.iterate(0)) {
+        yield sse({ data: event })
+      }
+    })
+    .post('/chat/:runid/cancel', async function ({ params, set }) {
+      const session = container.eventManager[params.runid]
+      if (!session) {
+        set.status = 404;
+        return { message: `No active run for runId: ${params.runid}` };
+      }
+
+      session.cancel()
+      // Race the finish: a tool that ignores the signal must not hang the request.
+      await Promise.race([session.settled, Bun.sleep(CANCEL_WAIT_MS)])
+
+      return { status: session.status }
+    })
     .get(`/history/:runid`, async function ({ params }) {
       return await container.historyManager.getByRunId(params.runid)
     })
-    .get('runids', async function (): Promise<{ runId: string; preview: string | null; label: string | null; createdAt: Date | null }[]> {
-      return await container.historyManager.getAllRuns()
+    .get('runids', async function () {
+      const runs = await container.historyManager.getAllRuns()
+      return runs.map((run) => ({ ...run, status: liveRunStatus(container, run.runId) }))
     })
     .patch('history/label/:runid', async ({ params, body, set }) => {
       const exists = await container.historyManager.exists(params.runid);

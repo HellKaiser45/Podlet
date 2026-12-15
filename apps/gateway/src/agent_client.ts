@@ -64,7 +64,12 @@ export class AgentClient {
     }
   }
 
-  async *chatStream(agentId: string, history: LiteLLMMessage[], vfileSystem: VirtualFileSystem): AsyncGenerator<LiteLLMStreamedChunk, void, unknown> {
+  async *chatStream(
+    agentId: string,
+    history: LiteLLMMessage[],
+    vfileSystem: VirtualFileSystem,
+    signal?: AbortSignal,
+  ): AsyncGenerator<LiteLLMStreamedChunk, void, unknown> {
     const request = await this.buildRequest(agentId, history, vfileSystem)
     const baseUrl = this.appContainer.initConfig.llmApiUrl.replace(/\/$/, '');
     const url = baseUrl + this.streamEndpoint;
@@ -78,6 +83,9 @@ export class AgentClient {
       },
       body: JSON.stringify(request),
       timeout: 30 * 60_000,
+      // The run's cancel signal: a user Stop aborts the in-flight request
+      // instead of leaving the Python stream running with nobody listening.
+      signal,
     };
     const response = await fetch(url, init);
 

@@ -22,7 +22,7 @@ import type { VirtualFileSystem } from '../system/sandbox';
 export interface GenerationContainer {
   modelManager: { load(name: string): ModelConfig | undefined };
   initConfig: { podletDir: string; llmApiUrl: string };
-  eventManager: Record<string, { isClosed?: () => boolean } | undefined>;
+  eventManager: Record<string, { signal?: AbortSignal } | undefined>;
 }
 
 export interface GenerationRunnerOptions {
@@ -509,10 +509,16 @@ export async function runGeneration(options: GenerationRunnerOptions): Promise<v
   };
 
   const controller = new AbortController();
-  const isClosed = (): boolean => {
-    const stream = container.eventManager[runId];
-    return stream?.isClosed?.() === true;
-  };
+
+  // The run's cancel signal is the only thing that stops a generation now: a
+  // browser that went away no longer does, so the controller follows the run.
+  const runSignal = container.eventManager[runId]?.signal;
+  const onRunAbort = () => controller.abort();
+  if (runSignal?.aborted) {
+    controller.abort();
+  } else {
+    runSignal?.addEventListener('abort', onRunAbort, { once: true });
+  }
 
   let outPath = '';
   /** The path we asked the route to write, before any rename. */
@@ -611,7 +617,6 @@ export async function runGeneration(options: GenerationRunnerOptions): Promise<v
       mime: string | null;
       bytes: number | null;
     } | null = null;
-    let cancelled = false;
 
     const handleFrame = (raw: string): void => {
       let event: unknown;
@@ -678,24 +683,19 @@ export async function runGeneration(options: GenerationRunnerOptions): Promise<v
 
         handleFrame(data);
 
-        if (isClosed()) {
-          cancelled = true;
-          controller.abort();
-          break stream;
-        }
         if (failure !== null || doneFrame !== null) break stream;
       }
     }
 
     // A final frame that arrived without its trailing blank line.
     const tail = buffer.trim();
-    if (!cancelled && failure === null && doneFrame === null && tail.startsWith('data: ')) {
+    if (!runSignal?.aborted && failure === null && doneFrame === null && tail.startsWith('data: ')) {
       const data = tail.slice(6);
       if (data !== '[DONE]') handleFrame(data);
     }
 
-    if (cancelled) {
-      throw new Error('Generation cancelled: the client disconnected');
+    if (runSignal?.aborted) {
+      throw new Error('Generation cancelled by the user');
     }
     if (failure !== null) {
       throw new Error(failure);
@@ -776,7 +776,11 @@ export async function runGeneration(options: GenerationRunnerOptions): Promise<v
 
     transition(AgentState.COMPLETED);
   } catch (error) {
-    const message = error instanceof Error ? error.message : String(error);
+    // The controller aborts for one reason only now, so an abort is a user
+    // cancel and must be labelled as one, not as a transport-level failure.
+    const message = runSignal?.aborted
+      ? 'Generation cancelled by the user'
+      : error instanceof Error ? error.message : String(error);
 
     artifact.status = 'error';
     artifact.error = message;
@@ -789,6 +793,7 @@ export async function runGeneration(options: GenerationRunnerOptions): Promise<v
     emit({ AgentId: agentDef.agentId, type: EventType.RUN_ERROR, message });
     transition(AgentState.FAILED);
   } finally {
+    runSignal?.removeEventListener('abort', onRunAbort);
     if (!controller.signal.aborted) controller.abort();
   }
 }
