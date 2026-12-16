@@ -22,21 +22,32 @@ const HINT_LABELS: Array<[keyof ToolHints, string]> = [
   ['openWorldHint', 'open-world'],
 ]
 
-/** A argument value that is itself a run-relative path, not a sentence mentioning one. */
-const VIRTUAL_PATH = /^(?:\.\/)?(?:artifacts|workspace)\//
+/**
+ * A virtual-root path token (`artifacts/...` or `workspace/...`) embedded in a
+ * larger string, e.g. inside a command line ("screenshot --path artifacts/x.jpg").
+ * The token must start at the string start or right after whitespace, a quote,
+ * `=`, `:`, `(`, `,` or `[`; those boundary characters are captured and kept
+ * verbatim. `/` is deliberately NOT a boundary, otherwise an already-absolute
+ * host path ("<runRoot>/artifacts/x.jpg") would be rewritten a second time, and
+ * neither is a path continuation (letters, digits, `_`, `-`, `.`), so
+ * "notartifacts/x" is left alone. An optional leading `./` is dropped.
+ */
+const VIRTUAL_PATH_TOKEN = /(^|[\s"'=:(,\[])(?:\.\/)?((?:artifacts|workspace)\/[^\s"'`()\[\],]*)/g
 
 /**
  * MCP servers are child processes started with the gateway's cwd, not the run
  * root, so a relative virtual path ("artifacts/x.png") would point outside the
- * run. Rewrite such values to absolute host paths before the call. Only whole
- * strings that start with a virtual root are rewritten: a sentence such as
- * "put it in artifacts/notes" is model prose, not a path, and must survive.
+ * run. Rewrite every virtual-root token to an absolute host path before the
+ * call, keeping the surrounding text and boundary character untouched. This is
+ * idempotent: the rewritten host path is no longer preceded by a boundary, so a
+ * second pass leaves it unchanged.
  */
-function toHostPaths(value: unknown, runRoot: string): unknown {
+export function toHostPaths(value: unknown, runRoot: string): unknown {
   if (typeof value === "string") {
-    if (!VIRTUAL_PATH.test(value)) return value;
-    const stripped = value.startsWith("./") ? value.slice(2) : value;
-    return join(runRoot, stripped);
+    return value.replace(
+      VIRTUAL_PATH_TOKEN,
+      (_match, boundary: string, virtualPath: string) => boundary + join(runRoot, virtualPath),
+    )
   }
   if (Array.isArray(value)) {
     return value.map(item => toHostPaths(item, runRoot));
@@ -57,7 +68,7 @@ function toHostPaths(value: unknown, runRoot: string): unknown {
  * back to the virtual roots. Longer prefixes first, the bare run root last, so
  * no absolute run path can survive in the output.
  */
-function toVirtualPaths(text: string, runRoot: string): string {
+export function toVirtualPaths(text: string, runRoot: string): string {
   return text
     .split(join(runRoot, "artifacts")).join("artifacts")
     .split(join(runRoot, "workspace")).join("workspace")
