@@ -486,7 +486,7 @@ export class AgentChatLoop {
             (this.context.iteration || 0)
           );
         } else if (this.appContainer.mcpManager.isRunning(call.function.name)) {
-          toolPromise = this.appContainer.mcpManager.call(call.function.name, call.id, args, this.runSignal());
+          toolPromise = this.appContainer.mcpManager.call(call.function.name, call.id, args, this.runSignal(), this.vfs.runRoot);
         } else {
           throw new Error(`Tool not found: ${call.function.name}`);
         }

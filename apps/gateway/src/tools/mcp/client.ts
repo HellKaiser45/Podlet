@@ -22,6 +22,48 @@ const HINT_LABELS: Array<[keyof ToolHints, string]> = [
   ['openWorldHint', 'open-world'],
 ]
 
+/** A argument value that is itself a run-relative path, not a sentence mentioning one. */
+const VIRTUAL_PATH = /^(?:\.\/)?(?:artifacts|workspace)\//
+
+/**
+ * MCP servers are child processes started with the gateway's cwd, not the run
+ * root, so a relative virtual path ("artifacts/x.png") would point outside the
+ * run. Rewrite such values to absolute host paths before the call. Only whole
+ * strings that start with a virtual root are rewritten: a sentence such as
+ * "put it in artifacts/notes" is model prose, not a path, and must survive.
+ */
+function toHostPaths(value: unknown, runRoot: string): unknown {
+  if (typeof value === "string") {
+    if (!VIRTUAL_PATH.test(value)) return value;
+    const stripped = value.startsWith("./") ? value.slice(2) : value;
+    return join(runRoot, stripped);
+  }
+  if (Array.isArray(value)) {
+    return value.map(item => toHostPaths(item, runRoot));
+  }
+  if (value !== null && typeof value === "object") {
+    const out: Record<string, unknown> = {};
+    for (const [key, item] of Object.entries(value as Record<string, unknown>)) {
+      out[key] = toHostPaths(item, runRoot);
+    }
+    return out;
+  }
+  return value;
+}
+
+/**
+ * MCP results come back with host paths, because the server resolved them from
+ * the absolute paths we sent. The model must never see host paths, so map them
+ * back to the virtual roots. Longer prefixes first, the bare run root last, so
+ * no absolute run path can survive in the output.
+ */
+function toVirtualPaths(text: string, runRoot: string): string {
+  return text
+    .split(join(runRoot, "artifacts")).join("artifacts")
+    .split(join(runRoot, "workspace")).join("workspace")
+    .split(runRoot).join(".")
+}
+
 /** Appends only the hints the server explicitly set to `true`; nothing is invented. */
 function withHintSuffix(description: string | undefined, annotations: ToolHints | undefined): string | undefined {
   if (!annotations) return description
@@ -110,7 +152,8 @@ export default class MCPManager {
     toolname: string,
     toolCallId: string,
     args: Record<string, unknown>,
-    signal?: AbortSignal,
+    signal: AbortSignal | undefined,
+    runRoot: string,
   ): Promise<LiteLLMMessage> {
     let mcpId: string | null = null;
     let actualToolName: string | null = null;
@@ -131,14 +174,14 @@ export default class MCPManager {
     // The signal rides on the SDK's per-request options, so a user Stop cancels
     // the in-flight MCP request rather than abandoning it mid-call.
     const result = await this.runningInstances[mcpId].client.callTool(
-      { name: actualToolName, arguments: args },
+      { name: actualToolName, arguments: toHostPaths(args, runRoot) as Record<string, unknown> },
       undefined,
       { signal },
     )
     return {
       role: "tool",
       tool_call_id: toolCallId,
-      content: JSON.stringify(result.content)
+      content: toVirtualPaths(JSON.stringify(result.content), runRoot)
     }
   }
 
