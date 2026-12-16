@@ -77,6 +77,8 @@ export interface MCPConfig {
 export interface MCPInstance {
   client: Client;
   tools: ChatCompletionTool[]
+  /** Server-level usage manual from `initialize`, trimmed. Absent when the server sends none. */
+  instructions?: string
 }
 
 //===========================================================

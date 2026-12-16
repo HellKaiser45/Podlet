@@ -7,6 +7,32 @@ import { LiteLLMMessage, MCPConfig, MCPInstance } from "../../types";
 import { join } from "path";
 import { SerialQueue } from "../../utils/serial-queue";
 
+/** The hint subset of a tool's annotations we surface to the model. */
+type ToolHints = {
+  readOnlyHint?: boolean
+  destructiveHint?: boolean
+  idempotentHint?: boolean
+  openWorldHint?: boolean
+}
+
+const HINT_LABELS: Array<[keyof ToolHints, string]> = [
+  ['readOnlyHint', 'read-only'],
+  ['destructiveHint', 'destructive'],
+  ['idempotentHint', 'idempotent'],
+  ['openWorldHint', 'open-world'],
+]
+
+/** Appends only the hints the server explicitly set to `true`; nothing is invented. */
+function withHintSuffix(description: string | undefined, annotations: ToolHints | undefined): string | undefined {
+  if (!annotations) return description
+  const hints = HINT_LABELS
+    .filter(([key]) => annotations[key] === true)
+    .map(([, label]) => label)
+  if (hints.length === 0) return description
+  const suffix = `[${hints.join(', ')}]`
+  return description ? `${description} ${suffix}` : suffix
+}
+
 
 export default class MCPManager {
   private filepath: string;
@@ -53,18 +79,20 @@ export default class MCPManager {
 
       await client.connect(transport);
 
+      const instructions = client.getInstructions()?.trim() || undefined
+
       const toolsResult = await client.listTools()
 
       const tools: ChatCompletionTool[] = toolsResult.tools.map((tool) => ({
         type: "function",
         function: {
           name: `${mcpId}_${tool.name}`,
-          description: tool.description,
+          description: withHintSuffix(tool.description, tool.annotations),
           parameters: tool.inputSchema,
         },
       }));
 
-      this.runningInstances[mcpId] = { client, tools }
+      this.runningInstances[mcpId] = { client, tools, instructions }
     } finally {
       this.starting.delete(mcpId);
     }
@@ -134,6 +162,19 @@ export default class MCPManager {
       tools.push(...this.runningInstances[mcpid].tools)
     }
     return tools
+  }
+
+  getInstructions(mcpIds: string[]): Array<{ id: string; instructions: string }> {
+    const seen = new Set<string>()
+    const result: Array<{ id: string; instructions: string }> = []
+    for (const mcpId of mcpIds) {
+      if (seen.has(mcpId)) continue
+      seen.add(mcpId)
+      const instructions = this.runningInstances[mcpId]?.instructions?.trim()
+      if (!instructions) continue
+      result.push({ id: mcpId, instructions })
+    }
+    return result
   }
 
   isRunning(toolName: string): boolean {
