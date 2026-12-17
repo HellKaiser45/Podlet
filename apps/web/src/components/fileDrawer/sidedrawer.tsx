@@ -252,7 +252,7 @@ export default function SideDrawer() {
 
   const handleDownloadFolder = async (folder: { fullPath: string; name: string }) => {
     if (!runId()) return;
-    const folderId = `${activeMenu()}/${folder.fullPath}`;
+    const folderId = `${rootName()}/${folder.fullPath}`;
     try {
       await downloadFolder(runId()!, folderId, folder.name);
     } catch (e) {
