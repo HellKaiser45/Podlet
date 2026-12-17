@@ -106,7 +106,15 @@ function isStreamAlive(version: number) {
   return version === _streamVersion;
 }
 
-export async function loadConversation() {
+interface LoadConversationOptions {
+  /**
+   * Set false to reload persisted history without re-attaching to the run. A
+   * user stop needs this: the run is over and re-attaching would replay it.
+   */
+  attach?: boolean;
+}
+
+export async function loadConversation(opts: LoadConversationOptions = {}) {
   const id = runId()
   if (!id) throw new Error('runId not provided')
   const { data, error } = await api.history({ runid: id }).get()
@@ -119,41 +127,171 @@ export async function loadConversation() {
     throw new Error(`Failed to load history for runId "${id}": API returned no data`)
   }
   setState({ messages: data, status: 'idle' })
+  if (opts.attach === false) return
   // A refresh, or a switch back to a conversation, must land on the run the
   // gateway is still executing rather than on a transcript that stops moving.
   await attachToRun(id)
 }
 
-/**
- * Follows a run the gateway is already executing. The browser is the side that
- * dropped the connection (refresh, conversation switch, a 409 on POST), so the
- * turn is replayed from its start and then followed live; a 404 simply means
- * nothing is in flight any more.
- */
-async function attachToRun(id: string) {
-  invalidateStream()
-  const myVersion = _streamVersion
-  const abortController = new AbortController()
-  _activeAbortController = abortController
+// Backoff schedule for reattaching after an unintentional stream drop.
+const RECONNECT_DELAYS_MS = [1000, 2000, 5000, 5000, 5000];
 
-  const { data, error } = await api.chat({ runid: id }).stream.get({
-    fetch: { signal: abortController.signal },
-  })
+// Snapshot of the turn-local slice of state taken before a turn renders, so a
+// reconnect can roll back the partial render before the replay stream rebuilds
+// it from TURN_STARTED. Without this a reconnect would append a second user and
+// assistant bubble on top of the partial ones left by the dropped stream.
+interface TurnBaseline {
+  messages: number;
+  tools: number;
+  thinking: number;
+  subagents: Record<string, number>;
+  /** Preserved trailing assistant content, so a resumed turn does not duplicate. */
+  lastAssistantContent?: string;
+}
 
-  if (error) {
-    if (_activeAbortController === abortController) {
-      _activeAbortController = null
+function captureTurnBaseline(): TurnBaseline {
+  const subagents: Record<string, number> = {};
+  for (const [agentId, list] of Object.entries(state.subagents)) {
+    subagents[agentId] = list.length;
+  }
+  const last = state.messages[state.messages.length - 1];
+  const lastAssistantContent = last?.role === 'assistant' && typeof last.content === 'string'
+    ? last.content
+    : undefined;
+  return {
+    messages: state.messages.length,
+    tools: state.tools.length,
+    thinking: state.thinking.length,
+    subagents,
+    lastAssistantContent,
+  };
+}
+
+function restoreTurnBaseline(baseline: TurnBaseline) {
+  setState(produce(conv => {
+    if (conv.messages.length > baseline.messages) conv.messages.splice(baseline.messages);
+    if (conv.tools.length > baseline.tools) conv.tools.splice(baseline.tools);
+    if (conv.thinking.length > baseline.thinking) conv.thinking.splice(baseline.thinking);
+    for (const agentId of Object.keys(conv.subagents)) {
+      const keep = baseline.subagents[agentId];
+      if (keep === undefined) {
+        delete conv.subagents[agentId];
+      } else if (conv.subagents[agentId].length > keep) {
+        conv.subagents[agentId].splice(keep);
+      }
     }
-    setState({ status: 'idle' })
-    return
+    if (baseline.lastAssistantContent !== undefined && conv.messages.length === baseline.messages) {
+      const last = conv.messages[conv.messages.length - 1];
+      if (last?.role === 'assistant') last.content = baseline.lastAssistantContent;
+    }
+  }));
+  setState({ llmWaits: {} });
+}
+
+interface AttachToRunOptions {
+  baseline?: TurnBaseline;
+  /** Set on reconnect: keep this generation so a switch still invalidates it. */
+  expectedVersion?: number;
+  /** Reconnect attempts already spent; 0 for a fresh attach. */
+  attempt?: number;
+}
+
+interface ReconnectContext {
+  version: number;
+  baseline: TurnBaseline;
+  attempt: number;
+}
+
+function scheduleReconnect(id: string, ctx: ReconnectContext): boolean {
+  const { version, baseline, attempt } = ctx;
+  if (!isStreamAlive(version)) return false;
+
+  if (attempt >= RECONNECT_DELAYS_MS.length) {
+    setState({
+      status: 'idle',
+      error: 'Connection to agent lost. The agent may still be processing your request.',
+    });
+    return false;
   }
 
-  setState({ status: 'running' })
-  void consumeStream(asChunkStream(data), {
-    myVersion,
-    abortController,
-    replay: true,
-  })
+  const delay = RECONNECT_DELAYS_MS[attempt];
+  setTimeout(() => {
+    if (!isStreamAlive(version)) return;
+    void attachToRun(id, { expectedVersion: version, baseline, attempt: attempt + 1 });
+  }, delay);
+  return true;
+}
+
+// A 404 means the run genuinely finished and was reaped: show what the gateway
+// persisted and settle without a connection-lost banner.
+async function loadPersistedMessages(id: string, version: number) {
+  const { data, error } = await api.history({ runid: id }).get();
+  if (!isStreamAlive(version)) return;
+  if (error || data == null) {
+    setState({ status: 'idle', error: undefined });
+    return;
+  }
+  setState({ messages: data, status: 'idle', error: undefined });
+}
+
+/**
+ * Follows a run the gateway is already executing. The browser is the side that
+ * dropped the connection (refresh, conversation switch, a 409 on POST, or a
+ * mid-stream drop), so the turn is replayed from its start and then followed
+ * live. A 404 means nothing is in flight any more; any other failure retries
+ * with backoff while the generation is still current.
+ */
+async function attachToRun(id: string, opts: AttachToRunOptions = {}) {
+  const reconnecting = opts.expectedVersion !== undefined;
+  let myVersion: number;
+  if (reconnecting) {
+    myVersion = opts.expectedVersion!;
+    if (!isStreamAlive(myVersion)) return;
+  } else {
+    invalidateStream();
+    myVersion = _streamVersion;
+  }
+
+  const baseline = opts.baseline ?? captureTurnBaseline();
+  const attempt = opts.attempt ?? 0;
+  const abortController = new AbortController();
+  _activeAbortController = abortController;
+
+  try {
+    const { data, error } = await api.chat({ runid: id }).stream.get({
+      fetch: { signal: abortController.signal },
+    });
+
+    if (!isStreamAlive(myVersion)) {
+      if (_activeAbortController === abortController) _activeAbortController = null;
+      return;
+    }
+
+    if (error) {
+      if (_activeAbortController === abortController) _activeAbortController = null;
+      if (failureOf(error)?.status === 404) {
+        await loadPersistedMessages(id, myVersion);
+        return;
+      }
+      scheduleReconnect(id, { version: myVersion, baseline, attempt });
+      return;
+    }
+
+    setState({ status: 'running' });
+    void consumeStream(asChunkStream(data), {
+      myVersion,
+      abortController,
+      replay: true,
+      baseline,
+      reconnectAttempt: attempt,
+      reconnectRunId: id,
+    });
+  } catch (err) {
+    if (_activeAbortController === abortController) _activeAbortController = null;
+    if (!isStreamAlive(myVersion) || abortController.signal.aborted) return;
+    console.error('[chat.store] Replay attach failed:', err);
+    scheduleReconnect(id, { version: myVersion, baseline, attempt });
+  }
 }
 
 export function clearConversation() {
@@ -458,26 +596,103 @@ function buildMessageWithAttachments(textMessage: string): ChatCompletionMessage
 }
 
 
+// Reloads persisted history without re-attaching to the run. A user stop has
+// ended the run on the gateway, so replaying its stream would re-animate what
+// the user just stopped. A history failure must not surface as an unhandled
+// rejection from the Stop button handler.
+async function reloadHistoryAfterStop() {
+  try {
+    await loadConversation({ attach: false })
+  } catch (err) {
+    console.error('[chat.store] Failed to reload history after stop:', err)
+  }
+}
+
 /**
  * A stop must reach the gateway, not just this tab: closing the stream only
  * detaches. The cancel call deliberately carries no AbortSignal — the abort
  * above kills the stream, and the cancel request has to survive that.
+ *
+ * The cancel response is awaited and branched on before anything is settled:
+ * a stop is final, so nothing here may ever re-attach to the run.
  */
 export async function stopStream() {
   const id = runId()
 
-  invalidateStream();
-  markPendingArtifactsCancelled();
-  setState({ status: 'idle' });
+  // Defeat any in-flight stream and any scheduled auto-reconnect from it: the
+  // bumped generation makes a pending retry timer a no-op.
+  invalidateStream()
 
-  if (!id) return
+  if (!id) {
+    markPendingArtifactsCancelled()
+    setState({ status: 'idle', error: undefined })
+    return
+  }
 
-  const { error } = await api.chat({ runid: id }).cancel.post()
-  // 404 means the run already settled on its own; there is nothing to report.
-  if (failureOf(error)?.status === 404) return
+  // Left untouched while the cancel is in flight: the run may still be live, so
+  // the UI keeps its running/pending affordance (composer disabled) until the
+  // gateway answers. It is settled only once the outcome is known.
+  let data: unknown = undefined
+  let error: unknown = undefined
+  try {
+    ({ data, error } = await api.chat({ runid: id }).cancel.post())
+  } catch (err) {
+    // The request itself never reached the gateway (network down). Do not
+    // pretend the run stopped.
+    console.error('[chat.store] Cancel request failed:', err)
+    markPendingArtifactsCancelled()
+    setState({
+      status: 'idle',
+      error: 'Could not reach the server to stop the run. The agent may still be running.',
+    })
+    return
+  }
 
-  // Show exactly what the gateway persisted, so a later refresh is identical.
-  await loadConversation()
+  const failure = failureOf(error)
+
+  // 404: the run already settled or was reaped. Treat it as gone — show the
+  // persisted history and settle idle with no error banner.
+  if (failure?.status === 404) {
+    markPendingArtifactsCancelled()
+    setState({ status: 'idle', error: undefined })
+    await reloadHistoryAfterStop()
+    return
+  }
+
+  // Any other failure on the cancel request is unconfirmed too: surface it.
+  // Eden turns a rejected fetch (network down) into an error with status 503,
+  // which is distinct from an HTTP error carrying a gateway response body.
+  if (failure) {
+    console.error('[chat.store] Cancel failed:', error)
+    markPendingArtifactsCancelled()
+    const transport = failure.status === 0 || failure.status === 503
+    setState({
+      status: 'idle',
+      error: transport
+        ? 'Could not reach the server to stop the run. The agent may still be running.'
+        : 'Could not confirm the stop with the server. The agent may still be running.',
+    })
+    return
+  }
+
+  const result = asJson(data)
+  const status = result?.status
+  const terminal = status === 'cancelled' || status === 'finished' || status === 'error'
+
+  markPendingArtifactsCancelled()
+  setState({ status: 'idle', error: undefined })
+
+  if (!terminal) {
+    // A 2xx without a terminal status is outside the contract. Never re-attach
+    // on a user stop, but be honest that the stop was not confirmed.
+    setState({ error: 'Stop was not confirmed by the server. The agent may still be running.' })
+    return
+  }
+
+  // The run is over server-side (forced or not). A forced cancel cut the turn
+  // short: the persisted history holds the partial turn, which is exactly what
+  // should be shown — no fabricated completion and no dangling empty bubble.
+  await reloadHistoryAfterStop()
 }
 
 /**
@@ -550,6 +765,12 @@ interface ConsumeStreamOptions {
    * bubble) has to be rebuilt from the stream's own TURN_STARTED.
    */
   replay?: boolean;
+  /** State snapshot from before the turn rendered; used to reset on replay. */
+  baseline?: TurnBaseline;
+  /** Reconnect attempts already spent for this turn (0 on the first stream). */
+  reconnectAttempt?: number;
+  /** Run to reattach to if this stream drops unintentionally. */
+  reconnectRunId?: string;
 }
 
 /**
@@ -561,9 +782,13 @@ interface ConsumeStreamOptions {
  */
 async function consumeStream(data: AsyncIterable<StreamChunk>, opts: ConsumeStreamOptions) {
   const { myVersion, abortController, replay } = opts;
+  const baseline = opts.baseline ?? captureTurnBaseline();
+  const reconnectAttempt = opts.reconnectAttempt ?? 0;
+  const reconnectRunId = opts.reconnectRunId;
   let mainInstanceIdForTurn = opts.mainInstanceIdForTurn ?? '';
   let turnRendered = replay !== true;
   let warnedMissingInstanceId = false;
+  let willReconnect = false;
 
   try {
     loop: for await (const chunk of data) {
@@ -618,6 +843,9 @@ async function consumeStream(data: AsyncIterable<StreamChunk>, opts: ConsumeStre
           // messages before the stream began; only a replay rebuilds them.
           if (event.name === 'TURN_STARTED' && replay && !turnRendered) {
             turnRendered = true;
+            // A reconnect replays the whole turn: roll back the partial render
+            // left by the dropped stream so the replay rebuilds it once.
+            restoreTurnBaseline(baseline);
             const turn = event.data ?? {};
             const agentId: string | undefined = typeof turn.agentId === 'string'
               ? turn.agentId
@@ -639,8 +867,13 @@ async function consumeStream(data: AsyncIterable<StreamChunk>, opts: ConsumeStre
               setMainInstanceId(agentId);
             }
             // Exactly one assistant message, because every later delta appends
-            // to the last message in the transcript.
-            addMessage({ role: 'assistant', content: '' });
+            // to the last message in the transcript. Reuse a trailing assistant
+            // bubble (a resumed turn continuing the same one) instead of adding
+            // a duplicate.
+            const lastAfterUser = state.messages[state.messages.length - 1];
+            if (lastAfterUser?.role !== 'assistant') {
+              addMessage({ role: 'assistant', content: '' });
+            }
           }
           applyCustomEvent(event, mainInstanceIdForTurn);
           break;
@@ -659,9 +892,11 @@ async function consumeStream(data: AsyncIterable<StreamChunk>, opts: ConsumeStre
       console.log('[chat.store] Stream aborted due to conversation switch');
     } else {
       console.error('[chat.store] Stream error:', err);
-      if (isStreamAlive(myVersion)) {
-        setState({
-          error: 'Connection to agent lost. The agent may still be processing your request.',
+      if (isStreamAlive(myVersion) && reconnectRunId) {
+        willReconnect = scheduleReconnect(reconnectRunId, {
+          version: myVersion,
+          baseline,
+          attempt: reconnectAttempt,
         });
       }
     }
@@ -673,10 +908,12 @@ async function consumeStream(data: AsyncIterable<StreamChunk>, opts: ConsumeStre
     }
     finishOpenThinking();
     setState({ llmWaits: {} });
-    if (isStreamAlive(myVersion) && state.status !== 'awaiting_approval' && !state.error) {
+    // While a reconnect is pending the status stays running; once the consumer
+    // has given up (retries exhausted or a terminal error) it must never stay
+    // stuck on 'running'.
+    if (!willReconnect && isStreamAlive(myVersion) && state.status !== 'awaiting_approval') {
       setState({ status: 'idle' });
     }
-    revalidate('runIds');
   }
 }
 
@@ -702,6 +939,10 @@ export function callstreamandhandleevents(message: string) {
 
   // Captured before the request so routing never depends on stream order.
   const mainInstanceIdForTurn = agent;
+
+  // Snapshot before this turn renders, so a reconnect can roll back its partial
+  // render and replay it once.
+  const turnBaseline = captureTurnBaseline();
 
   // Build rich message with image blocks (object URLs) for immediate display
   const messagetosend = buildMessageWithAttachments(message);
@@ -802,6 +1043,9 @@ export function callstreamandhandleevents(message: string) {
           myVersion,
           abortController,
           mainInstanceIdForTurn,
+          baseline: turnBaseline,
+          reconnectAttempt: 0,
+          reconnectRunId: id,
         });
       })
       .catch((err) => {
@@ -845,6 +1089,8 @@ export function resumeWithDecision(decisions: Record<string, { approved: boolean
   setMainInstanceId(agent);
   const mainInstanceIdForTurn = agent;
 
+  const turnBaseline = captureTurnBaseline();
+
   setState({ pendingApprovals: [] });
 
   invalidateStream();
@@ -876,6 +1122,9 @@ export function resumeWithDecision(decisions: Record<string, { approved: boolean
         myVersion,
         abortController,
         mainInstanceIdForTurn,
+        baseline: turnBaseline,
+        reconnectAttempt: 0,
+        reconnectRunId: id,
       });
     })
     .catch((err) => {

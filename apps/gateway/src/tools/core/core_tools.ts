@@ -180,6 +180,114 @@ function extractConfinement(stderr: string): { stderr: string; confinement: Shel
   return { stderr: kept.join('\n'), confinement };
 }
 
+// ---------------------------------------------------------------------------
+// Shell process-group management and bounded output capture
+// ---------------------------------------------------------------------------
+
+/** Grace period (ms) for pipes to drain after the process dies or is killed. */
+const SHELL_STREAM_GRACE_MS = 1500;
+
+/** Per-stream capture cap. Output beyond this is discarded, not buffered. */
+const SHELL_MAX_OUTPUT_BYTES = 2 * 1024 * 1024;
+const SHELL_TRUNCATION_MARKER = '\n[output truncated at 2MB]';
+
+/**
+ * Live shell process-group ids (the pid of the detached session/group leader
+ * spawned by ShellTool). A later task wires `killAllShellChildren` into
+ * gateway shutdown; nothing calls it yet.
+ */
+export const liveShellProcessGroups = new Set<number>();
+
+/** Send SIGTERM to every live shell process group (SIGTERM only, never hard). */
+export function killAllShellChildren(): void {
+  for (const pid of liveShellProcessGroups) {
+    signalProcessGroup(pid);
+  }
+}
+
+function signalProcessGroup(pid: number): void {
+  if (!Number.isInteger(pid) || pid <= 1) return;
+  try {
+    // Negative pid addresses the whole group; safe because `detached` made the
+    // child its own session/group leader (pgid === pid).
+    process.kill(-pid, 'SIGTERM');
+  } catch {
+    // ESRCH (group already gone) and pid-reuse races are swallowed.
+  }
+}
+
+interface CapturedStream {
+  /** Resolves once the stream ends, errors, or hits the byte cap. */
+  done: Promise<string>;
+  /** Decode what has been captured so far without waiting for EOF. */
+  partial(): string;
+  /** Stop reading and release the underlying reader. */
+  cancel(): void;
+}
+
+/**
+ * Read a byte stream into a string, stopping at the cap so a chatty or
+ * never-closing pipe cannot buffer unbounded memory.
+ */
+function captureStream(stream: ReadableStream<Uint8Array> | undefined): CapturedStream {
+  if (!stream) {
+    return { done: Promise.resolve(''), partial: () => '', cancel: () => {} };
+  }
+
+  const reader = stream.getReader();
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  let truncated = false;
+  let stopped = false;
+
+  const decode = (): string => {
+    const merged = new Uint8Array(total);
+    let offset = 0;
+    for (const chunk of chunks) {
+      merged.set(chunk, offset);
+      offset += chunk.length;
+    }
+    const text = new TextDecoder().decode(merged);
+    return truncated ? text + SHELL_TRUNCATION_MARKER : text;
+  };
+
+  const done = (async (): Promise<string> => {
+    try {
+      while (!stopped) {
+        const { done: end, value } = await reader.read();
+        if (end) break;
+        if (!value || value.length === 0) continue;
+        if (total + value.length > SHELL_MAX_OUTPUT_BYTES) {
+          const remaining = SHELL_MAX_OUTPUT_BYTES - total;
+          if (remaining > 0) {
+            chunks.push(value.subarray(0, remaining).slice());
+            total += remaining;
+          }
+          truncated = true;
+          stopped = true;
+          reader.cancel().catch(() => {});
+          break;
+        }
+        chunks.push(value.slice());
+        total += value.length;
+      }
+    } catch {
+      // Stream errored or was cancelled; return whatever was captured.
+    }
+    return decode();
+  })();
+
+  return {
+    done,
+    partial: decode,
+    cancel: () => {
+      if (stopped) return;
+      stopped = true;
+      reader.cancel().catch(() => {});
+    },
+  };
+}
+
 class ShellTool implements ITool {
   readonly name = 'execute_shell';
 
@@ -291,6 +399,9 @@ class ShellTool implements ITool {
       const spawnArgv = [process.execPath, JAIL_LAUNCHER, jailSpec, '--', 'bash', '-c', command];
       const proc = Bun.spawn(spawnArgv, {
         cwd,
+        // Own session/process group (setsid): lets us SIGTERM the whole group
+        // so descendants cannot hold the stdout/stderr pipes open forever.
+        detached: true,
         stdout: 'pipe',
         stderr: 'pipe',
         env: {
@@ -318,18 +429,62 @@ class ShellTool implements ITool {
         },
       });
 
-      const killTimer = setTimeout(() => { timedOut = true; proc.kill(); }, timeout * 1000);
+      liveShellProcessGroups.add(proc.pid);
 
-      // A user cancel kills the direct child the same way the timeout does.
-      // Grandchildren of the command are not killed -- a known limit.
+      const stdoutCapture = captureStream(proc.stdout);
+      const stderrCapture = captureStream(proc.stderr);
+
       let cancelledByUser = false;
-      const onAbort = () => { cancelledByUser = true; proc.kill(); };
-      signal?.addEventListener('abort', onAbort, { once: true });
+      let terminated = false;
+      let graceTimer: ReturnType<typeof setTimeout> | null = null;
+      let graceStarted = false;
+      let resolveGrace!: () => void;
+      const graceDeadline = new Promise<void>((resolve) => { resolveGrace = resolve; });
+
+      // The grace clock starts when the process dies (for any reason) or is
+      // killed, whichever comes first. Once it elapses, pipe reads stop waiting
+      // so a background child holding the pipe write-ends cannot hang the call.
+      const startGrace = () => {
+        if (graceStarted) return;
+        graceStarted = true;
+        graceTimer = setTimeout(resolveGrace, SHELL_STREAM_GRACE_MS);
+      };
+
+      // Timeout and cancellation share this single termination path.
+      const terminate = () => {
+        if (terminated) return;
+        terminated = true;
+        signalProcessGroup(proc.pid);
+        startGrace();
+      };
+
+      const killTimer = setTimeout(() => { timedOut = true; terminate(); }, timeout * 1000);
+
+      const onAbort = () => { cancelledByUser = true; terminate(); };
+      if (signal) {
+        if (signal.aborted) onAbort();
+        else signal.addEventListener('abort', onAbort, { once: true });
+      }
+
+      proc.exited.then(() => startGrace(), () => startGrace());
+
+      const boundedText = async (capture: CapturedStream): Promise<string> => {
+        const raced = await Promise.race([
+          capture.done.then(text => ({ text })),
+          graceDeadline.then(() => null),
+        ]);
+        if (raced !== null) return raced.text;
+        capture.cancel();
+        return capture.partial();
+      };
 
       const [stdout, rawStderr, exitCode] = await Promise.all([
-        new Response(proc.stdout).text().catch(() => ''),
-        new Response(proc.stderr).text().catch(() => ''),
-        proc.exited,
+        boundedText(stdoutCapture),
+        boundedText(stderrCapture),
+        Promise.race([
+          proc.exited as Promise<number | null>,
+          graceDeadline.then(() => proc.exitCode ?? null),
+        ]),
       ]);
 
       const extracted = extractConfinement(rawStderr);
@@ -337,8 +492,10 @@ class ShellTool implements ITool {
       const confinement = extracted.confinement;
 
       clearTimeout(killTimer);
-      // The process is gone: no abort listener may outlive it.
+      if (graceTimer !== null) clearTimeout(graceTimer);
+      // The process is gone: no abort listener or registry entry may outlive it.
       signal?.removeEventListener('abort', onAbort);
+      liveShellProcessGroups.delete(proc.pid);
       const duration = Date.now() - startTime;
 
       // The launcher refuses to run a command at all when Landlock cannot be

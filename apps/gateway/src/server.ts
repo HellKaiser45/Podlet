@@ -1,6 +1,6 @@
 import { Elysia, sse, t } from 'elysia';
 import { RunAgentInput, RunAgentInputSchema } from './types';
-import AppContainer from './runtime';
+import AppContainer, { type LiveRunStatus, type RunStatusEvent } from './runtime';
 import { EventType } from '@ag-ui/core';
 import { AgentEventStream } from './stream_handler';
 import { openapi } from '@elysiajs/openapi';
@@ -18,28 +18,66 @@ import { VirtualFileSystem } from './system/sandbox';
 import { mkdir } from 'node:fs/promises';
 import { join } from 'path';
 
+/**
+ * Transport idle timeout (seconds) for the HTTP server. Bun caps this at 255
+ * and 0 disables it. The SSE heartbeat writes every 5s, so 255s cannot fire
+ * during a legitimate long turn while leaving Bun's max headroom for stalls.
+ */
+const STREAM_IDLE_TIMEOUT_S = 255
 /** A run that has emitted nothing for this long is abandoned. */
 const REAP_IDLE_MS = 30 * 60 * 1000
 /** How often the reaper sweeps the live sessions. */
 const REAP_INTERVAL_MS = 5 * 60 * 1000
 /** A tool may ignore its cancel signal; the cancel request must still answer. */
 const CANCEL_WAIT_MS = 10_000
+/** Keep-alive cadence for the run-status SSE, matching the chat stream. */
+const RUN_STATUS_HEARTBEAT_MS = 5000
+
+/** Map a session's internal status to the status the sidebar consumes. */
+function sessionRunStatus(session: AgentEventStream): LiveRunStatus {
+  if (session.status === 'running') return 'running'
+  // 'suspended' is a run paused on a human approval, not a dead one.
+  if (session.status === 'suspended') return 'awaiting_approval'
+  return null
+}
+
+function isSessionTerminal(session: AgentEventStream): boolean {
+  return session.status !== 'running' && session.status !== 'suspended'
+}
 
 /**
  * How the run list presents a run, derived from its live session. A run is
  * live exactly as long as its session is non-terminal, so an absent or
  * terminal session means "no run".
  */
-function liveRunStatus(
-  container: AppContainer,
-  runId: string,
-): 'running' | 'awaiting_approval' | null {
+function liveRunStatus(container: AppContainer, runId: string): LiveRunStatus {
   const session = container.eventManager[runId]
   if (!session) return null
-  if (session.status === 'running') return 'running'
-  // 'suspended' is a run paused on a human approval, not a dead one.
-  if (session.status === 'suspended') return 'awaiting_approval'
-  return null
+  return sessionRunStatus(session)
+}
+
+/** Publish one run-status transition to every connected SSE subscriber. */
+function emitRunStatus(container: AppContainer, runId: string, status: LiveRunStatus) {
+  const event: RunStatusEvent = { runId, status, label: null }
+  // Optional-chained so a minimal container in tests need not provide a bus.
+  container.runStatusBus?.emit(event)
+}
+
+/**
+ * finish() flips the session's status synchronously and is a no-op once
+ * terminal, so whoever observes a live status just before calling it is the
+ * single emitter for that transition. A concurrent cancel/finish therefore
+ * produces exactly one terminal event, not two.
+ */
+async function finishAndEmit(
+  container: AppContainer,
+  runId: string,
+  session: AgentEventStream,
+  status: 'finished' | 'cancelled' | 'error',
+) {
+  const wasLive = !isSessionTerminal(session)
+  await session.finish(status)
+  if (wasLive) emitRunStatus(container, runId, null)
 }
 
 export function chatRoutes(container: AppContainer) {
@@ -54,7 +92,10 @@ export function chatRoutes(container: AppContainer) {
   // in memory forever: reap anything that went quiet too long.
   const reaper = setInterval(() => {
     for (const [runId, session] of Object.entries(container.eventManager)) {
-      if (session.status !== 'running' && session.status !== 'suspended') {
+      // A suspended run is waiting on a human approval: idle is not abandoned.
+      // It keeps its entry until the decision POST resumes it or a cancel ends it.
+      if (session.status === 'suspended') continue
+      if (session.status !== 'running') {
         // The route deletes a terminal session; this covers losing that race.
         if (container.eventManager[runId] === session) delete container.eventManager[runId]
         continue
@@ -64,6 +105,9 @@ export function chatRoutes(container: AppContainer) {
       console.warn(`[reaper] Reaping idle run ${runId} after ${Math.round(session.idleMs / 60000)}m`)
       session.cancel()
       void session.finish('error')
+      // Only the reaper reaches here for a live session, so it owns the
+      // terminal transition (cancel() may finish a suspended session itself).
+      emitRunStatus(container, runId, null)
       if (container.eventManager[runId] === session) delete container.eventManager[runId]
     }
   }, REAP_INTERVAL_MS)
@@ -104,6 +148,9 @@ export function chatRoutes(container: AppContainer) {
         container.eventManager[body.runId] = stream
       }
 
+      // A fresh session started or a suspended one resumed: both are live now.
+      emitRunStatus(container, body.runId, 'running')
+
       // The turn's first event is in the log before any subscriber can iterate
       // and before the agent runs, so a late client still sees its own turn.
       await logDirReady
@@ -121,10 +168,18 @@ export function chatRoutes(container: AppContainer) {
           const frame = await container.orchestrator.executeAgent(input)
           if (frame.status === 'suspended') {
             // Paused for approval: the entry stays so the decision POST resumes it.
+            const wasSuspended = stream.status === 'suspended'
             stream.setStatus('suspended')
+            // setStatus no-ops on a terminal session, so emit only a real change.
+            if (!wasSuspended && stream.status === 'suspended') {
+              emitRunStatus(container, body.runId, 'awaiting_approval')
+            }
             return
           }
-          await stream.finish(
+          await finishAndEmit(
+            container,
+            body.runId,
+            stream,
             stream.signal.aborted ? 'cancelled' : frame.status === 'error' ? 'error' : 'finished',
           )
         } catch (err) {
@@ -135,7 +190,7 @@ export function chatRoutes(container: AppContainer) {
             type: EventType.RUN_ERROR,
             message: err instanceof Error ? err.message : 'Unknown orchestration error',
           })
-          await stream.finish(stream.signal.aborted ? 'cancelled' : 'error')
+          await finishAndEmit(container, body.runId, stream, stream.signal.aborted ? 'cancelled' : 'error')
         } finally {
           // A suspended run keeps its entry: it will be resumed, not restarted.
           if (stream.status !== 'suspended' && container.eventManager[body.runId] === stream) {
@@ -182,11 +237,31 @@ export function chatRoutes(container: AppContainer) {
         return { message: `No active run for runId: ${params.runid}` };
       }
 
+      const statusBeforeCancel = session.status
       session.cancel()
+      // A suspended session has no loop to settle it, so cancel() finishes it
+      // synchronously and this request owns that terminal transition.
+      if (statusBeforeCancel === 'suspended' && isSessionTerminal(session)) {
+        emitRunStatus(container, params.runid, null)
+      }
       // Race the finish: a tool that ignores the signal must not hang the request.
       await Promise.race([session.settled, Bun.sleep(CANCEL_WAIT_MS)])
 
-      return { status: session.status }
+      // A tool that ignored the cancel signal leaves the run loop going past the
+      // grace window. Force the session terminal so the client's Stop is final
+      // and cannot re-attach to a live run. finish() is a no-op if the loop
+      // settled in time, and push() no-ops on a terminal session, so a late emit
+      // from the still-running loop is safely dropped.
+      const terminal = isSessionTerminal(session)
+      if (!terminal) {
+        await finishAndEmit(container, params.runid, session, 'cancelled')
+        if (container.eventManager[params.runid] === session) {
+          delete container.eventManager[params.runid]
+        }
+        return { status: 'cancelled', forced: true }
+      }
+
+      return { status: session.status, forced: false }
     })
     .get(`/history/:runid`, async function ({ params }) {
       return await container.historyManager.getByRunId(params.runid)
@@ -194,6 +269,79 @@ export function chatRoutes(container: AppContainer) {
     .get('runids', async function () {
       const runs = await container.historyManager.getAllRuns()
       return runs.map((run) => ({ ...run, status: liveRunStatus(container, run.runId) }))
+    })
+    .get('/runs/status', async function* ({ request, set }) {
+      set.headers['Connection'] = 'keep-alive'
+      set.headers['Cache-Control'] = 'no-cache'
+      set.headers['X-Accel-Buffering'] = 'no'
+
+      // Subscribe before snapshotting so a transition during the snapshot query
+      // is queued rather than lost.
+      const queue: RunStatusEvent[] = []
+      let wake: (() => void) | null = null
+      const unsubscribe = container.runStatusBus.subscribe((event) => {
+        queue.push(event)
+        if (wake) {
+          const w = wake
+          wake = null
+          w()
+        }
+      })
+
+      const onAbort = () => {
+        if (wake) {
+          const w = wake
+          wake = null
+          w()
+        }
+      }
+      request.signal.addEventListener('abort', onAbort)
+
+      try {
+        // One DB read per connection, never per transition. Live runs come
+        // from the session table; labels come from history where present.
+        const history = await container.historyManager.getAllRuns()
+        const labelByRunId = new Map(history.map((run) => [run.runId, run.label]))
+        const snapshot = Object.entries(container.eventManager)
+          .map(([runId, session]) => ({
+            runId,
+            status: sessionRunStatus(session),
+            label: labelByRunId.get(runId) ?? null,
+          }))
+          .filter((run) => run.status !== null)
+
+        yield sse({ data: { type: 'snapshot', runs: snapshot } })
+
+        while (!request.signal.aborted) {
+          while (queue.length) {
+            const event = queue.shift()!
+            yield sse({ data: { type: 'run_status', ...event } })
+          }
+          if (request.signal.aborted) break
+
+          const outcome = await new Promise<'event' | 'heartbeat' | 'abort'>((resolve) => {
+            let settled = false
+            let timer: ReturnType<typeof setTimeout> | undefined
+            const finish = (value: 'event' | 'heartbeat' | 'abort') => {
+              if (settled) return
+              settled = true
+              if (timer) clearTimeout(timer)
+              wake = null
+              resolve(value)
+            }
+            timer = setTimeout(() => finish('heartbeat'), RUN_STATUS_HEARTBEAT_MS)
+            wake = () => finish('event')
+            if (request.signal.aborted) finish('abort')
+          })
+
+          if (outcome === 'heartbeat') {
+            yield sse({ data: { type: 'heartbeat', timestamp: new Date().toISOString() } })
+          }
+        }
+      } finally {
+        request.signal.removeEventListener('abort', onAbort)
+        unsubscribe()
+      }
     })
     .patch('history/label/:runid', async ({ params, body, set }) => {
       const exists = await container.historyManager.exists(params.runid);
@@ -278,10 +426,19 @@ export async function createServer(container: AppContainer) {
           headers: { 'Content-Type': 'text/html' }
         });
       })
-      .listen({ port: container.initConfig.port, hostname: container.initConfig.host });
+      .listen({
+        port: container.initConfig.port,
+        hostname: container.initConfig.host,
+        idleTimeout: STREAM_IDLE_TIMEOUT_S,
+      });
   }
 
-  return api.listen({ port: container.initConfig.port, hostname: container.initConfig.host });
+  return api.listen({
+    port: container.initConfig.port,
+    hostname: container.initConfig.host,
+    // Keep long-lived SSE streams from being cut by Bun's ~10s default.
+    idleTimeout: STREAM_IDLE_TIMEOUT_S,
+  });
 }
 
 export async function cleanup(container: AppContainer) {
