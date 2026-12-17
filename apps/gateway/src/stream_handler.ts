@@ -47,6 +47,9 @@ export class AgentEventStream {
   private logWriter: ReturnType<ReturnType<typeof Bun.file>["writer"]>
   private logtoconsole = false
 
+  /** Root agent this run belongs to; recorded at creation and on resume. */
+  agentId?: string
+
   // Heartbeat configuration
   private heartbeatIntervalMs: number
 
@@ -58,10 +61,12 @@ export class AgentEventStream {
   constructor(
     // One log file per run: the route passes a per-run path, not a shared one.
     logFilePath: string = "agent-events.log",
-    heartbeatIntervalMs: number = 5000 // Default to 5 seconds
+    heartbeatIntervalMs: number = 5000, // Default to 5 seconds
+    agentId?: string
   ) {
     this.logWriter = Bun.file(logFilePath).writer()
     this.heartbeatIntervalMs = heartbeatIntervalMs
+    this.agentId = agentId
   }
 
   private get isTerminal(): boolean {
