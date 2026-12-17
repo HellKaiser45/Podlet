@@ -41,7 +41,7 @@ export default function AttachmentBadges(props: Props) {
     <div class="flex gap-1 mb-0.5 flex-wrap">
       <For each={props.items ?? []}>
         {(item) => (
-          <div class="badge text-base-content/66 text-xs">
+          <div class="badge text-base-content/70 text-xs">
             <MediaIcon type={item.type} />
             {item.name}
             <Show when={item.type === "audio" || item.type === "video"}>

@@ -67,7 +67,7 @@ export default function GenerationControls() {
                   class="text-[10px] font-mono uppercase tracking-wider select-none cursor-default"
                   classList={{
                     "text-primary": overridden(),
-                    "text-base-content/50": !overridden(),
+                    "text-base-content/70": !overridden(),
                   }}
                 >
                   {field.label}
@@ -83,7 +83,7 @@ export default function GenerationControls() {
                   onInput={(e) => setOverride(field.key, e.currentTarget.value)}
                   class={`${field.width} bg-transparent border-b border-base-content/20
                     focus:border-primary focus:outline-none px-1 py-0.5 text-xs
-                    placeholder:text-base-content/30`}
+                    placeholder:text-base-content/60`}
                   classList={{ "border-primary/40 text-primary": overridden() }}
                 />
                 <Show when={overridden()}>
@@ -92,7 +92,7 @@ export default function GenerationControls() {
                     aria-label={`Reset ${field.label.toLowerCase()} to agent default`}
                     title="Reset to agent default"
                     onClick={() => setOverride(field.key, undefined)}
-                    class="flex items-center justify-center text-base-content/40 hover:text-error transition-colors"
+                    class="flex items-center justify-center text-base-content/65 hover:text-error transition-colors"
                   >
                     <svg
                       xmlns="http://www.w3.org/2000/svg"

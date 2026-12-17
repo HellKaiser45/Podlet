@@ -26,7 +26,7 @@ const CapabilityToggles: Component = () => {
     <Show
       when={modelName()}
       fallback={
-        <div class="text-[10px] text-base-content/40 font-mono">
+        <div class="text-[10px] text-base-content/65 font-mono">
           select a model first
         </div>
       }
@@ -59,7 +59,7 @@ const CapabilityToggles: Component = () => {
           )}
         </For>
       </div>
-      <div class="text-[10px] text-base-content/40 mt-1.5 font-mono">
+      <div class="text-[10px] text-base-content/65 mt-1.5 font-mono">
         Set what this model accepts. Nothing is detected; these are saved on the
         model, not the agent.
       </div>

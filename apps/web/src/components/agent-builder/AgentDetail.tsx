@@ -208,7 +208,7 @@ const AgentDetail: Component = () => {
             value={agent()?.generation?.size ?? ""}
             onBlur={(e) => commitGeneration("size", e.currentTarget.value)}
           />
-          <span class="text-[10px] text-base-content/40 font-mono">
+          <span class="text-[10px] text-base-content/65 font-mono">
             Provider format; leave empty for the model default
           </span>
         </div>
@@ -235,7 +235,7 @@ const AgentDetail: Component = () => {
               Whole number, 1 to 10
             </span>
           </Show>
-          <span class="text-[10px] text-base-content/40 font-mono">
+          <span class="text-[10px] text-base-content/65 font-mono">
             Images rendered per message; leave empty for the model default
           </span>
         </div>
@@ -262,7 +262,7 @@ const AgentDetail: Component = () => {
               Whole seconds only
             </span>
           </Show>
-          <span class="text-[10px] text-base-content/40 font-mono">
+          <span class="text-[10px] text-base-content/65 font-mono">
             Clip length in whole seconds; leave empty for the model default
           </span>
         </div>
@@ -280,7 +280,7 @@ const AgentDetail: Component = () => {
             value={agent()?.generation?.voice ?? ""}
             onBlur={(e) => commitGeneration("voice", e.currentTarget.value)}
           />
-          <span class="text-[10px] text-base-content/40 font-mono">
+          <span class="text-[10px] text-base-content/65 font-mono">
             Provider voice id; leave empty for the model default
           </span>
         </div>
@@ -316,7 +316,7 @@ const AgentDetail: Component = () => {
                 onKeyDown={onIdKeyDown}
                 spellcheck={false}
               />
-              <div class="truncate font-mono text-[10px] text-base-content/40">{summary()}</div>
+              <div class="truncate font-mono text-[10px] text-base-content/65">{summary()}</div>
             </div>
           </div>
           <textarea
@@ -369,7 +369,7 @@ const AgentDetail: Component = () => {
               </>
             }
           >
-            <div class="text-[10px] text-base-content/40 font-mono">
+            <div class="text-[10px] text-base-content/65 font-mono">
               This agent renders media from your message; tools, skills and
               sub-agents do not apply.
             </div>

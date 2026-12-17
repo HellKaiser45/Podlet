@@ -39,7 +39,7 @@ export function LibraryTabs() {
               class={`-mb-px inline-flex items-center gap-1.5 border-b-2 px-2 py-1.5 font-mono text-[10px] font-bold uppercase tracking-[0.14em] transition-colors ${
                 active()
                   ? 'border-primary text-base-content'
-                  : 'border-transparent text-base-content/50 hover:text-base-content/80'
+                  : 'border-transparent text-base-content/70 hover:text-base-content/80'
               }`}
               aria-current={active() ? 'page' : undefined}
               onClick={() => navigate(tab.path)}

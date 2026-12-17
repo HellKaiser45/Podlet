@@ -37,28 +37,28 @@ function ToolRow(props: { tool: ToolCall }) {
             : 'bg-warning animate-pulse'
             }`}
         />
-        <span class="text-xs font-mono text-base-content/50">fn</span>
+        <span class="text-xs font-mono text-base-content/70">fn</span>
         <span class="font-semibold font-mono">{displayName()}</span>
         {/* Provider tools run server-side; the prefix only marks their origin. */}
         <Show when={isProvider()}>
           <span class="badge badge-accent badge-xs font-mono text-[10px]">provider</span>
         </Show>
         <Show when={props.tool.agentId !== mainInstanceId()}>
-          <span class="badge badge-ghost badge-xs font-mono text-[10px] text-base-content/40 max-w-[10rem] truncate">
+          <span class="badge badge-ghost badge-xs font-mono text-[10px] text-base-content/65 max-w-[10rem] truncate">
             {props.tool.agentId}
           </span>
         </Show>
         <Show when={!isDone()}>
-          <span class="loading loading-dots loading-xs ml-1 text-base-content/40" />
+          <span class="loading loading-dots loading-xs ml-1 text-base-content/65" />
         </Show>
-        <span class="ml-auto text-base-content/30 text-xs">{open() ? '▲' : '▼'}</span>
+        <span class="ml-auto text-base-content/60 text-xs">{open() ? '▲' : '▼'}</span>
       </button>
 
       <Show when={open()}>
         <div class="border-t border-base-300 divide-y divide-base-300">
           <Show when={props.tool.args}>
             <div class="px-3 py-2">
-              <p class="text-xs text-base-content/40 mb-1">args</p>
+              <p class="text-xs text-base-content/65 mb-1">args</p>
               <pre class="text-xs font-mono bg-base-300/50 p-2 rounded overflow-x-auto whitespace-pre-wrap">
                 {prettyArgs()}
               </pre>
@@ -66,7 +66,7 @@ function ToolRow(props: { tool: ToolCall }) {
           </Show>
           <Show when={props.tool.result}>
             <div class="px-3 py-2">
-              <p class="text-xs text-base-content/40 mb-1">result</p>
+              <p class="text-xs text-base-content/65 mb-1">result</p>
               <pre class="text-xs font-mono bg-base-300/50 p-2 rounded overflow-x-auto max-h-40 whitespace-pre-wrap">
                 {prettyResult()}
               </pre>
@@ -105,21 +105,21 @@ function ThinkingRow(props: { entry: ThinkingEntry }) {
             : 'bg-info animate-pulse'
             }`}
         />
-        <span class="text-xs font-mono text-base-content/50">thinking</span>
+        <span class="text-xs font-mono text-base-content/70">thinking</span>
         <Show when={!open()}>
-          <span class="text-xs text-base-content/40 truncate flex-1 ml-1">
+          <span class="text-xs text-base-content/65 truncate flex-1 ml-1">
             {preview()}
           </span>
         </Show>
         <Show when={props.entry.agentId && props.entry.agentId !== mainInstanceId()}>
-          <span class="badge badge-ghost badge-xs font-mono text-[10px] text-base-content/40 max-w-[10rem] truncate">
+          <span class="badge badge-ghost badge-xs font-mono text-[10px] text-base-content/65 max-w-[10rem] truncate">
             {props.entry.agentId}
           </span>
         </Show>
         <Show when={!props.entry.done}>
-          <span class="loading loading-dots loading-xs ml-1 text-base-content/40" />
+          <span class="loading loading-dots loading-xs ml-1 text-base-content/65" />
         </Show>
-        <span class="ml-auto shrink-0 text-base-content/30 text-xs">{open() ? '▲' : '▼'}</span>
+        <span class="ml-auto shrink-0 text-base-content/60 text-xs">{open() ? '▲' : '▼'}</span>
       </button>
 
       <Show when={open()}>
@@ -150,14 +150,14 @@ function WaitingRow(props: { agentId: string; elapsedMs: number }) {
     <div class="rounded-lg border border-base-300 text-sm overflow-hidden">
       <div class="w-full flex items-center gap-2 px-3 py-2">
         <span class="size-2 rounded-full shrink-0 bg-base-content/40 animate-pulse" />
-        <span class="text-xs font-mono text-base-content/50">waiting</span>
+        <span class="text-xs font-mono text-base-content/70">waiting</span>
         <span class="text-base-content/60">Waiting for the model</span>
         <Show when={props.agentId !== mainInstanceId()}>
-          <span class="badge badge-ghost badge-xs font-mono text-[10px] text-base-content/40 max-w-[10rem] truncate">
+          <span class="badge badge-ghost badge-xs font-mono text-[10px] text-base-content/65 max-w-[10rem] truncate">
             {props.agentId}
           </span>
         </Show>
-        <span class="ml-auto shrink-0 text-xs font-mono text-base-content/40">{formatElapsed(props.elapsedMs)}</span>
+        <span class="ml-auto shrink-0 text-xs font-mono text-base-content/65">{formatElapsed(props.elapsedMs)}</span>
       </div>
     </div>
   );
@@ -184,14 +184,14 @@ function SubagentRow(props: { agentId: string; messages: ChatCompletionMessagePa
           class={`size-2 rounded-full shrink-0 ${isActive() ? 'bg-info animate-pulse' : 'bg-info'
             }`}
         />
-        <span class="text-xs font-mono text-base-content/50">instance</span>
+        <span class="text-xs font-mono text-base-content/70">instance</span>
         <span class="font-semibold truncate max-w-[12rem]">{props.agentId}</span>
         <Show when={!open()}>
-          <span class="text-xs text-base-content/40 truncate flex-1 ml-1">
+          <span class="text-xs text-base-content/65 truncate flex-1 ml-1">
             {lastMsg().slice(0, 60)}{lastMsg().length > 60 ? '…' : ''}
           </span>
         </Show>
-        <span class="ml-auto shrink-0 text-base-content/30 text-xs">{open() ? '▲' : '▼'}</span>
+        <span class="ml-auto shrink-0 text-base-content/60 text-xs">{open() ? '▲' : '▼'}</span>
       </button>
 
       <Show when={open()}>
@@ -243,7 +243,11 @@ export default function ActivityPanel() {
         >
           <Show
             when={state.status === 'running'}
-            fallback={<span class="text-base">⚡</span>}
+            fallback={
+              <svg class="size-4 text-base-content/60" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M13 2 3 14h7l-1 8 10-12h-7l1-8Z" />
+              </svg>
+            }
           >
             <span class="loading loading-spinner loading-xs text-base-content/60" />
           </Show>
@@ -261,7 +265,7 @@ export default function ActivityPanel() {
             </span>
           </Show>
 
-          <span class="ml-auto text-base-content/30 text-xs">{open() ? '▲' : '▼'}</span>
+          <span class="ml-auto text-base-content/60 text-xs">{open() ? '▲' : '▼'}</span>
         </button>
 
         {/* Body */}
@@ -269,7 +273,7 @@ export default function ActivityPanel() {
           <div class="px-3 pb-3 space-y-1.5 border-t border-base-300">
             {/* silent model */}
             <Show when={waitingEntries().length > 0}>
-              <p class="text-xs text-base-content/40 pt-2 pb-1 uppercase tracking-wide">Waiting</p>
+              <p class="text-xs text-base-content/65 pt-2 pb-1 uppercase tracking-wide">Waiting</p>
               <For each={waitingEntries()}>
                 {([agentId, elapsedMs]) => <WaitingRow agentId={agentId} elapsedMs={elapsedMs} />}
               </For>
@@ -277,7 +281,7 @@ export default function ActivityPanel() {
 
             {/* reasoning */}
             <Show when={thinkingCount() > 0}>
-              <p class="text-xs text-base-content/40 pt-2 pb-1 uppercase tracking-wide">Thinking</p>
+              <p class="text-xs text-base-content/65 pt-2 pb-1 uppercase tracking-wide">Thinking</p>
               <For each={state.thinking}>
                 {(entry) => <ThinkingRow entry={entry} />}
               </For>
@@ -285,7 +289,7 @@ export default function ActivityPanel() {
 
             {/* tools */}
             <Show when={toolCount() > 0}>
-              <p class="text-xs text-base-content/40 pt-2 pb-1 uppercase tracking-wide">Tools</p>
+              <p class="text-xs text-base-content/65 pt-2 pb-1 uppercase tracking-wide">Tools</p>
               <For each={state.tools}>
                 {(tool) => <ToolRow tool={tool} />}
               </For>
@@ -293,7 +297,7 @@ export default function ActivityPanel() {
 
             {/* agent instances */}
             <Show when={subagentIds().length > 0}>
-              <p class="text-xs text-base-content/40 pt-2 pb-1 uppercase tracking-wide">Agent instances</p>
+              <p class="text-xs text-base-content/65 pt-2 pb-1 uppercase tracking-wide">Agent instances</p>
               <For each={subagentIds()}>
                 {(id) => (
                   <SubagentRow agentId={id} messages={state.subagents[id]} />

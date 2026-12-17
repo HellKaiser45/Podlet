@@ -35,7 +35,7 @@ export interface SkillFormState {
 const NAME_RE = /^[a-z0-9][a-z0-9-]{0,63}$/;
 const INPUT =
   'input input-sm h-8 w-full rounded-[2px] bg-base-200 border border-base-content/10 font-mono text-[13px] focus:border-success focus:outline-none';
-const LABEL = 'mb-1 block text-[10px] font-bold uppercase tracking-[0.16em] text-base-content/40';
+const LABEL = 'mb-1 block text-[10px] font-bold uppercase tracking-[0.16em] text-base-content/65';
 
 /** The gateway writes the frontmatter itself, so the body is plain markdown. */
 const TEMPLATE = `## When to use
@@ -245,7 +245,7 @@ export function createSkillForm(props: SkillFormProps): SkillFormState {
     >
       <Show
         when={!loading()}
-        fallback={<div class="text-[13px] text-base-content/40">Loading…</div>}
+        fallback={<div class="text-[13px] text-base-content/65">Loading…</div>}
       >
         <div class="space-y-4">
           <ReadOnlyValue label="Name" value={skillName() ?? ''} />
@@ -254,7 +254,7 @@ export function createSkillForm(props: SkillFormProps): SkillFormState {
             <span class={LABEL}>Files</span>
             <Show
               when={(detail()?.files ?? []).length > 0}
-              fallback={<div class="text-[13px] text-base-content/40">None</div>}
+              fallback={<div class="text-[13px] text-base-content/65">—</div>}
             >
               <div class="space-y-0.5 font-mono text-[13px]">
                 <For each={detail()?.files ?? []}>

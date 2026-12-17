@@ -31,12 +31,12 @@ export function ResourceChip(props: ResourceChipProps) {
       <TypeIcon type={props.type} class={`size-4 shrink-0 ${typeColorClass(props.type)}`} />
       <span class="max-w-[200px] truncate">{props.name}</span>
       <Show when={props.status}>
-        <span class="text-[9px] font-bold uppercase tracking-[0.1em] text-base-content/40">{props.status}</span>
+        <span class="text-[9px] font-bold uppercase tracking-[0.1em] text-base-content/65">{props.status}</span>
       </Show>
       <Show when={props.onEdit}>
         <button
           type="button"
-          class="btn btn-ghost btn-xs btn-square size-5 text-base-content/50"
+          class="btn btn-ghost btn-xs btn-square size-5 text-base-content/70"
           aria-label={`Edit ${props.name}`}
           onClick={() => props.onEdit?.()}
         >
@@ -46,7 +46,7 @@ export function ResourceChip(props: ResourceChipProps) {
       <Show when={props.onRemove}>
         <button
           type="button"
-          class="btn btn-ghost btn-xs btn-square size-5 text-base-content/40 hover:text-error"
+          class="btn btn-ghost btn-xs btn-square size-5 text-base-content/65 hover:text-error"
           aria-label={`Remove ${props.name} from agent`}
           onClick={() => props.onRemove?.()}
         >

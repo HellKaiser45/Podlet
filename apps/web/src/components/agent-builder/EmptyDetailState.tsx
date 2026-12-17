@@ -20,7 +20,7 @@ const EmptyDetailState: Component = () => (
 
       <div class="flex flex-col items-start gap-1.5">
         {steps.map((s) => (
-          <div class="text-[11px] font-mono text-base-content/40">
+          <div class="text-[11px] font-mono text-base-content/65">
             <span class="text-primary">{s.num}</span> // {s.text}
           </div>
         ))}

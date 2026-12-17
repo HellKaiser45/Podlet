@@ -118,7 +118,7 @@ function TreeNodeItem(props: {
         }}
       >
         <Show when={props.node.type === 'folder'}>
-          <Show when={canExpand()} fallback={<span class="w-3 shrink-0 text-[10px] text-base-content/20">·</span>}>
+          <Show when={canExpand()} fallback={<span class="w-3 shrink-0 text-[10px] text-base-content/60">·</span>}>
             <span class={`transition-transform duration-150 text-[10px] ${isExpanded() ? 'rotate-90' : ''}`} style={{ display: 'inline-block' }}>
               ▸
             </span>
@@ -130,18 +130,18 @@ function TreeNodeItem(props: {
             fallback={
               <Show
                 when={props.node.unloaded}
-                fallback={<span class="text-[9px] text-base-content/30 mr-1">{countFiles([props.node])}</span>}
+                fallback={<span class="text-[9px] text-base-content/60 mr-1">{countFiles([props.node])}</span>}
               >
-                <span class="text-[9px] text-base-content/30 mr-1">–</span>
+                <span class="text-[9px] text-base-content/60 mr-1">–</span>
               </Show>
             }
           >
-            <span class="text-[9px] font-mono text-base-content/30 mr-1">
+            <span class="text-[9px] font-mono text-base-content/60 mr-1">
               {props.node.fileCount ?? 0} · {humanBytes(props.node.bytes)}
             </span>
           </Show>
           <button
-            class="opacity-0 group-hover:opacity-100 text-base-content/40 hover:text-primary transition-opacity"
+            class="opacity-0 group-hover:opacity-100 text-base-content/65 hover:text-primary transition-opacity"
             onClick={(e) => {
               e.stopPropagation();
               props.onDownloadFolder({ fullPath: props.node.fullPath, name: props.node.name });
@@ -159,7 +159,7 @@ function TreeNodeItem(props: {
           </Show>
           <span class="truncate flex-1">{props.node.name}</span>
           <button
-            class="opacity-0 group-hover:opacity-100 text-base-content/40 hover:text-primary transition-opacity"
+            class="opacity-0 group-hover:opacity-100 text-base-content/65 hover:text-primary transition-opacity"
             onClick={(e) => {
               e.stopPropagation();
               if (props.node.id) props.onDownloadFile({ id: props.node.id, name: props.node.name });
@@ -174,7 +174,7 @@ function TreeNodeItem(props: {
       <Show when={props.node.type === 'folder' && isExpanded()}>
         <Show when={props.loading.has(props.node.fullPath)}>
           <div
-            class="text-[9px] font-mono text-base-content/30 py-0.5"
+            class="text-[9px] font-mono text-base-content/60 py-0.5"
             style={{ "padding-left": `${(props.depth + 1) * 16 + 8}px` }}
           >
             loading…
@@ -335,24 +335,24 @@ export default function FileTree(props: FileTreeProps) {
           placeholder="search files..."
           value={searchQuery()}
           onInput={(e) => setSearchQuery(e.currentTarget.value)}
-          class="flex-1 bg-base-300/40 border border-base-300 rounded-sm px-2 py-1 text-[10px] font-mono text-base-content/70 placeholder:text-base-content/25 outline-none focus:border-primary/50 transition-colors"
+          class="flex-1 bg-base-300/40 border border-base-300 rounded-sm px-2 py-1 text-[10px] font-mono text-base-content/70 placeholder:text-base-content/60 outline-none focus:border-primary/50 transition-colors"
         />
         <button
-          class="text-[9px] font-mono text-base-content/30 hover:text-primary transition-colors px-1"
+          class="text-[9px] font-mono text-base-content/60 hover:text-primary transition-colors px-1"
           onClick={() => setShowIgnored(prev => !prev)}
           title="Show ignored and noise entries (node_modules, .git, gitignored)"
         >
           ignored: {showIgnored() ? 'on' : 'off'}
         </button>
         <button
-          class="text-[9px] font-mono text-base-content/30 hover:text-primary transition-colors px-1"
+          class="text-[9px] font-mono text-base-content/60 hover:text-primary transition-colors px-1"
           onClick={expandAll}
           title="Expand all"
         >
           +++
         </button>
         <button
-          class="text-[9px] font-mono text-base-content/30 hover:text-primary transition-colors px-1"
+          class="text-[9px] font-mono text-base-content/60 hover:text-primary transition-colors px-1"
           onClick={collapseAll}
           title="Collapse all"
         >
@@ -369,7 +369,7 @@ export default function FileTree(props: FileTreeProps) {
           <Show
             when={filteredTree().length > 0}
             fallback={
-              <div class="text-[10px] font-mono text-base-content/25 text-center py-4">
+              <div class="text-[10px] font-mono text-base-content/60 text-center py-4">
                 {searchQuery() ? 'no matches' : 'empty'}
               </div>
             }

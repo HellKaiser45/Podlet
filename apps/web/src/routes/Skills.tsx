@@ -22,6 +22,7 @@ export default function SkillsPage() {
 
   return (
     <div class="flex h-full min-h-0 flex-col">
+      <h1 class="sr-only">Skills</h1>
       <LibraryTabs />
       <div class="flex min-h-0 flex-1 p-3">
         <ResourcePage

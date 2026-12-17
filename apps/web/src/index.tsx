@@ -1,14 +1,15 @@
 import './index.css';
 import { render } from 'solid-js/web';
 import { Router, Route } from '@solidjs/router'
-import 'solid-devtools';
+if (import.meta.env.DEV) {
+  await import('solid-devtools');
+}
 import App from './App';
 import AgentBuilder from './routes/AgentBuilder';
 import ModelsPage from './routes/Models';
 import McpsPage from './routes/Mcps';
 import SkillsPage from './routes/Skills';
 import PromptsPage from './routes/Prompts';
-import PlaygroundPage from './routes/playground';
 import Chat from './components/chat/mainChat';
 
 
@@ -27,8 +28,6 @@ render(() => (
     <Route path={"/mcps"} component={McpsPage} />
     <Route path={"/skills"} component={SkillsPage} />
     <Route path={"/prompts"} component={PromptsPage} />
-    <Route path={"/playground"}
-      component={PlaygroundPage} />
     <Route path={'/chat/:runid'} component={Chat} />
   </Router>
 

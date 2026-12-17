@@ -48,12 +48,16 @@ export function ResourcePage(props: ResourcePageProps) {
       <span class={`h-4 w-0.5 shrink-0 ${MARKER[props.type]}`} aria-hidden="true" />
       <span class="truncate">{item.name}</span>
       <Show when={item.status}>
-        <span class="shrink-0 text-[10px] font-bold uppercase tracking-[0.14em] text-base-content/40">
+        <span class="shrink-0 text-[10px] font-bold uppercase tracking-[0.14em] text-base-content/65">
           {item.status}
         </span>
       </Show>
       <Show when={props.usageCount}>
-        <span class="ml-auto shrink-0 text-[11px] tabular-nums text-base-content/40">
+        <span
+          class="ml-auto shrink-0 text-[11px] tabular-nums text-base-content/65"
+          title={`Used by ${props.usageCount?.(item.name) ?? 0} agents`}
+          aria-label={`Used by ${props.usageCount?.(item.name) ?? 0} agents`}
+        >
           {props.usageCount?.(item.name) ?? 0}
         </span>
       </Show>
@@ -61,7 +65,7 @@ export function ResourcePage(props: ResourcePageProps) {
   );
 
   return (
-    <div class="flex h-full min-h-0">
+    <div class="flex h-full min-h-0 w-full">
       <div
         class={`${
           props.selected ? 'hidden md:flex' : 'flex'
@@ -87,13 +91,22 @@ export function ResourcePage(props: ResourcePageProps) {
           <input
             class="input input-sm h-8 w-full rounded-[2px] bg-base-200 border border-base-content/10 text-xs"
             aria-label="Search"
+            placeholder={`Filter ${props.title.toLowerCase()}…`}
             value={search()}
             onInput={(e) => setSearch(e.currentTarget.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Escape') setSearch('');
+            }}
             spellcheck={false}
           />
         </div>
 
         <div class="flex-1 min-h-0 overflow-y-auto">
+          <Show when={filtered().length === 0 && search().trim() !== ''}>
+            <div class="px-3 py-2 text-[11px] text-base-content/65">
+              No {props.type} matches “{search().trim()}”
+            </div>
+          </Show>
           <For each={filtered()}>{(item) => (props.row ? props.row(item) : row(item))}</For>
         </div>
       </div>

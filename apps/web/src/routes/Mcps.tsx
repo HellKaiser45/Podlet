@@ -30,6 +30,7 @@ export default function McpsPage() {
 
   return (
     <div class="flex h-full min-h-0 flex-col">
+      <h1 class="sr-only">MCPs</h1>
       <LibraryTabs />
       <div class="flex min-h-0 flex-1 p-3">
         <ResourcePage

@@ -283,9 +283,9 @@ export function createModelForm(props: ModelFormProps): ModelFormState {
 
   const inputs = () => {
     const caps = config()?.capabilities;
-    if (!caps) return 'none';
+    if (!caps) return '—';
     const flags = (['image', 'video', 'audio', 'file'] as const).filter((f) => caps[f]);
-    return flags.length > 0 ? flags.join(', ') : 'none';
+    return flags.length > 0 ? flags.join(', ') : '—';
   };
 
   const body = () => (
@@ -321,7 +321,7 @@ export function createModelForm(props: ModelFormProps): ModelFormState {
         />
         <ReadOnlyValue label="API key variable" value={keyVariable()} />
         <Show when={keyVariable() !== '—'}>
-          <div class="text-[10px] font-bold uppercase tracking-[0.14em] text-base-content/40">
+          <div class="text-[10px] font-bold uppercase tracking-[0.14em] text-base-content/65">
             {keyStatus()[keyVariable()] ? 'Key set' : 'Key not set'}
           </div>
         </Show>

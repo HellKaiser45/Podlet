@@ -5,9 +5,10 @@ interface ApiKeyFieldProps {
   /** The env var the value is written to. Empty when no provider is set yet. */
   name: string;
   disabled?: boolean;
+  /** Whether the gateway already holds a value for this variable. */
+  isSet?: boolean;
   onSaved: () => void;
 }
-
 /**
  * The value is read straight off the DOM node and cleared after the request, so
  * the secret never lives in a signal that outlives the save.
@@ -71,10 +72,17 @@ const ApiKeyField: Component<ApiKeyFieldProps> = (props) => {
           SET_KEY
         </button>
       </div>
-      <div class="text-[10px] text-base-content/40 font-mono">
-        {props.disabled
-          ? "enter a provider first"
-          : `saved to .env as ${props.name}`}
+      <div class="flex flex-col gap-0.5 text-[10px] text-base-content/65 font-mono">
+        <span>
+          {props.isSet === true
+            ? `${props.name}: •••••••• (masked)`
+            : "Not set"}
+        </span>
+        <span>
+          {props.disabled
+            ? "enter a provider first"
+            : `saved to .env as ${props.name}`}
+        </span>
       </div>
     </div>
   );
