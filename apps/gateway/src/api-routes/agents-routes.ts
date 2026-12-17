@@ -23,6 +23,44 @@ const AgentGenerationSchema = t.Optional(t.Object(AgentGenerationFields));
 /** PUT: an explicit null clears the field (AgentsManager.update drops it). */
 const AgentGenerationPatchSchema = t.Optional(t.Nullable(t.Object(AgentGenerationFields)));
 
+/** True when `targetId` is anywhere in `rootId`'s subAgents tree (cycle-safe). */
+function isInSubAgentTree(
+  agents: Record<string, { subAgents?: string[] }>,
+  rootId: string,
+  targetId: string,
+): boolean {
+  const seen = new Set<string>();
+  const stack = [...(agents[rootId]?.subAgents ?? [])];
+  while (stack.length > 0) {
+    const id = stack.pop()!;
+    if (id === targetId) return true;
+    if (seen.has(id)) continue;
+    seen.add(id);
+    for (const child of agents[id]?.subAgents ?? []) stack.push(child);
+  }
+  return false;
+}
+
+/**
+ * An active (running or suspended) stream blocks deleting/renaming `agentId`
+ * only when its root agent is `agentId` or has `agentId` in its subAgents tree.
+ */
+function findBlockingStream(
+  container: AppContainer,
+  agentId: string,
+): { runId: string; rootAgentId: string } | null {
+  const agents = container.agentManager?.agents ?? {};
+  for (const [runId, session] of Object.entries(container.eventManager)) {
+    if (session.status !== 'running' && session.status !== 'suspended') continue;
+    const rootAgentId = session.agentId;
+    if (!rootAgentId) continue;
+    if (rootAgentId === agentId || isInSubAgentTree(agents, rootAgentId, agentId)) {
+      return { runId, rootAgentId };
+    }
+  }
+  return null;
+}
+
 export default function agentsRoutes(container: AppContainer) {
   return new Elysia({ prefix: '/agents' })
     // GET all agents
@@ -95,10 +133,12 @@ export default function agentsRoutes(container: AppContainer) {
       const { params, body, set } = ctx;
       const newAgentId = body.agentId?.trim();
       if (newAgentId && newAgentId !== params.agentId) {
-        const activeCount = Object.keys(container.eventManager).length;
-        if (activeCount > 0) {
+        const blocker = findBlockingStream(container, params.agentId);
+        if (blocker) {
           set.status = 409;
-          return { error: `Cannot rename agent while ${activeCount} active stream(s) are running. Please wait for them to finish.` };
+          return {
+            error: `Cannot rename agent '${params.agentId}' while a run of agent '${blocker.rootAgentId}' is active (stream ${blocker.runId}). Stop the run first.`,
+          };
         }
       }
       try {
@@ -135,10 +175,12 @@ export default function agentsRoutes(container: AppContainer) {
     
     // DELETE agent
     .delete('/:agentId', async ({ params, set }) => {
-      const activeCount = Object.keys(container.eventManager).length;
-      if (activeCount > 0) {
+      const blocker = findBlockingStream(container, params.agentId);
+      if (blocker) {
         set.status = 409;
-        return { error: `Cannot delete agent while ${activeCount} active stream(s) are running. Please wait for them to finish.` };
+        return {
+          error: `Cannot delete agent '${params.agentId}' while a run of agent '${blocker.rootAgentId}' is active (stream ${blocker.runId}). Stop the run first.`,
+        };
       }
       const parents = referencedBy(container.agentManager.agents, 'agent', params.agentId);
       try {

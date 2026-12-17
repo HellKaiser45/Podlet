@@ -142,9 +142,10 @@ export function chatRoutes(container: AppContainer) {
         // events are dropped so an attached browser replays only this one.
         existing.reset()
         existing.setStatus('running')
+        existing.agentId = body.agentId
         stream = existing
       } else {
-        stream = new AgentEventStream(join(logDir, `${body.runId}.log`))
+        stream = new AgentEventStream(join(logDir, `${body.runId}.log`), 5000, body.agentId)
         container.eventManager[body.runId] = stream
       }
 
