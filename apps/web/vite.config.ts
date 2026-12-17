@@ -13,8 +13,12 @@ const apiUrl = 'VITE_API_URL' in process.env
   ? process.env.VITE_API_URL!
   : '';
 
-export default defineConfig({
-  plugins: [devtools(), solidPlugin(), tailwindcss()],
+export default defineConfig(({ command }) => ({
+  plugins: [
+    ...(command === 'serve' ? [devtools()] : []),
+    solidPlugin(),
+    tailwindcss(),
+  ],
   server: {
     port: prodConfig.webPort,
     // Bind all interfaces so the dev server is reachable on the LAN.
@@ -39,4 +43,4 @@ export default defineConfig({
     'process.env.API_URL': JSON.stringify(apiUrl),
     'import.meta.env.VITE_API_URL': JSON.stringify(apiUrl),
   }
-});
+}));

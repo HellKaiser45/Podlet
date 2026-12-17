@@ -31,7 +31,7 @@ const ThinkingSelector: Component = () => {
                 class={`px-2 py-1 border text-[10px] font-bold uppercase tracking-widest font-mono transition-colors ${
                   selected()
                     ? "border-primary bg-primary/10 text-primary"
-                    : "border-base-content/20 text-base-content/50 hover:border-base-content/40 hover:text-base-content/80"
+                    : "border-base-content/20 text-base-content/70 hover:border-base-content/40 hover:text-base-content/80"
                 }`}
               >
                 {level.label}
@@ -40,7 +40,7 @@ const ThinkingSelector: Component = () => {
           }}
         </For>
       </div>
-      <div class="text-[10px] text-base-content/40 mt-1.5 font-mono">{hint()}</div>
+      <div class="text-[10px] text-base-content/65 mt-1.5 font-mono">{hint()}</div>
     </div>
   );
 };

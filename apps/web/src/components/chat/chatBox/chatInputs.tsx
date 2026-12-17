@@ -114,7 +114,7 @@ export default function ChatInputs() {
         <div class="flex flex-wrap gap-1 mb-0.5">
           <For each={referencePaths()}>
             {(path) => (
-              <div class="badge text-base-content/66 text-xs">
+              <div class="badge text-base-content/70 text-xs">
                 <span class="text-[10px] font-mono uppercase tracking-wider opacity-60">REFERENCE:</span>
                 {fileName(path)}
                 <svg

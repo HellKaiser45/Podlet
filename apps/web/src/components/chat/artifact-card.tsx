@@ -16,7 +16,7 @@ const STAGE_LABELS: Record<string, string> = {
 };
 
 const actionClass =
-  "text-[10px] font-mono uppercase tracking-wider text-base-content/50 hover:text-primary transition-colors";
+  "text-[10px] font-mono uppercase tracking-wider text-base-content/70 hover:text-primary transition-colors";
 
 export default function ArtifactCard(props: { artifact: GeneratedArtifact }) {
   const [now, setNow] = createSignal(Date.now());
@@ -124,17 +124,17 @@ export default function ArtifactCard(props: { artifact: GeneratedArtifact }) {
             style={aspectStyle()}
           >
             <div class="absolute inset-0 flex items-center justify-center px-4">
-              <span class="text-[10px] font-mono uppercase tracking-wider text-base-content/40">
+              <span class="text-[10px] font-mono uppercase tracking-wider text-base-content/65">
                 {props.artifact.kind === "speech" ? "SYNTHESIZING" : "GENERATING"}
               </span>
             </div>
           </div>
           <div class="mt-1 flex items-center gap-2">
-            <span class="text-[10px] font-mono uppercase tracking-wider text-base-content/50">
+            <span class="text-[10px] font-mono uppercase tracking-wider text-base-content/70">
               {progressLine()}
             </span>
             <button
-              class="ml-auto text-[10px] font-mono uppercase tracking-wider text-base-content/50 hover:text-error transition-colors"
+              class="ml-auto text-[10px] font-mono uppercase tracking-wider text-base-content/70 hover:text-error transition-colors"
               onClick={stopStream}
             >
               CANCEL
@@ -209,7 +209,7 @@ export default function ArtifactCard(props: { artifact: GeneratedArtifact }) {
                     <For each={videoAgents()}>
                       {(agentId) => (
                         <li>
-                          <a class="text-xs text-base-content/66" onClick={() => animateWith(agentId)}>
+                          <a class="text-xs text-base-content/70" onClick={() => animateWith(agentId)}>
                             {agentId}
                           </a>
                         </li>
@@ -220,7 +220,7 @@ export default function ArtifactCard(props: { artifact: GeneratedArtifact }) {
               </div>
             </Show>
             <Show when={typeof props.artifact.bytes === "number" && props.artifact.bytes! > 0}>
-              <span class="ml-auto text-[10px] font-mono uppercase tracking-wider text-base-content/30">
+              <span class="ml-auto text-[10px] font-mono uppercase tracking-wider text-base-content/60">
                 {Math.max(1, Math.round((props.artifact.bytes ?? 0) / 1024))} KB
               </span>
             </Show>

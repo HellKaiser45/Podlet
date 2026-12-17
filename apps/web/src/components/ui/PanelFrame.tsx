@@ -43,7 +43,7 @@ const PANEL_STYLES: Record<ResourceType, PanelStyle> = {
     filled: 'border-neutral bg-neutral/40',
     empty: 'border-dashed border-neutral bg-transparent',
     title: 'text-base-content/60',
-    titleEmpty: 'text-base-content/40',
+    titleEmpty: 'text-base-content/65',
     bracket: 'text-base-content/70',
   },
 };
@@ -85,7 +85,9 @@ export function PanelFrame(props: PanelFrameProps) {
           {props.title}
         </span>
         <Show when={props.count !== undefined}>
-          <span class="text-[10px] tabular-nums opacity-40">{props.count}</span>
+          <span class="text-[10px] uppercase tracking-[0.16em] tabular-nums opacity-70">
+            · {props.count} enabled
+          </span>
         </Show>
         <Show when={props.actions}>
           <div class="ml-auto flex items-center gap-1">{props.actions}</div>

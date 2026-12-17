@@ -42,7 +42,7 @@ export interface McpFormState {
 const MASK = '••••••••';
 const INPUT =
   'input input-sm h-8 w-full rounded-[2px] bg-base-200 border border-base-content/10 font-mono text-[13px] focus:border-accent focus:outline-none';
-const LABEL = 'mb-1 block text-[10px] font-bold uppercase tracking-[0.16em] text-base-content/40';
+const LABEL = 'mb-1 block text-[10px] font-bold uppercase tracking-[0.16em] text-base-content/65';
 
 type EnvPair = { key: string; value: string };
 
@@ -221,7 +221,7 @@ export function createMcpForm(props: McpFormProps): McpFormState {
           onInput={(e) => setNameDraft(e.currentTarget.value)}
         />
         <Show when={mode() === 'edit'}>
-          <div class="mt-1 font-mono text-[10px] text-base-content/40">name cannot be changed</div>
+          <div class="mt-1 font-mono text-[10px] text-base-content/65">name cannot be changed</div>
         </Show>
       </div>
 
@@ -252,7 +252,7 @@ export function createMcpForm(props: McpFormProps): McpFormState {
                 />
                 <button
                   type="button"
-                  class="btn btn-ghost btn-xs rounded-none px-1.5 text-base-content/50 hover:text-error"
+                  class="btn btn-ghost btn-xs rounded-none px-1.5 text-base-content/70 hover:text-error"
                   aria-label={`Remove argument ${index() + 1}`}
                   onClick={() => setArgs((prev) => prev.filter((_, i) => i !== index()))}
                 >
@@ -295,7 +295,7 @@ export function createMcpForm(props: McpFormProps): McpFormState {
                 />
                 <button
                   type="button"
-                  class="btn btn-ghost btn-xs rounded-none px-1.5 text-base-content/50 hover:text-error"
+                  class="btn btn-ghost btn-xs rounded-none px-1.5 text-base-content/70 hover:text-error"
                   aria-label={`Remove variable ${index() + 1}`}
                   onClick={() => setEnv((prev) => prev.filter((_, i) => i !== index()))}
                 >
@@ -326,7 +326,7 @@ export function createMcpForm(props: McpFormProps): McpFormState {
           <span class={LABEL}>Arguments</span>
           <Show
             when={(config()?.args ?? []).length > 0}
-            fallback={<div class="text-[13px] text-base-content/40">None</div>}
+            fallback={<div class="text-[13px] text-base-content/65">—</div>}
           >
             <div class="space-y-0.5 font-mono text-[13px]">
               <For each={config()?.args ?? []}>{(arg) => <div class="break-all">{arg}</div>}</For>
@@ -348,7 +348,7 @@ export function createMcpForm(props: McpFormProps): McpFormState {
           </div>
           <Show
             when={Object.keys(config()?.env ?? {}).length > 0}
-            fallback={<div class="text-[13px] text-base-content/40">None</div>}
+            fallback={<div class="text-[13px] text-base-content/65">—</div>}
           >
             <div class="space-y-0.5 font-mono text-[13px]">
               <For each={Object.entries(config()?.env ?? {})}>
@@ -368,7 +368,7 @@ export function createMcpForm(props: McpFormProps): McpFormState {
               <span class={LABEL}>Tools</span>
               <Show
                 when={(running()?.tools ?? []).length > 0}
-                fallback={<div class="text-[13px] text-base-content/40">None reported</div>}
+                fallback={<div class="text-[13px] text-base-content/65">—</div>}
               >
                 <div class="space-y-0.5 font-mono text-[13px]">
                   <For each={running()?.tools ?? []}>{(tool) => <div class="break-all">{tool}</div>}</For>

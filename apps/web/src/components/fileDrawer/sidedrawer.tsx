@@ -4,20 +4,7 @@ import { api, BASE_URL } from "../../utils/api/share.api";
 import FileTree from "./fileTree";
 import { groupFilesByOrigin, downloadFile, downloadFolder, deleteFile, updateFileContent, fetchTreeLevel } from "../../utils/api/file.api";
 import { createSignal, Show, Suspense, createEffect } from "solid-js";
-import { Marked } from 'marked';
-import { markedHighlight } from "marked-highlight";
-import hljs from 'highlight.js';
-import 'highlight.js/styles/github-dark.css';
-
-const marked = new Marked(
-  markedHighlight({
-    langPrefix: 'hljs language-',
-    highlight(code, lang) {
-      const language = hljs.getLanguage(lang) ? lang : 'plaintext';
-      return hljs.highlight(code, { language }).value;
-    }
-  })
-);
+import { highlightCode, renderMarkdown } from "../../utils/markdown";
 
 interface GroupedFiles {
   workspace: Array<{ name: string; vpath: string; id: string; type: 'text' | 'image' }>;
@@ -73,14 +60,13 @@ const getItemContent = query(async (itemId?: string, runIdValue?: string, fileNa
 
 function HighlightedCode(props: { content: any; lang: string }) {
   const html = () => {
-    const language = hljs.getLanguage(props.lang) ? props.lang : 'plaintext';
     let codeString = "";
     if (typeof props.content === 'string') {
       codeString = props.content;
     } else if (props.content && typeof props.content === 'object') {
       codeString = props.content.content || JSON.stringify(props.content, null, 2);
     }
-    return hljs.highlight(codeString, { language }).value;
+    return highlightCode(codeString, props.lang);
   };
   return (
     <div class="rounded-lg border border-base-300 bg-base-300/40 overflow-hidden h-full flex flex-col">
@@ -88,7 +74,7 @@ function HighlightedCode(props: { content: any; lang: string }) {
         <span class="w-2.5 h-2.5 rounded-full bg-error/50" />
         <span class="w-2.5 h-2.5 rounded-full bg-warning/50" />
         <span class="w-2.5 h-2.5 rounded-full bg-success/50" />
-        <span class="ml-auto text-[10px] font-mono text-base-content/30 tracking-widest">{props.lang}</span>
+        <span class="ml-auto text-[10px] font-mono text-base-content/60 tracking-widest">{props.lang}</span>
       </div>
       <div class="overflow-auto flex-1 p-4">
         <pre class="text-xs leading-relaxed m-0">
@@ -102,7 +88,7 @@ function HighlightedCode(props: { content: any; lang: string }) {
 function MarkdownPreview(props: { content: string }) {
   const html = () => {
     const rawContent = typeof props.content === 'string' ? props.content : JSON.stringify(props.content ?? "");
-    return marked.parse(rawContent) as string;
+    return renderMarkdown(rawContent);
   };
   return (
     <div class="rounded-lg border border-base-300 bg-base-300/40 overflow-hidden h-full flex flex-col">
@@ -110,7 +96,7 @@ function MarkdownPreview(props: { content: string }) {
         <span class="w-2.5 h-2.5 rounded-full bg-error/50" />
         <span class="w-2.5 h-2.5 rounded-full bg-warning/50" />
         <span class="w-2.5 h-2.5 rounded-full bg-success/50" />
-        <span class="ml-auto text-[10px] font-mono text-base-content/30 tracking-widest">md</span>
+        <span class="ml-auto text-[10px] font-mono text-base-content/60 tracking-widest">md</span>
       </div>
       <div
         class="overflow-auto flex-1 p-4 prose prose-sm prose-invert max-w-none prose-pre:bg-base-300/60 prose-pre:border prose-pre:border-base-300 prose-code:text-primary/80 prose-headings:text-base-content/90"
@@ -167,7 +153,7 @@ function ActionBtn(props: {
 }) {
   const base = "text-[10px] font-mono tracking-widest px-2 py-0.5 rounded border transition-colors disabled:opacity-40";
   const variants = {
-    default: "border-base-300 text-base-content/50 hover:text-base-content hover:border-base-content/40",
+    default: "border-base-300 text-base-content/70 hover:text-base-content hover:border-base-content/40",
     primary: "border-primary/60 text-primary hover:bg-primary hover:text-base-100",
     danger: "border-error/60 text-error hover:bg-error hover:text-base-100",
   };
@@ -288,9 +274,9 @@ export default function SideDrawer() {
   };
   return (
     <div class="drawer drawer-end fixed inset-0 pointer-events-none z-40">
-      <input id="my-drawer-2" type="checkbox" class="drawer-toggle" />
+      <input id="my-drawer-2" type="checkbox" class="drawer-toggle" tabindex="-1" />
       <div class="drawer-side z-40">
-        <label for="my-drawer-2" aria-label="close sidebar" class="drawer-overlay" />
+        <label for="my-drawer-2" aria-label="Close files drawer" class="drawer-overlay" />
 
         <div class="flex flex-col h-full w-2xl bg-base-200 shadow-xl">
 
@@ -301,7 +287,7 @@ export default function SideDrawer() {
                 class="flex-1 py-1.5 text-xs font-semibold tracking-widest uppercase rounded-t transition-colors"
                 classList={{
                   'bg-base-100 text-primary border border-b-0 border-base-300': activeMenu() === tab,
-                  'text-base-content/40 hover:text-base-content/70': activeMenu() !== tab,
+                  'text-base-content/65 hover:text-base-content/70': activeMenu() !== tab,
                 }}
                 onClick={() => { setActiveMenu(tab); setSelectedFile(null); }}
               >
@@ -313,7 +299,7 @@ export default function SideDrawer() {
           <div class="border-b border-base-300 overflow-hidden" style={{ height: '50%' }}>
             <div class="px-2 pt-2 pb-1 flex items-baseline justify-between">
               <p class="text-[10px] font-mono text-primary/50 tracking-widest px-1">
-                {rootName().toUpperCase()}/ <span class="text-base-content/25">{tabHint()}</span>
+                {rootName().toUpperCase()}/ <span class="text-base-content/60">{tabHint()}</span>
               </p>
             </div>
             <div class="h-[calc(100%-28px)]">
@@ -392,7 +378,7 @@ export default function SideDrawer() {
                 <Show
                   when={content()}
                   fallback={
-                    <div class="flex flex-col items-center justify-center h-full text-base-content/25 gap-2 rounded-lg border border-dashed border-base-300">
+                    <div class="flex flex-col items-center justify-center h-full text-base-content/60 gap-2 rounded-lg border border-dashed border-base-300">
                       <svg class="w-9 h-9" fill="none" stroke="currentColor" viewBox="0 0 24 24">
                         <path stroke-linecap="round" stroke-linejoin="round" stroke-width="1.5"
                           d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414A1 1 0 0119 9.414V19a2 2 0 01-2 2z" />

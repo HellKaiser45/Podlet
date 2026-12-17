@@ -51,7 +51,10 @@ export default function AgentDropdown() {
       <div class="dropdown dropdown-top dropdown-start">
         <div tabindex="0" role="button" class="btn btn-xs btn-ghost border border-base-content/20  w-28 justify-between">
           <span class="truncate">
-            <Show when={agents()} fallback={'loading ...'}>
+            <Show
+              when={agents()}
+              fallback={<span class="block h-3 w-16 rounded bg-base-300/60 animate-pulse" aria-busy="true" aria-label="Loading agents" />}
+            >
               {currentAgent()}
             </Show>
           </span>
@@ -59,7 +62,7 @@ export default function AgentDropdown() {
         <ul tabindex="-1" class="dropdown-content  menu menu-sm w-48 z-100 shadow-lg bg-base-200 border border-base-content/10  mb-2">
           <For each={Object.keys(agents() || {}).filter(id => id !== currentAgent())}>
             {(agentId) => (
-              <li><a class="text-xs text-base-content/66 bg-base-200" onClick={() => {
+              <li><a class="text-xs text-base-content/70 bg-base-200" onClick={() => {
                 setSelectedAgent(agentId),
                   (document.activeElement as HTMLElement)?.blur();
               }}

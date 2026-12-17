@@ -174,7 +174,7 @@ export function createPromptEditor(props: PromptEditorProps): PromptEditorState 
             <ReadOnlyValue label="Name" value={promptName() ?? ''} />
             <Show
               when={!promptLoading()}
-              fallback={<div class="text-[13px] text-base-content/40">—</div>}
+              fallback={<div class="text-[13px] text-base-content/65">—</div>}
             >
               <ReadOnlyValue label="Content" value={promptContent() ?? ''} />
             </Show>

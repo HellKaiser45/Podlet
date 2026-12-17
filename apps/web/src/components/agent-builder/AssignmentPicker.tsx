@@ -64,7 +64,7 @@ export function AssignmentPicker(props: AssignmentPickerProps) {
         <Show
           when={filtered().length > 0}
           fallback={
-            <div class="px-3 py-2 text-[11px] text-base-content/40">
+            <div class="px-3 py-2 text-[11px] text-base-content/65">
               {props.items.length === 0 ? props.emptyLabel : 'No matches'}
             </div>
           }
@@ -79,7 +79,7 @@ export function AssignmentPicker(props: AssignmentPickerProps) {
                 <TypeIcon type={props.type} class={`size-4 shrink-0 ${typeColorClass(props.type)}`} />
                 <span class="truncate">{item.name}</span>
                 <Show when={item.hint}>
-                  <span class="ml-auto max-w-[50%] truncate text-[10px] text-base-content/40">
+                  <span class="ml-auto max-w-[50%] truncate text-[10px] text-base-content/65">
                     {item.hint}
                   </span>
                 </Show>

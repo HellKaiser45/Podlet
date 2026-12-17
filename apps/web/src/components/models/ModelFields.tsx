@@ -140,7 +140,7 @@ const ModelFields: Component<ModelFieldsProps> = (props) => {
         label="NAME"
         extra={
           <Show when={props.editing}>
-            <span class="text-[10px] text-base-content/40 font-mono">
+            <span class="text-[10px] text-base-content/65 font-mono">
               name cannot be changed
             </span>
           </Show>
@@ -186,7 +186,7 @@ const ModelFields: Component<ModelFieldsProps> = (props) => {
         label="TYPE"
         extra={
           <Show when={props.autoKind}>
-            <span class="text-[10px] font-mono text-base-content/40">
+            <span class="text-[10px] font-mono text-base-content/65">
               {(KINDS.find((k) => k.value === props.draft.kind)?.label ??
                 "CHAT") + " · auto"}
             </span>
@@ -205,7 +205,7 @@ const ModelFields: Component<ModelFieldsProps> = (props) => {
                   class={`px-2 py-1 border text-[10px] font-bold uppercase tracking-widest font-mono transition-colors ${
                     selected()
                       ? "border-primary bg-primary/10 text-primary"
-                      : "border-base-content/20 text-base-content/50 hover:border-base-content/40 hover:text-base-content/80"
+                      : "border-base-content/20 text-base-content/70 hover:border-base-content/40 hover:text-base-content/80"
                   }`}
                 >
                   {entry.label}
@@ -214,12 +214,12 @@ const ModelFields: Component<ModelFieldsProps> = (props) => {
             }}
           </For>
         </div>
-        <div class="text-[10px] text-base-content/40 font-mono mt-1">
+        <div class="text-[10px] text-base-content/65 font-mono mt-1">
           What this model produces. Chat models answer; the others generate
           media and can be bound to an agent like any other model.
         </div>
         <Show when={props.kindHint !== ""}>
-          <div class="text-[10px] text-base-content/40 font-mono">{props.kindHint}</div>
+          <div class="text-[10px] text-base-content/65 font-mono">{props.kindHint}</div>
         </Show>
       </Field>
 
@@ -231,7 +231,7 @@ const ModelFields: Component<ModelFieldsProps> = (props) => {
               class={`text-[10px] font-bold uppercase ${
                 props.keyStatus[targetKey()]
                   ? "text-success"
-                  : "text-base-content/40"
+                  : "text-base-content/65"
               }`}
             >
               {props.keyStatus[targetKey()] ? "KEY_SET" : "KEY_NOT_SET"}
@@ -242,6 +242,7 @@ const ModelFields: Component<ModelFieldsProps> = (props) => {
         <ApiKeyField
           name={targetKey()}
           disabled={targetKey() === ""}
+          isSet={props.keyStatus[targetKey()] === true}
           onSaved={props.onKeySaved}
         />
       </Field>
@@ -270,7 +271,7 @@ const ModelFields: Component<ModelFieldsProps> = (props) => {
             {requestBodyError()}
           </div>
         </Show>
-        <div class="text-[10px] text-base-content/40 font-mono mt-1">
+        <div class="text-[10px] text-base-content/65 font-mono mt-1">
           {'optional JSON merged into each request — e.g. {"extra_body": {"enable_search": true}}; empty leaves it unset'}
         </div>
       </Field>
@@ -278,7 +279,7 @@ const ModelFields: Component<ModelFieldsProps> = (props) => {
       <div class="flex flex-col gap-2">
         <button
           type="button"
-          class="text-[10px] font-bold uppercase tracking-widest text-base-content/40 hover:text-primary text-left"
+          class="text-[10px] font-bold uppercase tracking-widest text-base-content/65 hover:text-primary text-left"
           onClick={() => setAdvanced(!advanced())}
         >
           {advanced() ? "▾" : "▸"} ADVANCED

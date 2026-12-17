@@ -24,7 +24,7 @@ export interface EditorPanelProps {
 export function Field(props: { label: string; children?: JSX.Element }) {
   return (
     <div>
-      <span class="mb-1 block text-[10px] font-bold uppercase tracking-[0.16em] text-base-content/40">
+      <span class="mb-1 block text-[10px] font-bold uppercase tracking-[0.16em] text-base-content/65">
         {props.label}
       </span>
       {props.children}
@@ -36,7 +36,7 @@ export function Field(props: { label: string; children?: JSX.Element }) {
 export function ReadOnlyValue(props: { label: string; value?: string; children?: JSX.Element }) {
   return (
     <div>
-      <span class="mb-1 block text-[10px] font-bold uppercase tracking-[0.16em] text-base-content/40">
+      <span class="mb-1 block text-[10px] font-bold uppercase tracking-[0.16em] text-base-content/65">
         {props.label}
       </span>
       <div class="text-[13px] leading-relaxed whitespace-pre-wrap break-words">
@@ -56,7 +56,7 @@ export function EditorPanel(props: EditorPanelProps) {
       <div class="flex min-h-14 shrink-0 items-center gap-3 border-b border-base-content/10 px-4">
         <TypeIcon type={props.type} class={`size-5 shrink-0 ${typeColorClass(props.type)}`} />
         <h2 class="truncate text-[13px] font-bold">{props.title}</h2>
-        <span class="ml-auto shrink-0 text-[10px] font-bold uppercase tracking-[0.14em] text-base-content/40">
+        <span class="ml-auto shrink-0 text-[10px] font-bold uppercase tracking-[0.14em] text-base-content/65">
           {MODE_LABEL[props.mode]}
         </span>
         <Show when={props.headerActions}>

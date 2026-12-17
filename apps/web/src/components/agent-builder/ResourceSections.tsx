@@ -35,7 +35,7 @@ function ChipRow(props: ChipRowProps): JSX.Element {
     <div class="flex flex-wrap items-center gap-2">
       <Show
         when={props.names.length > 0}
-        fallback={<div class="text-[11px] text-base-content/40">{props.emptyLabel}</div>}
+        fallback={<div class="text-[11px] text-base-content/65">{props.emptyLabel}</div>}
       >
         <For each={props.names}>
           {(name) => (

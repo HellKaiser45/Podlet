@@ -2,6 +2,7 @@ import { createSignal } from "solid-js";
 import { loadMcps, loadPrompts, loadSkills } from "./resources.store";
 import { loadModels } from "./models.store";
 import { api } from "../utils/api/share.api";
+import { edenErrorText, failureOf } from "../utils/api/http";
 
 // ─── Types ───────────────────────────────────────────────────────────────────
 
@@ -128,12 +129,19 @@ async function updateAgent(
   }
 }
 
-async function deleteAgent(agentId: string): Promise<boolean> {
+async function deleteAgent(
+  agentId: string
+): Promise<{ ok: boolean; message?: string }> {
   try {
     const { error } = await api.agents({ agentId }).delete();
-    return !error;
-  } catch {
-    return false;
+    const failure = failureOf(error);
+    if (!failure) return { ok: true };
+    return {
+      ok: false,
+      message: edenErrorText(failure.value, `Delete failed (HTTP ${failure.status})`),
+    };
+  } catch (err) {
+    return { ok: false, message: err instanceof Error ? err.message : String(err) };
   }
 }
 
@@ -142,6 +150,7 @@ async function deleteAgent(agentId: string): Promise<boolean> {
 const [agents, setAgents] = createSignal<Record<string, Agent>>({});
 const [selectedAgentId, setSelectedAgentId] = createSignal<string | null>(null);
 const [pendingDelete, setPendingDelete] = createSignal(false);
+const [deleteError, setDeleteError] = createSignal<string | null>(null);
 const [saveStatus, setSaveStatus] = createSignal<
   "IDLE" | "SAVING" | "SAVED" | "ERROR"
 >("IDLE");
@@ -180,6 +189,7 @@ export async function loadAll(): Promise<void> {
 export function selectAgent(id: string | null): void {
   setSelectedAgentId(id);
   setPendingDelete(false);
+  setDeleteError(null);
 }
 
 export async function createNewAgent(): Promise<Agent | null> {
@@ -298,13 +308,15 @@ export function confirmDelete(): void {
 
 export function cancelDelete(): void {
   setPendingDelete(false);
+  setDeleteError(null);
 }
 
 export async function executeDelete(): Promise<void> {
   const id = selectedAgentId();
   if (!id) return;
-  const ok = await deleteAgent(id);
-  if (ok) {
+  const result = await deleteAgent(id);
+  if (result.ok) {
+    setDeleteError(null);
     setAgents((prev) => {
       const next = { ...prev };
       delete next[id];
@@ -312,6 +324,8 @@ export async function executeDelete(): Promise<void> {
     });
     setSelectedAgentId(null);
     setPendingDelete(false);
+  } else {
+    setDeleteError(result.message ?? "Delete failed");
   }
 }
 
@@ -326,6 +340,7 @@ export {
   agents,
   selectedAgentId,
   pendingDelete,
+  deleteError,
   saveStatus,
   setSaveStatus,
 };

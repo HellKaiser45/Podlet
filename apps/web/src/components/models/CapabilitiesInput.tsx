@@ -30,7 +30,7 @@ const CapabilitiesInput: Component<CapabilitiesInputProps> = (props) => (
         )}
       </For>
     </div>
-    <div class="text-[10px] text-base-content/40 font-mono mt-1">
+    <div class="text-[10px] text-base-content/65 font-mono mt-1">
       Set what this model accepts. Nothing is detected.
     </div>
   </div>

@@ -1,28 +1,40 @@
 import { ChatCompletionMessageParam } from "@podlet/types";
 import { state } from "../../stores/chat.store";
-import { Marked } from 'marked';
-import { markedHighlight } from "marked-highlight";
-import hljs from 'highlight.js';
-import 'highlight.js/styles/github-dark.css';
 import IconWrapper from "../ui/iconWrapper";
 import PodletIcon from "../ui/icons/PodletIcon";
 import ArtifactCard from "./artifact-card";
 import { messageArtifacts } from "../../types/artifacts";
-import { For, Show, createMemo } from "solid-js";
-const marked = new Marked(
-  markedHighlight({
-    langPrefix: 'hljs language-',
-    highlight(code, lang) {
-      const language = hljs.getLanguage(lang) ? lang : 'plaintext';
-      return hljs.highlight(code, { language }).value;
-    }
-  })
-);
+import { For, Show, createMemo, createSignal, onCleanup } from "solid-js";
+import { renderMarkdown } from "../../utils/markdown";
 
-marked.setOptions({
-  gfm: true,
-  breaks: true,
-});
+/** Shows COPY; flips to COPIED for ~1.5s after copying the raw markdown source. */
+function CopyButton(props: { text: string }) {
+  const [copied, setCopied] = createSignal(false);
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  onCleanup(() => { if (timer) clearTimeout(timer); });
+
+  async function copy() {
+    try {
+      await navigator.clipboard.writeText(props.text);
+    } catch {
+      return;
+    }
+    setCopied(true);
+    if (timer) clearTimeout(timer);
+    timer = setTimeout(() => setCopied(false), 1500);
+  }
+
+  return (
+    <button
+      type="button"
+      onClick={copy}
+      aria-label="Copy message"
+      class="absolute top-1 right-1 z-10 flex items-center justify-center min-w-6 h-5 px-1.5 border border-base-content/40 bg-base-200 text-[9px] font-mono uppercase tracking-wider text-base-content/70 opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 focus-visible:opacity-100 focus:opacity-100 transition-opacity"
+    >
+      {copied() ? "COPIED" : "COPY"}
+    </button>
+  );
+}
 
 /**
  * Extract plain text from a message for markdown rendering.
@@ -72,7 +84,7 @@ export default function ChatBubble(props: { message: ChatCompletionMessageParam 
   const isUser = () => props.message.role === 'user';
 
   const renderedHtml = createMemo(() => {
-    return marked.parse(extractText(content())) as string;
+    return renderMarkdown(extractText(content()), { breaks: true });
   });
 
   const images = createMemo(() => extractImages(content()));
@@ -83,8 +95,9 @@ export default function ChatBubble(props: { message: ChatCompletionMessageParam 
   // User message bubble: show text + image previews
   if (isUser()) {
     return (
-      <div class="chat chat-end mb-2">
-        <div class="chat-bubble chat-bubble-primary max-w-[85%] @md:max-w-[70%] flex flex-col gap-2">
+      <div class="chat chat-end mb-2 group">
+        <div class="chat-bubble chat-bubble-primary max-w-[85%] @md:max-w-[70%] flex flex-col gap-2 relative">
+          <CopyButton text={extractText(content())} />
           {/* Text part */}
           <div>{extractText(content())}</div>
           {/* Image previews */}
@@ -120,7 +133,7 @@ export default function ChatBubble(props: { message: ChatCompletionMessageParam 
   const isEmpty = createMemo(() => !text() && !hasImageBlocks() && artifacts().length === 0);
 
   return (
-    <div class="chat chat-start mb-2 w-full">
+    <div class="chat chat-start mb-2 w-full group">
       <div class="chat-header opacity-60 text-sm mb-1">
         <IconWrapper class="size-6">
           <PodletIcon />
@@ -128,7 +141,8 @@ export default function ChatBubble(props: { message: ChatCompletionMessageParam 
         <span class="ml-1">【PODLET】</span>
       </div>
 
-      <div class="chat-bubble chat-bubble-neutral p-4 max-w-[90%] overflow-x-auto">
+      <div class="chat-bubble chat-bubble-neutral p-4 max-w-[90%] overflow-x-auto relative">
+        <CopyButton text={text()} />
         <Show when={artifacts().length > 0}>
           <div class="flex flex-col gap-3 w-full mb-2">
             <For each={artifacts()}>{(artifact) => <ArtifactCard artifact={artifact} />}</For>

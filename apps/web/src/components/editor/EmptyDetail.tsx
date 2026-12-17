@@ -23,7 +23,7 @@ export function EmptyDetail(props: EmptyDetailProps) {
   return (
     <div class="flex flex-1 flex-col items-center justify-center gap-3">
       <TypeIcon type={props.type} class={`size-6 ${typeColorClass(props.type)}`} />
-      <div class="text-[10px] font-bold uppercase tracking-[0.14em] text-base-content/40">
+      <div class="text-[10px] font-bold uppercase tracking-[0.14em] text-base-content/65">
         {props.label}
       </div>
       <button
