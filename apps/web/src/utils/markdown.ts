@@ -20,10 +20,36 @@ hljs.registerLanguage('css', css);
 hljs.registerLanguage('xml', xml);
 hljs.registerLanguage('markdown', markdown);
 
-/** Highlight `code` with the registered subset; unknown languages fall back to plaintext. */
+hljs.registerAliases(['js', 'jsx'], { languageName: 'javascript' });
+hljs.registerAliases(['ts', 'tsx'], { languageName: 'typescript' });
+hljs.registerAliases(['py'], { languageName: 'python' });
+hljs.registerAliases(['sh', 'shell', 'zsh'], { languageName: 'bash' });
+hljs.registerAliases(['html'], { languageName: 'xml' });
+hljs.registerAliases(['md'], { languageName: 'markdown' });
+
+/** Escape HTML special characters so text can be embedded in markup. */
+function escapeHtml(text: string): string {
+  return text
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
+
+/**
+ * Highlight `code` with the registered subset. Only languages present in the
+ * core build are ever handed to hljs; anything else — unknown lang, no lang,
+ * or a highlighter failure — falls back to escaped plain text.
+ */
 export function highlightCode(code: string, lang?: string): string {
-  const language = lang && hljs.getLanguage(lang) ? lang : 'plaintext';
-  return hljs.highlight(code, { language }).value;
+  if (lang && hljs.getLanguage(lang)) {
+    try {
+      return hljs.highlight(code, { language: lang }).value;
+    } catch {
+      return escapeHtml(code);
+    }
+  }
+  return escapeHtml(code);
 }
 
 export const marked = new Marked(
@@ -39,7 +65,11 @@ marked.setOptions({ gfm: true, breaks: false });
 
 /** Parse markdown with the shared pipeline. `breaks` is per-consumer. */
 export function renderMarkdown(source: string, options: { breaks?: boolean } = {}): string {
-  return marked.parse(source, { breaks: options.breaks ?? false }) as string;
+  try {
+    return marked.parse(source, { breaks: options.breaks ?? false }) as string;
+  } catch {
+    return `<pre class="hljs">${escapeHtml(source)}</pre>`;
+  }
 }
 
 export { hljs };
