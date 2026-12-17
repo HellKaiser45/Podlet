@@ -1,8 +1,15 @@
 import { createAsync, useNavigate, query, revalidate } from "@solidjs/router";
 import { api } from "../utils/api/share.api";
 import uuidv4 from "../utils/uuid";
-import { createMemo, createSignal, For, onCleanup, onMount, Show } from "solid-js";
+import { createEffect, createMemo, createSignal, For, onCleanup, onMount, Show } from "solid-js";
 import { Portal } from "solid-js/web";
+import {
+  liveRunStatus,
+  setKnownRunIds,
+  snapshotReady,
+  startRunStatusSubscription,
+  stopRunStatusSubscription,
+} from "../stores/runs.store";
 
 const getRunIds = query(async () => {
   const { data, error } = await api.runids.get();
@@ -30,19 +37,15 @@ export default function Sidebar(props: { children: any }) {
   const [searchQuery, setSearchQuery] = createSignal<string>("");
   const [tooltip, setTooltip] = createSignal<{ text: string; x: number; y: number } | null>(null);
 
-  // A run's status only changes on the gateway, so the history is polled while
-  // some run is in flight. Nothing is fetched while every row is idle, so an
-  // idle sidebar does no background work.
-  let statusPoll: ReturnType<typeof setInterval> | undefined;
-  const hasActiveRun = () => (runids() ?? []).some(r => r.status != null);
-
-  onMount(() => {
-    statusPoll = setInterval(() => {
-      if (hasActiveRun()) revalidate('runIds');
-    }, 10_000);
+  // Live statuses arrive on the gateway's /runs/status SSE channel: a snapshot
+  // on connect (and on every reconnect) plus one frame per transition. No
+  // polling, and a stale runids response can never keep a badge lit.
+  createEffect(() => {
+    setKnownRunIds((runids() ?? []).map(r => r.runId));
   });
 
-  onCleanup(() => clearInterval(statusPoll));
+  onMount(() => startRunStatusSubscription());
+  onCleanup(() => stopRunStatusSubscription());
 
   const filteredRunIds = createMemo(() => {
     const query = searchQuery().toLowerCase().trim();
@@ -168,6 +171,9 @@ export default function Sidebar(props: { children: any }) {
               {(runid) => {
                 const [label, setLabel] = createSignal(runid.label || runid.preview || runid.runId);
                 const [isEditing, setIsEditing] = createSignal(false);
+                // Once the channel's snapshot has landed it is authoritative; the
+                // status that came with /runids only covers the first instant.
+                const status = () => (snapshotReady() ? liveRunStatus(runid.runId) : runid.status);
 
                 const saveLabel = async (newLabel: string) => {
                   const trimmed = newLabel.trim();
@@ -199,13 +205,13 @@ export default function Sidebar(props: { children: any }) {
 
                       {/* The run outlives this browser's stream, so the row itself
                           has to say whether it is still working. */}
-                      <Show when={runid.status === 'running'}>
+                      <Show when={status() === 'running'}>
                         <span
                           class="loading loading-spinner loading-xs shrink-0 opacity-60"
                           title="Agent is working"
                         />
                       </Show>
-                      <Show when={runid.status === 'awaiting_approval'}>
+                      <Show when={status() === 'awaiting_approval'}>
                         <span class="shrink-0 text-warning" title="Paused — waiting for your approval">
                           <svg xmlns="http://www.w3.org/2000/svg" class="size-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
                             <path stroke-linecap="round" stroke-linejoin="round" d="M10 4v16M14 4v16" />

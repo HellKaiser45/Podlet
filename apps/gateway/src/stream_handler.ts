@@ -19,6 +19,20 @@ export class AgentEventStream {
   private logStart = 0
   private log: StreamEvent[] = []
 
+  /**
+   * The turn's first event (absolute index 0), pinned outside the sliding
+   * window so a late subscriber can still build its view after the window has
+   * moved past it. Null until the window first slides. Cleared by reset().
+   */
+  private firstEvent: StreamEvent | null = null
+
+  /**
+   * Bumped by reset(). An absolute cursor is only meaningful within the epoch
+   * that produced it, so a subscriber that is already attached can notice the
+   * turn it was reading has been replaced.
+   */
+  private epoch = 0
+
   private readonly abortController = new AbortController()
   /** The run's cancel signal, aborted by cancel(). */
   readonly signal: AbortSignal = this.abortController.signal
@@ -90,6 +104,8 @@ export class AgentEventStream {
 
     this.log = []
     this.logStart = 0
+    this.firstEvent = null
+    this.epoch++
     this.lastPushAt = Date.now()
     this.wakeAll()
   }
@@ -119,20 +135,23 @@ export class AgentEventStream {
     this.wakeAll()
   }
 
-  /** Drop the oldest half of the log, keeping absolute indices meaningful. */
+  /**
+   * Drop the oldest half of the log, keeping absolute indices meaningful.
+   *
+   * Invariant after a trim: `log[i]` is the event pushed at absolute index
+   * `logStart + i`, so `count = logStart + log.length` never shrinks. The
+   * turn's first event (absolute index 0) is pinned in `firstEvent` before the
+   * window slides past it, so it stays reachable without occupying a slot in
+   * the sliding window (which would shift every later index).
+   */
   private trim() {
     const dropCount = Math.floor(this.log.length / 2)
     if (dropCount === 0) return
 
-    if (this.logStart === 0) {
-      // Index 0 is the turn's first event: a subscriber that attaches late
-      // still needs it to build its view, so it is never dropped.
-      const first = this.log[0]
-      this.log = [first, ...this.log.slice(dropCount)]
-    } else {
-      this.log = this.log.slice(dropCount)
-      this.logStart += dropCount
-    }
+    if (this.logStart === 0) this.firstEvent = this.log[0] ?? null
+
+    this.log = this.log.slice(dropCount)
+    this.logStart += dropCount
   }
 
   /**
@@ -145,17 +164,39 @@ export class AgentEventStream {
     // subscriber (a suspended run was resumed on the same session), so its
     // absolute cursor is meaningless now: replay the new turn from the start.
     // A cursor below the retained window is only clamped: those events are gone.
-    let cursor = from > this.count ? 0 : Math.max(from, this.logStart)
+    let epoch = this.epoch
+    let cursor = from > this.count ? 0 : Math.max(0, from)
     let timer: ReturnType<typeof setTimeout> | null = null
 
     try {
       while (true) {
+        // 0. reset() bumped the epoch: this subscriber's cursor indexes a log
+        //    that no longer exists, so start the new turn from its beginning.
+        if (this.epoch !== epoch) {
+          epoch = this.epoch
+          cursor = 0
+        }
+
         // 1. Drain everything this subscriber has not seen yet. A backlog is
         //    replayed without heartbeats: the client is not idle, it is behind.
-        while (cursor < this.count) {
+        if (cursor < this.count) {
+          if (cursor < this.logStart) {
+            // Before the retained window: index 0 is pinned (a late subscriber
+            // needs the turn's first event to build its view); any other
+            // dropped index is skipped forward to the window.
+            if (cursor === 0 && this.firstEvent !== null) {
+              cursor++
+              yield this.firstEvent
+            } else {
+              cursor = this.logStart
+            }
+            continue
+          }
           const event = this.log[cursor - this.logStart]
           cursor++
-          yield event
+          // Never emit a hole: an index outside the window is skipped.
+          if (event !== undefined) yield event
+          continue
         }
 
         // 2. Terminal and drained: nothing more will ever arrive.

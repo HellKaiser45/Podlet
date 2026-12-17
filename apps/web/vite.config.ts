@@ -25,6 +25,10 @@ export default defineConfig({
       '/api': {
         target: `http://127.0.0.1:${prodConfig.port}`,
         changeOrigin: true,
+        // SSE streams can be silent between heartbeats; 0 disables the proxy's
+        // incoming-socket and outgoing-request timeouts so it never cuts them.
+        timeout: 0,
+        proxyTimeout: 0,
       },
     },
   },

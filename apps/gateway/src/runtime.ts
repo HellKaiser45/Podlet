@@ -17,6 +17,54 @@ import { HilManager } from "./hil/hil-manager";
 import { HistoryCRUDClient } from "./db/db_history_client";
 import PromptsManager from "./system/prompts";
 import { makeTreeRemovable } from "./system/sandbox";
+import { killAllShellChildren } from "./tools/core/core_tools";
+
+/**
+ * A run's presentation status in the sidebar. `null` means the run is no
+ * longer live (it finished, was cancelled, errored or was reaped) and its row
+ * should show no activity indicator.
+ */
+export type LiveRunStatus = 'running' | 'awaiting_approval' | null
+
+/** One run-status transition pushed to sidebar subscribers. */
+export interface RunStatusEvent {
+  runId: string
+  status: LiveRunStatus
+  label: string | null
+}
+
+/**
+ * Minimal in-process fan-out for run-status transitions. Subscribers are plain
+ * callbacks (the SSE route registers one per connection); there is no polling
+ * and no dependency on an event-emitter library.
+ */
+export class RunStatusBus {
+  private subscribers = new Set<(event: RunStatusEvent) => void>()
+
+  get size(): number {
+    return this.subscribers.size
+  }
+
+  subscribe(listener: (event: RunStatusEvent) => void): () => void {
+    this.subscribers.add(listener)
+    return () => {
+      this.subscribers.delete(listener)
+    }
+  }
+
+  emit(event: RunStatusEvent): void {
+    // Copy first: a listener may unsubscribe while we iterate.
+    for (const listener of [...this.subscribers]) {
+      try {
+        listener(event)
+      } catch (err) {
+        // A broken subscriber must not disturb the run or other subscribers.
+        console.error('[RunStatusBus] listener failed:', err)
+      }
+    }
+  }
+}
+
 export default class AppContainer {
   frameCRUD: FrameCRUDClient;
   agentClient: AgentClient;
@@ -31,6 +79,8 @@ export default class AppContainer {
   agentToolsManager: AgentToolManager;
   historyManager: HistoryCRUDClient;
   eventManager: Record<string, AgentEventStream> = {}
+  /** Fan-out for run-status transitions; the SSE route subscribes to it. */
+  readonly runStatusBus = new RunStatusBus()
   private watchers: FSWatcher[] = [];
 
   constructor(appconfig: AppConfig) {
@@ -138,6 +188,13 @@ export default class AppContainer {
 
   async cleanup() {
     this.watchers.forEach(w => w.close());
+    // Signal in-flight shell tool children (SIGTERM to each live group). A
+    // throw here must not abort the rest of teardown.
+    try {
+      killAllShellChildren();
+    } catch (err) {
+      console.error('[cleanup] Failed to signal live shell children:', err);
+    }
     await this.mcpManager.stopAll();
   }
 }
