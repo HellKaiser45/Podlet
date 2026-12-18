@@ -10,6 +10,7 @@ import ModelsPage from './routes/Models';
 import McpsPage from './routes/Mcps';
 import SkillsPage from './routes/Skills';
 import PromptsPage from './routes/Prompts';
+import SettingsPage from './routes/Settings';
 import Chat from './components/chat/mainChat';
 
 
@@ -28,6 +29,7 @@ render(() => (
     <Route path={"/mcps"} component={McpsPage} />
     <Route path={"/skills"} component={SkillsPage} />
     <Route path={"/prompts"} component={PromptsPage} />
+    <Route path={"/settings"} component={SettingsPage} />
     <Route path={'/chat/:runid'} component={Chat} />
   </Router>
 
