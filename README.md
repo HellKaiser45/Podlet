@@ -49,76 +49,57 @@ UI does goes through the same gateway, and the same `/v1` HTTP API the CLI uses.
 
 ## Quick Start
 
-### One command (native)
+### One command
 
-**Prerequisites:** Python 3.10+ (the installer installs [Bun](https://bun.sh) if it is missing).
+**Windows (PowerShell):**
+
+```powershell
+irm https://raw.githubusercontent.com/HellKaiser45/Podlet/dev/scripts/install.ps1 | iex
+```
+
+**macOS / Linux:**
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/HellKaiser45/Podlet/dev/scripts/install.sh | bash
 ```
 
-One command installs and prepares everything:
+That's the whole install. The installer downloads everything it needs — Bun,
+Python, and Podlet itself — sets up `~/.podlet`, builds the web UI, and opens
+Podlet in your browser when it is ready. There is nothing to install first.
 
-1. installs [Bun](https://bun.sh) if it is missing,
-2. clones Podlet into `~/Podlet` (override with `PODLET_DIR=...`),
-3. runs `bun run setup` — workspace dependencies, the Python agent-core venv,
-   seeding `~/.podlet`, `podlet` on your `PATH`, and the web UI build.
+When the browser opens, add your first model: **Models → New**, pick a
+provider, paste an API key. The key is saved for you — no file editing.
 
-Then put one provider key in `~/.podlet/.env`:
+<p align="center">
+  <img src="docs/screenshots/ui-models.png" width="820" alt="Podlet web UI — the Models panel with a provider, model id and API key field" />
+</p>
 
-```
-ANTHROPIC_API_KEY=sk-ant-...
-```
+<p align="center"><em>The Models panel — pick a provider, choose the model, paste your key.</em></p>
 
-and go:
+After that:
 
 ```bash
-podlet --start-ui                  # gateway + agent core + web UI on http://localhost:3000
+podlet --start-ui                  # gateway + agent core + web UI on http://localhost:3000 (opens your browser)
 podlet run "summarise README.md"   # headless one-shot run (starts the stack if needed)
 ```
 
 `podlet --start-ui` (alias of `podlet serve --ui`) starts the gateway, the
-Python agent core and serves the built web app — all on one port. `podlet run`
-and the other client commands auto-start a headless stack if none is running.
+Python agent core and serves the built web app — all on one port — and opens
+the browser (`--no-open` suppresses that). `podlet run` and the other client
+commands auto-start a headless stack if none is running.
 
-Already have the repo?
-`git clone https://github.com/HellKaiser45/Podlet.git && cd Podlet && bun run setup`
-does the same thing. `bun run setup` is idempotent — re-run it any time
+Already have the repo? `bun run setup` does the same preparation from source
 (`--reset` re-seeds `~/.podlet`, `--no-build` skips the web build, `--no-link`
-skips putting `podlet` on your `PATH`).
+skips putting `podlet` on your `PATH`, `--open-ui` opens the UI when done).
 
 > [!NOTE]
-> Windows: run the one-liner from WSL or Git Bash; the clone + `bun run setup`
-> form works from PowerShell too.
 > `podlet --start-ui` serves the *built* frontend bundle (`apps/web/dist`, built
-> by `bun run setup`); rebuild it with `bun run build` after changing web code.
+> by the installer); rebuild it with `bun run build` after changing web code.
 
-### Docker
-
-**Prerequisites:** Docker and Docker Compose.
-
-```bash
-git clone https://github.com/HellKaiser45/Podlet.git
-cd Podlet
-docker compose up -d
-```
-
-Add at least one provider key to `~/.podlet/.env` (created on first run — see
-[Configuration](#configuration)):
-
-```
-ANTHROPIC_API_KEY=sk-ant-...
-```
-
-Open **<http://localhost:3000>**. *(Docker serves the prebuilt frontend through
-the gateway/Elysia server — one process, one port.)*
-
-The same port exposes the `/v1` API, so a CLI running elsewhere can drive a
-containerised gateway with `--remote`:
-
-```bash
-podlet run "summarise README.md" --remote http://localhost:3000
-```
+> [!WARNING]
+> **Docker is experimental right now and not recommended.** The compose setup
+> exists in the repo but has known issues for basic use — use the native
+> installer above.
 
 ---
 
@@ -135,8 +116,8 @@ a launcher for the gateway process itself.
 
 | Command | Purpose |
 |---|---|
-| `podlet serve [--ui] [--port N] [--no-core]` | Boot the gateway + Python agent core in the foreground. `--ui` also serves the built web app (`apps/web/dist`); plain `serve` is headless. `--no-core` skips the agent core (when it runs elsewhere). Writes `~/.podlet/gateway.json`. |
-| `podlet --start-ui` | Alias for `podlet serve --ui` — gateway + agent core + web UI in one process. |
+| `podlet serve [--ui] [--port N] [--no-core] [--no-open]` | Boot the gateway + Python agent core in the foreground. `--ui` also serves the built web app (`apps/web/dist`) and opens the browser (`--no-open` suppresses it); plain `serve` is headless. `--no-core` skips the agent core (when it runs elsewhere). Writes `~/.podlet/gateway.json`. |
+| `podlet --start-ui [--no-open]` | Alias for `podlet serve --ui` — gateway + agent core + web UI in one process. |
 | `podlet run [prompt] [-p PROMPT]` | One-shot run to completion. |
 | `podlet sessions list [--json]` | List sessions (id, state, created, preview). |
 | `podlet sessions show <id>` | Human summary of a session and its history. |
@@ -146,6 +127,8 @@ a launcher for the gateway process itself.
 | `podlet runs show <id> [--json]` | Show one run (status + result). |
 | `podlet runs attach <id>` | Live-tail a run's events, human-readable on stderr; prompts for approvals on a TTY. |
 | `podlet agents list [--json]` | List configured agents. |
+| `podlet skills list [--json]` | List installed skills. |
+| `podlet skills add <source> [--skill NAME] [--list] [--force] [--json]` | Install a skill in one line from a repo, a folder or a `SKILL.md` file. |
 | `podlet --help`, `podlet help [cmd]`, `podlet <cmd> --help` | Usage. |
 
 ### `run` flags
@@ -153,7 +136,7 @@ a launcher for the gateway process itself.
 | Flag | Meaning |
 |---|---|
 | `--output-format text\|json\|stream-json` | stdout format. Default `text`. |
-| `--approval-mode ask\|auto-safe\|auto-all\|deny-all` | Default `ask` on a TTY, `deny-all` off a TTY. The run is created `interactive: true` only when the mode is `ask` **and** stdin + stdout/stderr are a TTY. |
+| `--approval-mode ask\|auto-safe\|auto-all\|deny-all` | Overrides the gateway's [Approvals](#approvals) setting for this run. Default: the setting in the Settings page / `config.json` (out of the box: accept everything). |
 | `--agent ID` | Agent id (default `default`). |
 | `--session ID` / `--resume ID` | Continue a specific session (aliases). |
 | `--continue` | Continue the latest session. Cannot be combined with `--session`. |
@@ -174,19 +157,6 @@ drop into a pipeline.
   `tool_started`, `tool_finished`, `approval_requested`, `approval_resolved`,
   `run_finished` and `error`, each stamped with a monotonic per-run `seq`.
 - `attach` — human-readable event lines on stderr; nothing on stdout.
-
-### Approvals: unattended safety
-
-Approvals never hang a run:
-
-- The default approval mode is `ask` on a TTY and `deny-all` off a TTY, so a
-  cron job or CI step never waits on a human that isn't there.
-- `ask` mode is only interactive when stdin and stdout/stderr are a TTY and
-  the run was created `interactive: true`; otherwise the request is denied
-  immediately rather than blocking.
-- `auto-safe` allows read-only/low-risk tools and denies the rest; `auto-all`
-  allows everything — use it only where you accept the risk; `deny-all` refuses
-  every approval request.
 
 ### Sessions: list, show, export, prune
 
@@ -224,8 +194,8 @@ events.
 
 ### Gateway discovery and auto-start
 
-Client commands (`run`, `sessions`, `runs`, `agents`) resolve a gateway in this
-order:
+Client commands (`run`, `sessions`, `runs`, `agents`, `skills`) resolve a
+gateway in this order:
 
 1. `--remote URL`, if given (health-checked, never spawns anything).
 2. Otherwise read `~/.podlet/gateway.json` and health-check the URL.
@@ -294,8 +264,8 @@ Podlet is two processes and one state owner:
 - **Agent core** (Python, LiteLLM) executes the agent loop: prompts, models,
   skills, MCP servers and sub-agent delegation.
 - **Sandboxed runs** — every run gets a per-run `workspace/` and `artifacts/`
-  directory, and shell commands are confined by Landlock (see
-  [Sandboxing & Security](#sandboxing--security)).
+  directory, and shell commands pass through a cross-platform command guard
+  (see [Sandboxing & Security](#sandboxing--security)).
 
 Because the UI and the CLI go through the same gateway, the two are
 interchangeable mid-run. The web topbar has a **Copy CLI** button that copies
@@ -311,22 +281,19 @@ or the other way around.
 
 ## Configuration
 
-**How configuration gets there:** the repo ships a `.podlet/` seed folder — default `config.json`, `models.json`, `mcp.json`, agents, skills, and an empty `.env` template. On the first `bun run setup` (source) or the first `docker compose up -d` (Docker), that seed folder is copied to `~/.podlet/`, which becomes the live config directory the running app reads from thereafter.
+**How configuration gets there:** the repo ships a `.podlet/` seed folder — default `config.json`, `models.json`, `mcp.json`, agents, skills, and an empty `.env` template. On the first `bun run setup` (or first run of the installer), that seed folder is copied to `~/.podlet/`, which becomes the live config directory the running app reads from thereafter.
 
-You can customize either before or after that first copy:
+You normally never touch these files — the web UI edits them for you (Models,
+MCPs, Skills, Agents, Settings). You can still edit them by hand:
 
-- **Before:** edit the repo's `.podlet/` seed prior to your first setup/build — your changes carry over in the copy.
+- **Before first setup:** edit the repo's `.podlet/` seed — your changes carry over in the copy.
 - **After:** edit `~/.podlet/` directly at any time — this is what the running app reads.
 
-**Where is my data?** Podlet's data lives in `~/.podlet` on the host, bind-mounted into the container at `/root/.podlet`. Nothing is stored inside the containers — config, agents, chat history, and generated files all survive rebuilds and resets.
-
-> [!NOTE]
-> **Windows users:** the mount uses `$HOME/.podlet`. In a plain Windows `cmd` shell, `HOME` is often unset — export it (`set HOME=%USERPROFILE%`) before running `docker compose up`. In PowerShell, use `$env:HOME = $env:USERPROFILE` instead.
-
-> [!CAUTION]
-> The `.podlet` folder's location depends on your OS. Linux: `/home/<user>/.podlet`. macOS: `/Users/<user>/.podlet`. Windows: `C:\Users\<user>\.podlet`.
-> The folder is hidden and needs to be shown in your file explorer.
-> For the Docker port, don't change the ports in `config.json` — change the exposed port directly in `compose.yml` instead.
+**Where is my data?** Everything lives in `~/.podlet` on your machine:
+configuration, agents, skills, chat history and generated files.
+On Windows: `C:\Users\<user>\.podlet`. On Linux: `/home/<user>/.podlet`. On
+macOS: `/Users/<user>/.podlet`. The folder is hidden — show hidden files in
+your file explorer to see it.
 
 ### `config.json`
 
@@ -345,7 +312,7 @@ You can customize either before or after that first copy:
     "path": "podlet.db"
   },
   "features": {
-    "safemode": false,
+    "approvals": "auto-all",
     "vision": { "enabled": true, "max_edge": 1568, "max_images_per_call": 4 }
   }
 }
@@ -356,40 +323,23 @@ You can customize either before or after that first copy:
 | Field | Type | Default | Effect |
 |---|---|---|---|
 | `server.port` | number | `3000` | Gateway API port. |
-| `server.host` | string | `"127.0.0.1"` | Bind address. Docker forces `0.0.0.0`. |
-| `server.pythonPort` | number | `8000` | Python backend port (native). |
-| `server.webPort` | number | `3002` | Web UI port (native only). Also derives the CORS origin. |
+| `server.host` | string | `"127.0.0.1"` | Bind address (`0.0.0.0` exposes it to your network). |
+| `server.pythonPort` | number | `8000` | Python backend port. |
+| `server.webPort` | number | `3002` | Web UI dev port; also derives the CORS origin. |
 | `database.path` | string | `"podlet.db"` | SQLite file name inside `~/.podlet`. |
-| `features.safemode` | boolean | `false` | Human-in-the-Loop approval for destructive tool calls. |
+| `features.approvals` | string | `"auto-all"` | What happens before an agent changes a file or runs a command. See [Approvals](#approvals). Editable in the **Settings** page. |
 | `features.vision.enabled` | boolean | `true` | Global kill switch for the image-viewing tool. |
 | `features.vision.max_edge` | number | `1568` | Longest edge used when shrinking an image before sending. |
 | `features.vision.max_images_per_call` | number | `4` | How many images one `see_image` call may request. |
 
-**Port rules per mode:**
-
-| Setting | Native | Docker |
-|---|---|---|
-| `server.port` | 🟢 adjustable | 🔴 keep at `3000` — the compose mapping targets it |
-| `server.pythonPort` | 🟢 adjustable | 🔴 keep at `8000` — agent-core listens there |
-| `server.webPort` | 🟢 adjustable | ⚪ no effect — the gateway serves the prebuilt bundle |
-| `server.host` | 🟢 adjustable | 🔵 forced to `0.0.0.0` (handled automatically, not user-configurable) |
-
-### Changing the exposed port
-
-The compose file maps the gateway as `3000:3000`. To expose Podlet on a different port on the host, edit that line in `compose.yml` (for example `8080:3000`) and run `docker compose up -d` again.
-
-> [!WARNING]
-> Under Docker, changing `server.port` or `server.pythonPort` in `config.json` breaks the app silently — the compose mapping and the agent-core image depend on the fixed values. Use the compose port line to change the exposed port instead.
-
----
-
 ### `.env`
 
-API keys live in `~/.podlet/.env`, one per provider (`OPENAI_API_KEY=...`, `ANTHROPIC_API_KEY=...`, ...). The variable name is derived from the provider — `openrouter` → `OPENROUTER_API_KEY` — so the model editor writes the value you paste there for you. The Python core reads this file on every request — edits apply without restarting.
+API keys live in `~/.podlet/.env`, one per provider (`OPENAI_API_KEY=...`, `ANTHROPIC_API_KEY=...`, ...). The variable name is derived from the provider — `openrouter` → `OPENROUTER_API_KEY` — so the model editor writes the value you paste there for you. You can also edit the file by hand; the Python core reads it on every request, so edits apply without restarting.
 
 ### `models.json`
 
-Maps the model ids used by agents to actual provider models:
+Maps the model ids used by agents to actual provider models. The Models panel
+in the UI is the friendlier way to do this; this is the file it edits:
 
 ```json
 {
@@ -418,13 +368,26 @@ Agent files reference these entries by key (`"model": "smart"`) — see [Agent C
 
 ### `mcp.json`
 
-Declares MCP servers; the default set ships `context7` (documentation lookups) and `ddg-search` (web search).
+Declares MCP servers; the default set ships `context7` (documentation lookups) and `ddg-search` (web search). The **MCPs** panel in the UI edits the same file:
+
+<p align="center">
+  <img src="docs/screenshots/ui-mcps.png" width="820" alt="Podlet web UI — the MCPs panel showing the ddg-search server config" />
+</p>
+
+<p align="center"><em>The MCPs panel — add a server with a name, command and arguments; `Start` runs it.</em></p>
 
 ---
 
 ## Agent Configuration
 
-Agents are JSON files in `~/.podlet/agents/`, loaded at gateway start.
+Agents are JSON files in `~/.podlet/agents/`, loaded at gateway start. The
+**Agents** page in the web UI is the editor for them:
+
+<p align="center">
+  <img src="docs/screenshots/ui-agent-config.png" width="820" alt="Podlet web UI — the agent configuration panel for the coder agent" />
+</p>
+
+<p align="center"><em>An agent's configuration — model, thinking level, system prompt, skills and MCP servers, all in one panel.</em></p>
 
 <details>
 <summary>Example agent file (click to expand)</summary>
@@ -460,28 +423,53 @@ Select an agent from the CLI with `podlet run "…" --agent <agentId>`, or list 
 
 Skills are instruction sets in `~/.podlet/skills/`, seeded on first run from the bundled `.podlet/skills/` set. A file watcher reloads them automatically — no restart needed.
 
+The **Skills** panel in the UI shows and edits them:
+
+<p align="center">
+  <img src="docs/screenshots/ui-skills.png" width="820" alt="Podlet web UI — the Skills panel showing the code-simplification skill" />
+</p>
+
+Install one in a single line from the CLI — a GitHub repo/skill, a folder, or a `SKILL.md` file:
+
+```bash
+podlet skills add anthropics/skills                 # a repo (owner/repo) or a github URL
+podlet skills add https://github.com/org/repo/tree/main/skills/pdf
+podlet skills add ./my-skill/                        # or a local folder / SKILL.md file
+podlet skills add anthropics/skills --skill pdf --list   # see the candidates, then pick one
+podlet skills list                                   # what is installed
+```
+
+Installed skills land in `~/.podlet/skills/<name>/` and appear in the Skills panel immediately.
+
 For more information on skills, visit [the Claude docs](https://platform.claude.com/docs/en/agents-and-tools/agent-skills/best-practices).
 
 ---
 
-## Human-in-the-Loop
+## Approvals
 
-With `features.safemode: true`, destructive tool calls (file deletion, shell commands) pause and request approval before executing. In the web UI they surface as an approval card; in the CLI they surface as a prompt on stderr, or as an `approval_requested` event on the run stream (answer from the UI with **Copy CLI**, or from another terminal with `podlet runs attach`).
+One simple setting decides what happens when an agent wants to change a file or
+run a command:
 
-The CLI's `--approval-mode` decides what happens when nothing answers:
+<p align="center">
+  <img src="docs/screenshots/ui-settings.png" width="820" alt="Podlet web UI — the Settings page with the Approvals selector" />
+</p>
 
-| Mode | Behavior |
+<p align="center"><em>Settings → Approvals — pick one of four options; it applies immediately, no restart.</em></p>
+
+| Option | What happens |
 |---|---|
-| `ask` | Prompt for approval. Only interactive when stdin and stdout/stderr are a TTY (default on a TTY). |
-| `auto-safe` | Allow read-only/low-risk tools; deny the rest. |
-| `auto-all` | Allow every tool call without asking. |
-| `deny-all` | Deny every approval request (default off a TTY). |
+| **Accept everything** (`auto-all`) — **default** | Agents work without asking. Best for normal use. |
+| **Ask me in the UI** (`ask`) | Risky actions pause the chat and show an approval card. |
+| **Auto-approve safe tools only** (`auto-safe`) | Only safe, read-only tools are allowed; risky actions are denied. |
+| **Never allow risky actions** (`deny-all`) | Tools that write files or run commands are always denied. |
 
-> [!IMPORTANT]
-> **Unattended = deny.** With no answer-capable client, a request is denied
-> rather than left pending, so a run started from cron, CI or a pipe never
-> hangs waiting for a human. Set the mode explicitly if you want a different
-> outcome.
+Where it lives: the **Settings** page in the web UI, or `features.approvals` in
+`~/.podlet/config.json`. Both edit the same value.
+
+For scripts: `podlet run --approval-mode <mode>` overrides the setting for that
+one run. When a run is started with `ask` but nothing can answer (cron, CI, a
+pipe with no UI attached), a request is denied immediately rather than left
+waiting — a non-interactive run never hangs on a human that isn't there.
 
 ---
 
@@ -500,23 +488,35 @@ Agents cannot touch anything outside these roots or the `~/.podlet/skills/` fold
 
 ## Sandboxing & Security
 
-Shell commands the agent runs are confined by **Landlock**, a Linux security module applied by a short-lived helper process that then `execvp`s the real command. The jail is **write-only**:
+Sandboxing works the same on **Windows, macOS and Linux**. There is no
+OS-specific jail: every shell command an agent runs goes through a
+cross-platform command guard (`shell_guard.ts`) *before* it executes.
 
-1. **Writes:** the shell can write only inside the run's `artifacts/` directory. The kernel (Landlock) blocks every other write, including `workspace/`, `skills/` and the rest of the run directory.
-2. **Reads:** not confined by the kernel. The command guard (`shell_guard.ts`) rejects the obvious attempts before a command runs: `cd ..`, absolute or `~` paths to files outside the run directory used as command arguments, environment dumps, privilege escalation.
-3. **No Landlock, no shell:** if write confinement cannot be applied the command is refused and never runs unconfined.
-4. **Temporary files and tool caches** (bun, npm, uv, pip, cargo, go) are redirected under `artifacts/`, the only writable place.
-5. **There is no sandbox configuration.**
+**What the guard blocks:**
 
-Provider API keys live in `~/.podlet/.env` and are never loaded into the gateway process environment; they are injected into LLM calls only.
+1. **Out-of-root paths** — absolute POSIX paths (`/etc/passwd`, `/usr/bin/…`),
+   Windows drive paths (`C:\…`), UNC paths (`\\server\share`), and drive
+   changes (`cd D:`).
+2. **Home references** — `~/…`, `$HOME`, `${HOME}`, `%USERPROFILE%`.
+3. **Parent traversal** — `cd ..`, `../..`, `foo/../../bar` escaping the run.
+4. **Writes outside `artifacts/`** — redirections (`>`, `>>`, `2>`), `tee`,
+   `cp`/`mv`/`ln`/`dd of=`/`rm`/`mkdir`/`chmod` targets that resolve outside
+   the run's `artifacts/` folder (`workspace/` and `skills/` are read-only).
+5. **Environment dumps and privilege escalation** (`env`, `printenv`, `sudo`,
+   `su`, …).
 
-**Verifying the jail:** Landlock cannot run on macOS, so verification happens inside the container. Build the image, then:
+Commands that stay inside the run folder (`cat workspace/foo`, `ls artifacts`,
+`git status`, `echo hi > artifacts/out.txt`) are allowed.
 
-```bash
-docker compose run --rm gateway bun run scripts/verify-jail.ts /app/workspace
-```
+**Be honest about what this is:** the guard is a deterministic deny-list, not a
+kernel sandbox. A cleverly obfuscated command can get past a string-level
+check. It is the first layer; the [Approvals](#approvals) setting is the second —
+switch it to **Ask me in the UI** if you want to confirm every risky action.
 
-The script applies the production ruleset to itself and probes writes inside `artifacts/` and outside it, printing a PASS/FAIL table and exiting non-zero on any deviation. The Docker image build is **not yet verified** — this command is how to verify it; nothing in this repo has confirmed a successful jail run inside a built image.
+**Temporary files and tool caches** (bun, npm, uv, pip, cargo, go) are
+redirected under `artifacts/`. Provider API keys live in `~/.podlet/.env` and
+are never loaded into the gateway process environment; they are injected into
+LLM calls only.
 
 ---
 
@@ -529,17 +529,14 @@ The script applies the production ruleset to itself and probes writes inside `ar
 | Agent Core | Python 3.12, FastAPI, litellm, uvicorn, python-dotenv |
 | Frontend | SolidJS, Vite |
 | Web → Gateway | Eden Treaty (`@elysiajs/eden`) over the typed `App` export — no hand-written clients |
-| Runtime | Bun end to end: `bun --bun vite` for the web, `oven/bun` base images, `bunx` for MCP servers |
+| Runtime | Bun end to end: `bun --bun vite` for the web, `bunx` for MCP servers |
 
 ---
 
 ## Contributing
 
-Dev mode (hot reload): `bun run start` runs the dev supervisor — Python agent
-core, gateway and the Vite dev server on <http://localhost:3002>.
-`bun run dev:gateway` / `bun run dev:web` run one service at a time.
-
-Follow the commit style: `feat:`, `fix:`, `docs:`, `refactor:`, `test:`, `chore:`. See [AGENTS.md](AGENTS.md) for architecture notes.
+Any contribution is welcome — issues, ideas, fixes. Feedback will be
+considered. See [AGENTS.md](AGENTS.md) for architecture notes.
 
 ---
 
