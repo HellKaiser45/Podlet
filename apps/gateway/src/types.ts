@@ -7,7 +7,9 @@ import type {
   ChatCompletionMessageParam,
   ChatCompletionAssistantMessageParam,
   ChatCompletionUserMessageParam,
-  PodletContentPart
+  PodletContentPart,
+  ApprovalMode,
+  RunSource
 } from "@podlet/types";
 
 import type { RunFinishedEvent as AGUIRunFinishedEvent, AGUIEvent } from "@ag-ui/core";
@@ -36,6 +38,11 @@ export const RunAgentInputSchema = t.Object({
     count: t.Optional(t.Number()),
     voice: t.Optional(t.String()),
   })),
+  headless: t.Optional(t.Boolean()),
+  approvalMode: t.Optional(t.Unsafe<ApprovalMode>(t.String())),
+  source: t.Optional(t.Unsafe<RunSource>(t.String())),
+  canClientAnswer: t.Optional(t.Boolean()),
+  runRecordId: t.Optional(t.String()),
 })
 
 // - - - - - - - 
@@ -154,6 +161,27 @@ export interface RunAgentInput {
     count?: number
     voice?: string
   }
+  /**
+   * True when the caller cannot answer approval cards (a non-interactive CLI
+   * or API client). Absent/false keeps the UI approval flow unchanged.
+   */
+  headless?: boolean
+  /** How a headless run resolves approvals; absent denies when no client can answer. */
+  approvalMode?: ApprovalMode
+  /** Surface that started the run. Defaults to 'ui' (or 'cli' when headless). */
+  source?: RunSource
+  /**
+   * Whether an attached client can answer approval cards. Defaults to
+   * `!headless`, preserving the UI behaviour where every non-headless run can
+   * answer. An API run passes true with `interactive: true`.
+   */
+  canClientAnswer?: boolean
+  /**
+   * Durable run-record id (`runs.run_id`) for this execution, when the caller
+   * created the row before starting the orchestrator (e.g. POST /v1/runs). Also
+   * written back by the orchestrator so the chat loop can emit run events.
+   */
+  runRecordId?: string
 }
 
 //====================================================================================

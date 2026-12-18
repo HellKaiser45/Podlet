@@ -640,13 +640,39 @@ export class AgentChatLoop {
     );
 
     if (needsHILCheck.length > 0) {
-      const newApprovals = this.appContainer.hillManager.hilCheck(needsHILCheck);
+      const newApprovals = this.appContainer.hillManager.hilCheck(needsHILCheck, {
+        headless: this.context.input.headless === true,
+        approvalMode: this.context.input.approvalMode,
+        // Explicit flag wins over the legacy !headless default.
+        canClientAnswer: this.context.input.canClientAnswer ?? (this.context.input.headless !== true),
+      });
 
-      if (newApprovals.length > 0) {
-        this.context.frame.pending_approvals.push(...newApprovals);
-      } else {
-        toExecute.push(...needsHILCheck);
+      // A headless policy decision arrives already approved/rejected. Rejections
+      // become the same tool result a UI rejection produces, so the agent keeps
+      // going; only pending cards wait for a human.
+      const stillPending = newApprovals.filter(ap => ap.approval_status.approval === 'pending');
+      const decidedRejected = newApprovals.filter(ap => ap.approval_status.approval === 'rejected');
+
+      for (const approval of decidedRejected) {
+        this.context.frame.history.push({
+          role: "tool",
+          tool_call_id: approval.tool_call.id,
+          content: JSON.stringify({
+            error: "Rejected by user",
+            feedback: approval.approval_status.feedback,
+          }),
+        });
       }
+
+      if (stillPending.length > 0) {
+        this.context.frame.pending_approvals.push(...stillPending);
+      }
+
+      const deferredOrRejectedIds = new Set([
+        ...stillPending.map(ap => ap.tool_call.id),
+        ...decidedRejected.map(ap => ap.tool_call.id),
+      ]);
+      toExecute.push(...needsHILCheck.filter(call => !deferredOrRejectedIds.has(call.id)));
     }
 
     if (toExecute.length > 0) {

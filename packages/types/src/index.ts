@@ -96,3 +96,75 @@ export interface AppConfig {
   safemode: boolean;
   vision: VisionSettings;
 }
+
+//==============================
+// CLI CONTRACT
+//==============================
+
+/** Lifecycle state of one run. */
+export type RunState = 'working' | 'blocked' | 'done' | 'failed' | 'stopped';
+
+/** What a blocked run is waiting on. */
+export type WaitingFor = 'permission' | 'input';
+
+/** Surface that started a run. */
+export type RunSource = 'ui' | 'cli' | 'api';
+
+/** How approvals are decided for a run. */
+export type ApprovalMode = 'ask' | 'auto-safe' | 'auto-all' | 'deny-all';
+
+/** Mirrors Claude Code's result subtype vocabulary. */
+export type CliResultSubtype =
+  | 'success'
+  | 'error_max_turns'
+  | 'error_during_execution'
+  | 'error_cancelled'
+  | 'error_timeout'
+  | 'error_denied';
+
+export interface CliUsage {
+  inputTokens?: number;
+  outputTokens?: number;
+  cacheReadTokens?: number;
+  cacheCreationTokens?: number;
+  costUsd?: number;
+}
+
+/**
+ * Terminal result record. Mirrors Claude Code's result message semantics:
+ * `subtype: 'success'` may still carry `isError: true` when the run completed
+ * but ended in an error condition.
+ */
+export interface CliResultRecord {
+  subtype: CliResultSubtype;
+  isError: boolean;
+  result: string | null;
+  stopReason: string | null;
+  numTurns: number;
+  usage: CliUsage;
+}
+
+/** Discriminated union of run status. */
+export type RunStatus =
+  | { state: 'working' }
+  | { state: 'blocked'; waitingFor: WaitingFor }
+  | { state: 'done'; result?: CliResultRecord }
+  | { state: 'failed'; error?: string; result?: CliResultRecord }
+  | { state: 'stopped'; result?: CliResultRecord };
+
+interface CliEventBase {
+  runId: string;
+  /** Monotonic per-run sequence number. */
+  seq: number;
+}
+
+/** Machine-readable NDJSON event contract for the CLI. */
+export type CliEvent =
+  | (CliEventBase & { type: 'run_started'; agentId: string; sessionId?: string })
+  | (CliEventBase & { type: 'message_delta'; messageId?: string; delta: string })
+  | (CliEventBase & { type: 'tool_started'; toolCallId: string; toolName: string; args?: string })
+  | (CliEventBase & { type: 'tool_finished'; toolCallId: string; toolName?: string; content: string; isError?: boolean })
+  | (CliEventBase & { type: 'approval_requested'; toolCallId: string; toolName?: string; description?: string })
+  | (CliEventBase & { type: 'approval_resolved'; toolCallId: string; decision: 'approved' | 'denied' | 'rejected'; source?: 'ui' | 'policy' })
+  | (CliEventBase & { type: 'run_finished'; status: RunStatus; result?: CliResultRecord })
+  | (CliEventBase & { type: 'error'; message: string; code?: string });
