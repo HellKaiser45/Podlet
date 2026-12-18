@@ -11,8 +11,8 @@ Operational contract for AI coding agents and new contributors working in this r
 2. **New gateway calls use the Eden treaty client.** All web→gateway HTTP goes through `packages/api-client` (`treaty<App>`), surfaced as `api` from `apps/web/src/utils/api/share.api.ts`. HTTP lives in `apps/web/src/utils/api/`; do not add `fetch()` to a store — add a typed route instead. **Raw `fetch` is allowed only with a justification comment** stating why Eden cannot express the call. The complete list of current exceptions is the five functions in `apps/web/src/utils/api/file.api.ts`: three browser `<a href>` navigations (`downloadFile`, `downloadFolder`, `artifactFileUrl`) and two marked `EDEN-TODO` for param encoding (`deleteFile`, `updateFileContent` — a virtual path with slashes must travel as one percent-encoded `:fileid` segment, and Eden appends dynamic params verbatim). See §4.
 3. **Never break the `App` type.** `apps/gateway/src/index.ts` must export `Awaited<ReturnType<typeof createServer>>` and must not call `createServer` at module scope. `packages/api-client` imports it with `import type`, so the type crosses the package boundary without executing the server. If you find `as unknown as Parameters<typeof api.x.post>[0]`, this regression is back.
 4. **All filesystem paths go through `VirtualFileSystem.resolveVirtual()`.** It is the path-traversal boundary. Valid prefixes are exactly `workspace/`, `artifacts/`, `skills/`.
-5. **Landlock is the boundary; `shell_guard` is not.** `system/landlock.ts` confines reads **and** writes (allowlist: the run roots plus `/usr /lib /lib64 /bin /sbin /etc /tmp`, and `/dev/null` + `/dev/urandom`), with a loud write-only fallback on kernels that cannot express read confinement. `system/shell_guard.ts` is defense-in-depth and UX — it fails fast with a readable message and is bypassable. Never rely on a `shell_guard` rule to actually hold; if a rule must hold, it belongs in Landlock.
-6. **Landlock changes are verified only inside the container.** Run `docker compose run --rm gateway bun run scripts/verify-jail.ts /app/workspace` and get all probes PASS. It **must run as a non-root user**: the denied-read probes use the caller's home directory as the forbidden target, so as root the canary file would sit in a path the process already owns and prove nothing (the script refuses to start when `getuid() === 0`). The Docker build itself is **unverified** so far — the docs describe how to verify the jail, they do not claim it has been verified. Do not describe the jail as verified on the strength of a local (macOS) run; Landlock does not exist there.
+5. **The shell guard is the boundary today; it is best-effort, not a kernel-enforced sandbox.** `system/shell_guard.ts` is a deterministic deny-list that blocks out-of-root paths, absolute paths, home references, Windows paths, parent traversal and destructive writes outside `artifacts/` before a command is spawned. Shell commands run natively on every OS (`bash -c` on POSIX, `cmd.exe /c` on Windows). It works everywhere but is bypassable by obfuscated commands — never rely on a single rule where a bypass would be catastrophic, and keep it deterministic (no filesystem lookups).
+6. **Only `artifacts/` is writable; `workspace/` and `skills/` are read-only.** The shell guard enforces this lexically: redirections, `tee`, `cp`/`mv`/`dd`/`rm`/`mkdir`/`chmod` targets outside `artifacts/` are blocked before execution. Temp files and tool caches are redirected under `artifacts/`.
 7. **Agents cannot write to `workspace/`.** Generated output goes to `artifacts/`.
 8. **Secrets stay in `~/.podlet/.env`.** Never load that file into the gateway's process env.
 9. **One lockfile: `bun.lock`.** Never add `package-lock.json`, `yarn.lock`, or `pnpm-lock.yaml`.
@@ -39,7 +39,7 @@ Check whether it already exists. This repo has known duplication that should be 
 | Add a model-facing tool | `apps/gateway/src/tools/core/core_tools.ts` |
 | Change file/artifact handling | `apps/gateway/src/system/sandbox.ts` |
 | Change what the agent can see of a repo | `apps/gateway/src/system/tree-policy.ts` |
-| Change confinement | `system/landlock.ts` + `jail_launcher.ts` — **verify in the container** (§6) |
+| Change the shell guard | `system/shell_guard.ts` — the boundary today (§6) |
 | Add UI state | `apps/web/src/stores/` |
 | Add a screen | `apps/web/src/routes/` |
 | Share a type | `packages/types/src/index.ts` |
@@ -54,7 +54,6 @@ bun run dev:web
 bun run typecheck     # tsc --noEmit in apps/gateway and apps/web
 bun run build         # bun --bun vite build (apps/web)
 docker compose up --build
-docker compose run --rm gateway bun run scripts/verify-jail.ts /app/workspace
 ```
 
 ## Notes for this branch

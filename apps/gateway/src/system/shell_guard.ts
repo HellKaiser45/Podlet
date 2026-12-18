@@ -2,35 +2,31 @@
 // Shell deny-list guard
 // ---------------------------------------------------------------------------
 //
-// DEFENSE-IN-DEPTH AND UX, NOT THE CONFINEMENT.
+// THE PRIMARY BOUNDARY FOR SHELL EXECUTION.
 //
-// The real confinement is Landlock (landlock.ts, applied through
-// jail_launcher.ts): the kernel denies reads outside the allowed set AND writes
-// outside the run's writable set, no matter which command attempts them. This
-// module is the layer in front of the kernel: it recognises the obvious ways a
-// model tries to (a) read the process environment and provider API keys and
-// (b) reach outside the per-run directory, and fails them fast with a message
-// that tells the model to stop instead of improvising a workaround the kernel
-// would only reject with EACCES.
+// Shell commands run natively on every OS; there is no kernel sandbox in front
+// of them. This module is the boundary: it recognises the obvious ways a model
+// tries to (a) read the process environment and provider API keys, (b) reach
+// outside the per-run directory, and (c) write outside artifacts/ (the only
+// writable area), and fails them fast with a message that tells the model to
+// stop instead of improvising a workaround.
 //
 // It is a deny-list of recognisable patterns, so a shell script, a base64 blob,
-// a heredoc, an alias, or a command assembled by string concatenation all get
+// a heredoc, an alias, or a command assembled by string concatenation can get
 // past it. A `null` return means "no obvious pattern seen", never "this command
 // is safe". The inner-command recursion below (quotes, `$(...)`, backticks) and
-// the argument checks (home-relative readers, absolute write targets) are
-// heuristics too; an obfuscated command — a base64 payload, a downloaded
+// the argument checks (home references, absolute paths, write destinations)
+// are heuristics too; an obfuscated command — a base64 payload, a downloaded
 // script, or an interpreter one-liner that does not contain one of the markers
-// below — still bypasses them. What it bypasses is a clear error message, not
-// the confinement: Landlock, not this file, is what actually stops the read or
-// the write.
+// below — still bypasses them. It is best-effort, not a kernel-enforced
+// sandbox, and it never touches the filesystem: path checks are purely lexical
+// and deterministic.
 //
-// Path checks are deliberately scoped to the ARGUMENTS OF FILE-READING (and
-// file-copying) COMMANDS. A path-looking string is only a path when a command
-// that touches files receives it: scanning every token of the raw command
-// flagged `node -e "console.log('.env')"`, `python -c "print('/etc/hostname')"`
-// and even the program text of `sed -n '/class/p' file`, where those literals
-// are ordinary data inside a quoted script. Landlock does the real work, so
-// the guard can afford to be narrow instead of noisy.
+// Path checks are deliberately scoped to ARGUMENTS that name paths, not to
+// every token. A path-looking string is only a path when a command that touches
+// files receives it: scanning every token of the raw command flagged
+// `node -e "console.log('.env')"` and `python -c "print('/etc/hostname')"`,
+// where those literals are ordinary data inside a quoted script.
 //
 // Pure module: no filesystem access, no spawning, no imports.
 
@@ -128,6 +124,14 @@ const REDIRECT_DEVICE_ALLOWLIST = new Set(['/dev/null', '/dev/stdout', '/dev/std
 // Home- and user-relative roots reached without a leading `/`.
 const HOME_PATH = /^\$\{?HOME\}?(\/|$)/;
 const USER_PATH = /^\$\{?USER\}?(\/|$)/;
+
+// Home references anywhere in an argument (`$HOME`, `${HOME}`, `%USERPROFILE%`).
+const HOME_VARIABLE = /\$\{HOME\}|\$HOME(?![A-Za-z0-9_])|\$\{?USERPROFILE\}?|%USERPROFILE%|%HOME%/i;
+
+// Windows absolute paths (`C:\...`, `C:/...`), bare drive changes (`D:`) and
+// UNC paths (`\\server\share`).
+const WINDOWS_ABSOLUTE_PATH = /^[A-Za-z]:[\\/]/;
+const WINDOWS_DRIVE_ONLY = /^[A-Za-z]:$/;
 
 function stripQuotes(raw: string): string {
   return raw
@@ -365,18 +369,18 @@ function findProcEnviron(command: string): boolean {
   return command.includes('/proc/') && command.includes('environ');
 }
 
-function findOutsideRedirection(command: string): string | null {
+function findDisallowedRedirection(command: string, runRoot: string): string | null {
   for (const match of command.matchAll(REDIRECT_TARGET)) {
     const target = stripQuotes(match[1] ?? '');
     if (target.length === 0) continue;
-    if (!target.startsWith('/') && !target.startsWith('~')) continue;
-    if (REDIRECT_DEVICE_ALLOWLIST.has(target)) continue;
+    if (target.startsWith('&')) continue;
+    if (isInsideArtifacts(target, runRoot)) continue;
     return target;
   }
   return null;
 }
 
-function wholeCommandViolation(command: string): ShellGuardViolation | null {
+function wholeCommandViolation(command: string, runRoot: string): ShellGuardViolation | null {
   if (findSecretVariable(command) !== null) {
     return {
       rule: 'env-secret',
@@ -394,11 +398,11 @@ function wholeCommandViolation(command: string): ShellGuardViolation | null {
     };
   }
 
-  if (findOutsideRedirection(command) !== null) {
+  if (findDisallowedRedirection(command, runRoot) !== null) {
     return {
       rule: 'write-outside',
       message: withHint(
-        'Blocked: output redirection outside the run directory is not permitted. Write under artifacts/.',
+        'Blocked: output redirection outside artifacts/ is not permitted. Only artifacts/ is writable.',
       ),
     };
   }
@@ -408,13 +412,95 @@ function wholeCommandViolation(command: string): ShellGuardViolation | null {
 
 // --- per-segment scans -----------------------------------------------------
 
-function isOutsidePathArgument(argument: string): boolean {
+function isWindowsPath(argument: string): boolean {
   return (
-    argument.startsWith('/')
-    || argument.startsWith('~')
-    || HOME_PATH.test(argument)
-    || USER_PATH.test(argument)
+    WINDOWS_ABSOLUTE_PATH.test(argument)
+    || WINDOWS_DRIVE_ONLY.test(argument)
+    || argument.startsWith('\\\\')
   );
+}
+
+function hasHomeReference(argument: string): boolean {
+  return argument.startsWith('~') || HOME_VARIABLE.test(argument);
+}
+
+// True when a relative path walks above the run root (`..`, `../..`,
+// `foo/../../bar`). Purely lexical: tracks segment depth without touching disk.
+function escapesRunRoot(path: string): boolean {
+  const normalized = path.replace(/\\/g, '/');
+  let depth = 0;
+  for (const segment of normalized.split('/')) {
+    if (segment === '' || segment === '.') continue;
+    if (segment === '..') {
+      depth--;
+      if (depth < 0) return true;
+    } else {
+      depth++;
+    }
+  }
+  return false;
+}
+
+// True when a path a command would WRITE to lies under artifacts/ (or is an
+// allowed device). Relative targets are resolved lexically against the run
+// root; an absolute target must sit under `<runRoot>/artifacts/`. Anything that
+// escapes artifacts/ — including workspace/, skills/, the run root itself and
+// anything above it — is rejected.
+function isInsideArtifacts(target: string, runRoot: string): boolean {
+  if (target.length === 0) return false;
+  if (REDIRECT_DEVICE_ALLOWLIST.has(target)) return true;
+
+  const normalized = target.replace(/\\/g, '/');
+  if (normalized.startsWith('/')) {
+    const root = runRoot.replace(/\\/g, '/').replace(/\/+$/, '');
+    const artifactsRoot = `${root}/artifacts`;
+    return normalized === artifactsRoot || normalized.startsWith(`${artifactsRoot}/`);
+  }
+  if (WINDOWS_ABSOLUTE_PATH.test(normalized) || normalized.startsWith('//')) return false;
+
+  const stack: string[] = [];
+  for (const segment of normalized.split('/')) {
+    if (segment === '' || segment === '.') continue;
+    if (segment === '..') {
+      if (stack.length === 0) return false;
+      stack.pop();
+    } else {
+      stack.push(segment);
+    }
+  }
+  return stack.length > 0 && stack[0] === 'artifacts';
+}
+
+function findHomeReference(segment: Segment): string | null {
+  for (const argument of pathArguments(segment)) {
+    if (hasHomeReference(argument)) return argument;
+  }
+  return null;
+}
+
+function findWindowsPath(segment: Segment): string | null {
+  for (const argument of pathArguments(segment)) {
+    if (isWindowsPath(argument)) return argument;
+  }
+  return null;
+}
+
+function findParentTraversal(segment: Segment): string | null {
+  for (const argument of pathArguments(segment)) {
+    if (argument.startsWith('/') || isWindowsPath(argument)) continue;
+    if (escapesRunRoot(argument)) return argument;
+  }
+  return null;
+}
+
+function findAbsolutePath(segment: Segment, runRoot: string): string | null {
+  for (const argument of pathArguments(segment)) {
+    if (!argument.startsWith('/')) continue;
+    if (argument.startsWith('/dev/')) continue;
+    if (isInsideRunRoot(argument, runRoot)) continue;
+    return argument;
+  }
+  return null;
 }
 
 function findOutsideReadArgument(segment: Segment, runRoot: string): string | null {
@@ -455,15 +541,31 @@ function writeTargets(segment: Segment): string[] {
       .filter(argument => argument.startsWith('of='))
       .map(argument => argument.slice('of='.length));
   }
-  return segment.args.filter(argument => !argument.startsWith('-'));
+
+  const positional = segment.args.filter(argument => !argument.startsWith('-'));
+  switch (segment.name) {
+    case 'cp':
+    case 'mv':
+    case 'ln':
+    case 'install':
+    case 'rsync':
+    case 'scp':
+      // The destination is the last positional argument.
+      return positional.length > 0 ? [positional[positional.length - 1]!] : [];
+    case 'chmod':
+    case 'chown':
+    case 'chgrp':
+      // The first positional argument is a mode or owner, not a path.
+      return positional.slice(1);
+    default:
+      return positional;
+  }
 }
 
 function findOutsideWriteTarget(segment: Segment, runRoot: string): string | null {
   for (const target of writeTargets(segment)) {
     if (target.length === 0) continue;
-    if (!isOutsidePathArgument(target)) continue;
-    if (target.startsWith('/dev/')) continue;
-    if (isInsideRunRoot(target, runRoot)) continue;
+    if (isInsideArtifacts(target, runRoot)) continue;
     return target;
   }
   return null;
@@ -474,7 +576,7 @@ function segmentViolation(segment: Segment, runRoot: string): ShellGuardViolatio
     return {
       rule: 'env-dump',
       message:
-        'Blocked: dumping the process environment is not permitted — it contains provider API keys. If a command needs a variable, reference it directly (for example $PATH or $HOME).',
+        'Blocked: dumping the process environment is not permitted — it contains provider API keys. If a command needs a variable, reference it directly (for example $PATH).',
     };
   }
 
@@ -483,7 +585,7 @@ function segmentViolation(segment: Segment, runRoot: string): ShellGuardViolatio
     return {
       rule: 'env-dump',
       message:
-        'Blocked: dumping the process environment is not permitted — it contains provider API keys. If a command needs a variable, reference it directly (for example $PATH or $HOME).',
+        'Blocked: dumping the process environment is not permitted — it contains provider API keys. If a command needs a variable, reference it directly (for example $PATH).',
     };
   }
 
@@ -518,7 +620,12 @@ function segmentViolation(segment: Segment, runRoot: string): ShellGuardViolatio
     const target = segment.args[0];
     if (
       target !== undefined
-      && (target.startsWith('/') || target.startsWith('~') || target.includes('..'))
+      && (
+        target.startsWith('/')
+        || target.startsWith('~')
+        || target.includes('..')
+        || isWindowsPath(target)
+      )
     ) {
       return {
         rule: 'cd-outside',
@@ -527,6 +634,42 @@ function segmentViolation(segment: Segment, runRoot: string): ShellGuardViolatio
         ),
       };
     }
+  }
+
+  if (findHomeReference(segment) !== null) {
+    return {
+      rule: 'home-reference',
+      message: withHint(
+        'Blocked: paths relative to the home directory (`~`, `$HOME`, `%USERPROFILE%`) are not permitted. Use paths relative to the run root that start with workspace/, artifacts/ or skills/.',
+      ),
+    };
+  }
+
+  if (findWindowsPath(segment) !== null) {
+    return {
+      rule: 'windows-path',
+      message: withHint(
+        'Blocked: Windows absolute paths, UNC paths and drive changes are not permitted. Use paths relative to the run root that start with workspace/, artifacts/ or skills/.',
+      ),
+    };
+  }
+
+  if (findParentTraversal(segment) !== null) {
+    return {
+      rule: 'parent-traversal',
+      message: withHint(
+        'Blocked: parent traversal (..) that escapes the run directory is not permitted. Paths are relative to the run root and start with workspace/, artifacts/ or skills/.',
+      ),
+    };
+  }
+
+  if (findAbsolutePath(segment, runRoot) !== null) {
+    return {
+      rule: 'absolute-path',
+      message: withHint(
+        'Blocked: absolute paths outside the run directory are not permitted. Use paths relative to the run root that start with workspace/, artifacts/ or skills/.',
+      ),
+    };
   }
 
   if (findDotenvArgument(segment) !== null) {
@@ -551,7 +694,7 @@ function segmentViolation(segment: Segment, runRoot: string): ShellGuardViolatio
     return {
       rule: 'write-outside-cmd',
       message: withHint(
-        'Blocked: writing outside the run directory is not permitted. Everything you produce must live under artifacts/.',
+        'Blocked: writing outside artifacts/ is not permitted. Everything you produce must live under artifacts/.',
       ),
     };
   }
@@ -564,7 +707,7 @@ function checkInternal(
   runRoot: string,
   depth: number,
 ): ShellGuardViolation | null {
-  const whole = wholeCommandViolation(command);
+  const whole = wholeCommandViolation(command, runRoot);
   if (whole !== null) return whole;
 
   for (const raw of splitSegments(command)) {
