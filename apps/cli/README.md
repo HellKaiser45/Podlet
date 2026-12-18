@@ -8,7 +8,7 @@ this package is an HTTP/SSE client plus a launcher for the gateway process.
 | Command | Purpose |
 |---|---|
 | `podlet serve [--ui] [--port N] [--no-core]` | Boot the gateway + Python agent core in the foreground. `--ui` also serves the built web app (`apps/web/dist`); plain `serve` is headless. `--no-core` skips the agent core (when it runs elsewhere). Writes `~/.podlet/gateway.json` (`{pid, port, url}`). |
-| `podlet --start-ui` | Alias for `podlet serve --ui` — gateway + agent core + web UI in one process. |
+| `podlet --start-ui` | Alias for `podlet serve --ui` — gateway + agent core + web UI in one process; opens the browser at the UI URL once listening (`--no-open` suppresses it). |
 | `podlet run [prompt] [-p PROMPT]` | One-shot run to completion. |
 | `podlet sessions list [--json]` | List sessions (id, state, created, preview). |
 | `podlet sessions show <id>` | Human summary of a session and its history. |
@@ -18,6 +18,8 @@ this package is an HTTP/SSE client plus a launcher for the gateway process.
 | `podlet runs show <id> [--json]` | Show one run (status + result). |
 | `podlet runs attach <id>` | Live-tail a run's events, human-readable on stderr; prompts for approvals on a TTY. |
 | `podlet agents list [--json]` | List configured agents. |
+| `podlet skills list [--json]` | List installed skills from `~/.podlet/skills`. |
+| `podlet skills add <source> [--skill NAME] [--list] [--force] [--json]` | Install skills from a local dir/file, `owner/repo`, or a GitHub URL. |
 | `podlet --help`, `podlet help [cmd]`, `podlet <cmd> --help` | Usage. |
 
 ### `run` flags
