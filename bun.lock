@@ -14,7 +14,7 @@
     },
     "apps/cli": {
       "name": "@podlet/cli",
-      "version": "0.1.0",
+      "version": "1.0.0",
       "bin": {
         "podlet": "./src/index.ts",
       },
@@ -28,7 +28,7 @@
     },
     "apps/gateway": {
       "name": "@podlet/gateway",
-      "version": "1.0.50",
+      "version": "1.0.0",
       "dependencies": {
         "@ag-ui/core": "^0.0.48",
         "@elysiajs/cors": "^1.4.1",
@@ -50,7 +50,7 @@
     },
     "apps/web": {
       "name": "@podlet/web",
-      "version": "0.0.0",
+      "version": "1.0.0",
       "dependencies": {
         "@elysiajs/eden": "^1.4.9",
         "@podlet/api-client": "workspace:*",

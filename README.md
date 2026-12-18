@@ -54,13 +54,13 @@ UI does goes through the same gateway, and the same `/v1` HTTP API the CLI uses.
 **Windows (PowerShell):**
 
 ```powershell
-irm https://raw.githubusercontent.com/HellKaiser45/Podlet/dev/scripts/install.ps1 | iex
+irm https://raw.githubusercontent.com/HellKaiser45/Podlet/main/scripts/install.ps1 | iex
 ```
 
 **macOS / Linux:**
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/HellKaiser45/Podlet/dev/scripts/install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/HellKaiser45/Podlet/main/scripts/install.sh | bash
 ```
 
 That's the whole install. The installer downloads everything it needs — Bun,

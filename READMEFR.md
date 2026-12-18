@@ -56,13 +56,13 @@ le CLI.
 **Windows (PowerShell) :**
 
 ```powershell
-irm https://raw.githubusercontent.com/HellKaiser45/Podlet/dev/scripts/install.ps1 | iex
+irm https://raw.githubusercontent.com/HellKaiser45/Podlet/main/scripts/install.ps1 | iex
 ```
 
 **macOS / Linux :**
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/HellKaiser45/Podlet/dev/scripts/install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/HellKaiser45/Podlet/main/scripts/install.sh | bash
 ```
 
 C'est tout l'install. L'installeur télécharge tout ce qu'il faut — Bun, Python
