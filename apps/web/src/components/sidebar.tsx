@@ -37,6 +37,7 @@ export default function Sidebar(props: { children: any }) {
   const section = createMemo(() => {
     const p = location.pathname;
     if (p.startsWith("/models")) return "LIBRARY";
+    if (p.startsWith("/settings")) return "SETTINGS";
     if (p.startsWith("/chat")) return "CHAT";
     if (p === "/" || p === "") return "AGENTS";
     return p.replace(/^\//, "").split("/")[0].toUpperCase() || "AGENTS";
@@ -165,6 +166,22 @@ export default function Sidebar(props: { children: any }) {
                   <path d="M4 17l8 4 8-4" />
                 </svg>
                 <span class="is-drawer-close:hidden">Library</span>
+              </button>
+            </li>
+            <li>
+              <button
+                class="flex items-center gap-2"
+                onClick={() => navigate("/settings")}
+                onMouseEnter={(e) => showTooltip(e, "Settings")}
+                onMouseLeave={hideTooltip}
+                onFocusIn={(e) => showTooltip(e, "Settings")}
+                onFocusOut={hideTooltip}
+              >
+                <svg xmlns="http://www.w3.org/2000/svg" class="size-4 shrink-0" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+                  <path stroke-linecap="round" stroke-linejoin="round" d="M12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6z" />
+                  <path stroke-linecap="round" stroke-linejoin="round" d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09a1.65 1.65 0 0 0-1-1.51 1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09a1.65 1.65 0 0 0 1.51-1 1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z" />
+                </svg>
+                <span class="is-drawer-close:hidden">Settings</span>
               </button>
             </li>
           </ul>
