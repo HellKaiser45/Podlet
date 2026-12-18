@@ -25,7 +25,8 @@ this package is an HTTP/SSE client plus a launcher for the gateway process.
 ### `run` flags
 
 - `--output-format text|json|stream-json` (default `text`)
-- `--approval-mode ask|auto-safe|auto-all|deny-all` — default `ask` on a TTY, `deny-all` off a TTY.
+- `--approval-mode ask|auto-all|deny-all` — overrides the gateway's Approvals setting
+  for this run (no flag = use the configured mode; default `auto-all`).
   The run is created `interactive: true` only when the mode is `ask` **and** stdin + stdout/stderr are a TTY.
 - `--agent ID` — agent id (default `default`).
 - `--session ID` / `--resume ID` — continue a specific session (aliases).

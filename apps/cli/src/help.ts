@@ -21,8 +21,8 @@ Usage:
 
 Run options:
   --output-format text|json|stream-json   stdout format (default: text)
-  --approval-mode ask|auto-safe|auto-all|deny-all
-                                          (default: ask on a TTY, deny-all otherwise)
+  --approval-mode ask|auto-all|deny-all
+                                          (default: the gateway's Approvals setting)
   --agent ID                              Agent id (default: "default")
   --session ID                            Continue a specific session
   --resume ID                             Alias of --session
@@ -55,7 +55,7 @@ its port, so every run works without a second terminal.
 export const RUN_HELP = `Usage: podlet run [prompt] [-p PROMPT] [options]
 
   --output-format text|json|stream-json
-  --approval-mode ask|auto-safe|auto-all|deny-all
+  --approval-mode ask|auto-all|deny-all
   --agent ID
   --session ID | --resume ID | --continue
   --timeout SECS

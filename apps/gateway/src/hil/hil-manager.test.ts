@@ -30,11 +30,12 @@ describe('HilManager approval modes', () => {
     expect(result[0].approval_status.approval === 'rejected' && result[0].approval_status.feedback).toContain('deny-all');
   });
 
-  test('auto-safe denies a high-risk tool without creating a card', () => {
-    const hil = new HilManager('auto-safe');
-    const result = hil.hilCheck([editingCall]);
+  test('headless ask denies an editing tool without creating a card', () => {
+    const hil = new HilManager('ask');
+    const result = hil.hilCheck([editingCall], { headless: true });
     expect(result).toHaveLength(1);
     expect(result[0].approval_status.approval).toBe('rejected');
+    expect(result[0].approval_status.approval === 'rejected' && result[0].approval_status.feedback).toContain('no-client');
   });
 
   test('per-run approvalMode overrides the configured mode', () => {
