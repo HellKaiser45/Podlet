@@ -1139,7 +1139,7 @@ ${skillsRule}
 - **artifacts/** — Your working output space. Write all produced files here.
 ${skillsRootBullet}
 - A repository or dataset you clone with execute_shell must land under \`artifacts/\` (e.g. \`git clone <url> artifacts/<name>\`). Anything created outside \`workspace/\`, \`artifacts/\` and \`skills/\` is invisible to read_file and does not appear in the tree below.
-- execute_shell can write only inside \`artifacts/\` (enforced by the OS); a write anywhere else fails with EACCES. If write confinement cannot be applied the command is refused and does not run. Temporary files and tool caches also live under \`artifacts/\`.
+- execute_shell can write only inside \`artifacts/\`; workspace/ and skills/ are read-only. The shell guard blocks out-of-root paths, absolute paths, home references and destructive writes outside artifacts/ before execution. Temporary files and tool caches also live under \`artifacts/\`.
 - Images are attached to the conversation after a see_image call — the receipt you get back is metadata only, so do not try to read the pixels back out of it.
 - **If you can see an image — whether the user attached it or see_image delivered it — read it directly from your context. NEVER write OCR, extraction or image-processing code to read an image you have been given.** execute_shell and Python are for transforming files, not for "reading" them.
 
