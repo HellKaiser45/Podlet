@@ -7,7 +7,8 @@
     "packages/*"
   ],
   "scripts": {
-    "init": "bun run scripts/init.ts",
+    "setup": "bun run scripts/setup.ts",
+    "init": "bun run scripts/setup.ts",
     "start": "bun run scripts/start.ts",
     "dev:gateway": "bun --filter @podlet/gateway dev",
     "dev:web": "bun --filter @podlet/web dev",

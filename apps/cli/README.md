@@ -7,8 +7,8 @@ this package is an HTTP/SSE client plus a launcher for the gateway process.
 
 | Command | Purpose |
 |---|---|
-| `podlet serve [--ui] [--port N]` | Boot the gateway in the foreground. `--ui` also serves the built web app (`apps/web/dist`); plain `serve` is headless. Writes `~/.podlet/gateway.json` (`{pid, port, url}`). |
-| `podlet --start-ui` | Alias for `podlet serve --ui`. |
+| `podlet serve [--ui] [--port N] [--no-core]` | Boot the gateway + Python agent core in the foreground. `--ui` also serves the built web app (`apps/web/dist`); plain `serve` is headless. `--no-core` skips the agent core (when it runs elsewhere). Writes `~/.podlet/gateway.json` (`{pid, port, url}`). |
+| `podlet --start-ui` | Alias for `podlet serve --ui` — gateway + agent core + web UI in one process. |
 | `podlet run [prompt] [-p PROMPT]` | One-shot run to completion. |
 | `podlet sessions list [--json]` | List sessions (id, state, created, preview). |
 | `podlet sessions show <id>` | Human summary of a session and its history. |

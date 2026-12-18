@@ -1,8 +1,8 @@
 export const MAIN_HELP = `podlet — CLI for the Podlet gateway
 
 Usage:
-  podlet serve [--ui] [--port N]      Boot the gateway (headless unless --ui)
-  podlet --start-ui                   Alias for "serve --ui"
+  podlet serve [--ui] [--port N]      Boot the gateway + Python agent core
+  podlet --start-ui                   Alias for "serve --ui" (gateway + core + web UI)
   podlet run [prompt] [-p PROMPT]     Run one prompt to completion
   podlet sessions list [--json]       List sessions
   podlet sessions show <id>           Show a session summary
@@ -39,8 +39,11 @@ stdout carries only results/JSONL (for run/attach); logs and prompts go to stder
 export const SERVE_HELP = `Usage: podlet serve [--ui] [--port N]
 
 Boot the gateway in the foreground and write ~/.podlet/gateway.json.
+Also starts the Python agent core (uvicorn) unless one already answers on
+its port, so every run works without a second terminal.
   --ui       Also serve the built web app (apps/web/dist)
   --port N   Override the configured gateway port
+  --no-core  Do not start the Python agent core (it runs elsewhere)
 `;
 
 export const RUN_HELP = `Usage: podlet run [prompt] [-p PROMPT] [options]
