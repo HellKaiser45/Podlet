@@ -169,9 +169,9 @@ export function resolveApprovalMode(
   flag: string | undefined,
   isTTY: boolean,
 ): { approvalMode: ApprovalMode | undefined; interactive: boolean } | { error: string } {
-  const valid: ApprovalMode[] = ['ask', 'auto-safe', 'auto-all', 'deny-all'];
+  const valid: ApprovalMode[] = ['ask', 'auto-all', 'deny-all'];
   if (flag !== undefined && !valid.includes(flag as ApprovalMode)) {
-    return { error: `Invalid --approval-mode: ${flag} (expected ask|auto-safe|auto-all|deny-all)` };
+    return { error: `Invalid --approval-mode: ${flag} (expected ask|auto-all|deny-all)` };
   }
   // No flag: leave it unset so the gateway's configured mode is authoritative.
   const approvalMode = flag as ApprovalMode | undefined;

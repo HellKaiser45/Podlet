@@ -140,7 +140,7 @@ et un lanceur pour le processus de la gateway lui-même.
 | Option | Signification |
 |---|---|
 | `--output-format text\|json\|stream-json` | Format de stdout. Par défaut `text`. |
-| `--approval-mode ask\|auto-safe\|auto-all\|deny-all` | Remplace le réglage [Approbations](#approbations) de la gateway pour cette exécution. Par défaut : le réglage de la page Settings / `config.json` (par défaut : tout accepter). |
+| `--approval-mode ask\|auto-all\|deny-all` | Remplace le réglage [Approbations](#approbations) de la gateway pour cette exécution. Par défaut : le réglage de la page Settings / `config.json` (par défaut : tout accepter). |
 | `--agent ID` | Identifiant d'agent (par défaut `default`). |
 | `--session ID` / `--resume ID` | Reprendre une session précise (alias). |
 | `--continue` | Reprendre la dernière session. Incompatible avec `--session`. |
@@ -234,7 +234,7 @@ podlet run "résume CHANGELOG.md" \
   | jq -r '.result'
 
 # faire échouer la tâche si l'exécution est en erreur ou si le code de sortie est non nul
-podlet run "lance la suite de tests" --approval-mode auto-safe --output-format json \
+podlet run "lance la suite de tests" --approval-mode auto-all --output-format json \
   | jq -e '.isError == false' > /dev/null
 ```
 
@@ -463,14 +463,13 @@ fichier ou lancer une commande :
   <img src="docs/screenshots/ui-settings.png" width="820" alt="Interface web Podlet — la page Settings avec le sélecteur Approvals" />
 </p>
 
-<p align="center"><em>Settings → Approbations — choisissez une des quatre options ; ça s'applique immédiatement, sans redémarrage.</em></p>
+<p align="center"><em>Settings → Approbations — choisissez une des trois options ; ça s'applique immédiatement, sans redémarrage.</em></p>
 
 | Option | Ce qui se passe |
 |---|---|
 | **Tout accepter** (`auto-all`) — **par défaut** | Les agents travaillent sans demander. Recommandé pour un usage normal. |
 | **Me demander dans l'UI** (`ask`) | Les actions risquées mettent la conversation en pause et affichent une carte d'approbation. |
-| **Auto-approuver les outils sûrs uniquement** (`auto-safe`) | Seuls les outils sûrs en lecture seule sont autorisés ; les actions risquées sont refusées. |
-| **Ne jamais autoriser les actions risquées** (`deny-all`) | Les outils qui écrivent des fichiers ou lancent des commandes sont toujours refusés. |
+| **Ne jamais autoriser les actions risquées** (`deny-all`) | Tous les outils modifiants (écritures de fichiers, commandes shell, …) sont refusés ; les outils en lecture seule continuent de fonctionner. |
 
 Où ça se règle : la page **Settings** de l'interface web, ou
 `features.approvals` dans `~/.podlet/config.json`. Les deux modifient la même

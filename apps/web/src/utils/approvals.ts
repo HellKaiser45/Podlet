@@ -1,5 +1,5 @@
 export type ApprovalSetting = {
-  value: "auto-all" | "ask" | "auto-safe" | "deny-all";
+  value: "auto-all" | "ask" | "deny-all";
   label: string;
   description: string;
 };
@@ -16,14 +16,9 @@ export const APPROVAL_SETTINGS: ApprovalSetting[] = [
     description: "Risky actions pause the chat and show an approval card.",
   },
   {
-    value: "auto-safe",
-    label: "Auto-approve safe tools only",
-    description: "Only safe, read-only tools are allowed; risky actions are denied.",
-  },
-  {
     value: "deny-all",
     label: "Never allow risky actions",
-    description: "Tools that write files or run commands are always denied.",
+    description: "File writes, shell commands and other mutating tools are always denied; read-only tools still run.",
   },
 ];
 

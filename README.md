@@ -136,7 +136,7 @@ a launcher for the gateway process itself.
 | Flag | Meaning |
 |---|---|
 | `--output-format text\|json\|stream-json` | stdout format. Default `text`. |
-| `--approval-mode ask\|auto-safe\|auto-all\|deny-all` | Overrides the gateway's [Approvals](#approvals) setting for this run. Default: the setting in the Settings page / `config.json` (out of the box: accept everything). |
+| `--approval-mode ask\|auto-all\|deny-all` | Overrides the gateway's [Approvals](#approvals) setting for this run. Default: the setting in the Settings page / `config.json` (out of the box: accept everything). |
 | `--agent ID` | Agent id (default `default`). |
 | `--session ID` / `--resume ID` | Continue a specific session (aliases). |
 | `--continue` | Continue the latest session. Cannot be combined with `--session`. |
@@ -229,7 +229,7 @@ podlet run "summarise CHANGELOG.md" \
   | jq -r '.result'
 
 # fail the job on an error run or a non-zero exit
-podlet run "run the test suite" --approval-mode auto-safe --output-format json \
+podlet run "run the test suite" --approval-mode auto-all --output-format json \
   | jq -e '.isError == false' > /dev/null
 ```
 
@@ -454,14 +454,13 @@ run a command:
   <img src="docs/screenshots/ui-settings.png" width="820" alt="Podlet web UI — the Settings page with the Approvals selector" />
 </p>
 
-<p align="center"><em>Settings → Approvals — pick one of four options; it applies immediately, no restart.</em></p>
+<p align="center"><em>Settings → Approvals — pick one of three options; it applies immediately, no restart.</em></p>
 
 | Option | What happens |
 |---|---|
 | **Accept everything** (`auto-all`) — **default** | Agents work without asking. Best for normal use. |
 | **Ask me in the UI** (`ask`) | Risky actions pause the chat and show an approval card. |
-| **Auto-approve safe tools only** (`auto-safe`) | Only safe, read-only tools are allowed; risky actions are denied. |
-| **Never allow risky actions** (`deny-all`) | Tools that write files or run commands are always denied. |
+| **Never allow risky actions** (`deny-all`) | Every mutating tool (file writes, shell commands, …) is denied; read-only tools still run. |
 
 Where it lives: the **Settings** page in the web UI, or `features.approvals` in
 `~/.podlet/config.json`. Both edit the same value.

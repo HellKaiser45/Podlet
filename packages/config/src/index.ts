@@ -5,7 +5,6 @@ import type { AppConfig, ConfigFile, ApprovalMode } from '@podlet/types';
 export const APPROVAL_MODES: readonly ApprovalMode[] = [
   'auto-all',
   'ask',
-  'auto-safe',
   'deny-all',
 ];
 

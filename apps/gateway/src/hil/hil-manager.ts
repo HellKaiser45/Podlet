@@ -36,37 +36,14 @@ export class HilManager {
       if (this.requiresApproval(call.function.name)) {
         const description = `Calling ${call.function.name} with ${call.function.arguments}`;
 
-        // auto-safe / deny-all never create a card: resolve through the policy
-        // and turn a denial into a rejected approval the loop handles as a tool
-        // error (tool risk is currently hardcoded high, so auto-safe denies).
-        if (mode === 'auto-safe' || mode === 'deny-all') {
-          const { decision, reason } = decideApproval({
+        // deny-all and headless ask never create a card: resolve through the
+        // policy and turn a denial into a rejected approval the loop handles as
+        // a tool error.
+        if (mode === 'deny-all' || options?.headless) {
+          const { reason } = decideApproval({
             canClientAnswer: options?.canClientAnswer ?? options?.headless !== true,
             mode,
-            toolRisk: 'high',
           });
-          if (decision === 'allow') continue;
-          approvals.push({
-            tool_call: call,
-            requires_approval: true,
-            approval_status: {
-              approval: "rejected",
-              feedback: `Denied by approval policy (${reason})`,
-            },
-            description,
-          });
-          continue;
-        }
-
-        // ask mode: headless runs resolve through the policy; interactive runs
-        // suspend on a pending card as before.
-        if (options?.headless) {
-          const { decision, reason } = decideApproval({
-            canClientAnswer: options.canClientAnswer ?? false,
-            mode,
-            toolRisk: 'high',
-          });
-          if (decision === 'allow') continue;
           approvals.push({
             tool_call: call,
             requires_approval: true,

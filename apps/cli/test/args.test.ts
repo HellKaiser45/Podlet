@@ -97,7 +97,7 @@ describe('resolveApprovalMode', () => {
     expect(resolveApprovalMode('ask', true)).toEqual({ approvalMode: 'ask', interactive: true });
     expect(resolveApprovalMode('ask', false)).toEqual({ approvalMode: 'ask', interactive: false });
     expect(resolveApprovalMode('auto-all', true)).toEqual({ approvalMode: 'auto-all', interactive: false });
-    expect(resolveApprovalMode('auto-safe', false)).toEqual({ approvalMode: 'auto-safe', interactive: false });
+    expect(resolveApprovalMode('deny-all', false)).toEqual({ approvalMode: 'deny-all', interactive: false });
   });
 
   test('rejects unknown modes', () => {

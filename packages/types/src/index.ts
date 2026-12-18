@@ -113,7 +113,7 @@ export type WaitingFor = 'permission' | 'input';
 export type RunSource = 'ui' | 'cli' | 'api';
 
 /** How approvals are decided for a run. */
-export type ApprovalMode = 'ask' | 'auto-safe' | 'auto-all' | 'deny-all';
+export type ApprovalMode = 'ask' | 'auto-all' | 'deny-all';
 
 /** Mirrors Claude Code's result subtype vocabulary. */
 export type CliResultSubtype =
