@@ -83,6 +83,7 @@ async function runServe(argv: string[]): Promise<number> {
     ...commonSpecs,
     ui: { type: 'boolean' },
     port: { type: 'string' },
+    'no-core': { type: 'boolean' },
   };
   const parsed = parseOrUsage(argv, specs);
   if (typeof parsed === 'number') return parsed;
@@ -101,7 +102,7 @@ async function runServe(argv: string[]): Promise<number> {
       return usageError(`Invalid --port: ${portRaw}`);
     }
   }
-  await serveCommand({ ui: boolFlag(parsed, 'ui'), port });
+  await serveCommand({ ui: boolFlag(parsed, 'ui'), port, noCore: boolFlag(parsed, 'no-core') });
   return EXIT_OK;
 }
 

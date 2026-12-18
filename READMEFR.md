@@ -24,59 +24,51 @@ le CLI.
 
 ## Démarrage rapide
 
-*Trois façons de lancer Podlet — choisissez-en une.*
+### Une commande (natif)
 
-### Headless / CLI
-
-**Prérequis :** [Bun](https://bun.sh), Python 3.12.
+**Prérequis :** Python 3.10+ (l'installeur installe [Bun](https://bun.sh) s'il est absent).
 
 ```bash
-git clone https://github.com/HellKaiser45/Podlet.git
-cd Podlet
-bun install
+curl -fsSL https://raw.githubusercontent.com/HellKaiser45/Podlet/dev/scripts/install.sh | bash
 ```
 
-Placez `podlet` sur votre `PATH` :
+Une seule commande installe et prépare tout :
 
-```bash
-cd apps/cli && bun link
-```
+1. installe [Bun](https://bun.sh) s'il est absent,
+2. clone Podlet dans `~/Podlet` (modifiable avec `PODLET_DIR=...`),
+3. lance `bun run setup` — dépendances du workspace, venv de l'agent core
+   Python, initialisation de `~/.podlet`, `podlet` sur le `PATH`, et build de
+   l'interface web.
 
-…ou exécutez-le directement depuis le dépôt, sans le lier :
-
-```bash
-bun run apps/cli/src/index.ts --help
-```
-
-Ajoutez au moins une clé de fournisseur dans `~/.podlet/.env` (créé au premier
-lancement — voir [Configuration](#configuration)) :
+Ajoutez ensuite une clé de fournisseur dans `~/.podlet/.env` :
 
 ```
 ANTHROPIC_API_KEY=sk-ant-...
 ```
 
-Démarrez ensuite la gateway et lancez quelque chose :
+puis lancez :
 
 ```bash
-podlet serve                        # gateway headless — sans interface web
-podlet run "résume README.md"       # exécution unique jusqu'à la fin
+podlet --start-ui                  # gateway + agent core + interface web sur http://localhost:3000
+podlet run "résume README.md"      # exécution headless unique (démarre la pile au besoin)
 ```
 
-- `podlet serve` démarre uniquement la gateway (pas d'interface web).
-  `podlet --start-ui` (alias de `podlet serve --ui`) démarre la gateway et sert
-  aussi l'application web précompilée depuis `apps/web/dist`.
-- `podlet serve` écrit `~/.podlet/gateway.json` (`{pid, port, url}`) pour que
-  les commandes client puissent le retrouver.
-- **Les commandes client (`run`, `sessions`, `runs`, `agents`) démarrent
-  automatiquement une gateway headless si aucune n'est en cours.** La découverte
-  lit `~/.podlet/gateway.json`, vérifie la santé de l'URL, et — en cas d'échec —
-  lance un `podlet serve` headless détaché (logs dans
-  `~/.podlet/logs/gateway.log`) et attend, de façon bornée, qu'il réponde.
-  `podlet run "…"` fonctionne donc à froid.
+`podlet --start-ui` (alias de `podlet serve --ui`) démarre la gateway, l'agent
+core Python et sert l'application web précompilée — le tout sur un seul port.
+`podlet run` et les autres commandes client démarrent automatiquement une pile
+headless si aucune n'est en cours.
+
+Vous avez déjà le dépôt ?
+`git clone https://github.com/HellKaiser45/Podlet.git && cd Podlet && bun run setup`
+fait exactement la même chose. `bun run setup` est idempotent — relancez-le à
+volonté (`--reset` réinitialise `~/.podlet`, `--no-build` saute le build web,
+`--no-link` ne met pas `podlet` sur le `PATH`).
 
 > [!NOTE]
-> `--start-ui` sert le bundle frontend *compilé*. Lancez `bun run build` au
-> préalable si `apps/web/dist` est absent ou obsolète.
+> Windows : lancez la commande unique depuis WSL ou Git Bash ; la forme clone +
+> `bun run setup` fonctionne aussi dans PowerShell.
+> `podlet --start-ui` sert le bundle frontend *compilé* (`apps/web/dist`, compilé
+> par `bun run setup`) ; relancez `bun run build` après tout changement du code web.
 
 ### Docker
 
@@ -103,26 +95,6 @@ gateway conteneurisée avec `--remote` :
 podlet run "résume README.md" --remote http://localhost:3000
 ```
 
-### ⚡ Depuis les sources
-
-**Prérequis :** [Bun](https://bun.sh) et Python 3.12.
-
-```bash
-git clone https://github.com/HellKaiser45/Podlet.git
-cd Podlet
-bun install
-bun run init      # installation initiale (une seule fois, initialise ~/.podlet)
-bun run start     # démarre les trois services
-```
-
-Ajoutez au moins une clé de fournisseur dans `~/.podlet/.env` (voir [Configuration](#configuration)) :
-
-```
-ANTHROPIC_API_KEY=sk-ant-...
-```
-
-Ouvrez **<http://localhost:3002>**. *(Le mode source exécute un serveur de développement Vite séparé pour le frontend, d'où le port différent du 3000 de la gateway.)*
-
 ---
 
 ## CLI
@@ -138,8 +110,8 @@ et un lanceur pour le processus de la gateway lui-même.
 
 | Commande | Objectif |
 |---|---|
-| `podlet serve [--ui] [--port N]` | Démarre la gateway au premier plan. `--ui` sert aussi l'application web compilée (`apps/web/dist`) ; `serve` seul est headless. Écrit `~/.podlet/gateway.json`. |
-| `podlet --start-ui` | Alias de `podlet serve --ui`. |
+| `podlet serve [--ui] [--port N] [--no-core]` | Démarre la gateway et l'agent core Python au premier plan. `--ui` sert aussi l'application web compilée (`apps/web/dist`) ; `serve` seul est headless. `--no-core` saute l'agent core (quand il tourne ailleurs). Écrit `~/.podlet/gateway.json`. |
+| `podlet --start-ui` | Alias de `podlet serve --ui` — gateway + agent core + interface web en un seul processus. |
 | `podlet run [prompt] [-p PROMPT]` | Exécution unique jusqu'à la fin. |
 | `podlet sessions list [--json]` | Liste les sessions (id, état, date de création, aperçu). |
 | `podlet sessions show <id>` | Résumé lisible d'une session et de son historique. |
@@ -319,7 +291,7 @@ terminal — et inversement.
 
 ## Configuration
 
-**Comment la configuration arrive là :** le dépôt fournit un dossier `.podlet/` germe (« seed ») — `config.json`, `models.json`, `mcp.json`, les agents, les skills, et un modèle `.env` vide par défaut. Au premier `bun run init` (source) ou au premier `docker compose up -d` (Docker), ce dossier germe est copié vers `~/.podlet/`, qui devient le dossier de configuration actif que l'application lit ensuite.
+**Comment la configuration arrive là :** le dépôt fournit un dossier `.podlet/` germe (« seed ») — `config.json`, `models.json`, `mcp.json`, les agents, les skills, et un modèle `.env` vide par défaut. Au premier `bun run setup` (source) ou au premier `docker compose up -d` (Docker), ce dossier germe est copié vers `~/.podlet/`, qui devient le dossier de configuration actif que l'application lit ensuite.
 
 Vous pouvez le personnaliser avant ou après cette première copie :
 
@@ -542,6 +514,11 @@ Le script applique le jeu de règles de production à lui-même et teste des éc
 ---
 
 ## Contribuer
+
+Mode développement (rechargement à chaud) : `bun run start` lance le superviseur
+de dev — agent core Python, gateway et le serveur de dev Vite sur
+<http://localhost:3002>. `bun run dev:gateway` / `bun run dev:web` lancent un
+service à la fois.
 
 Respectez le style de commit : `feat:`, `fix:`, `docs:`, `refactor:`, `test:`, `chore:`. Consultez [AGENTS.md](AGENTS.md) pour les notes d'architecture.
 

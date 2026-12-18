@@ -22,58 +22,49 @@ UI does goes through the same gateway, and the same `/v1` HTTP API the CLI uses.
 
 ## Quick Start
 
-*Three ways to run Podlet — pick one.*
+### One command (native)
 
-### Headless / CLI
-
-**Prerequisites:** [Bun](https://bun.sh), Python 3.12.
+**Prerequisites:** Python 3.10+ (the installer installs [Bun](https://bun.sh) if it is missing).
 
 ```bash
-git clone https://github.com/HellKaiser45/Podlet.git
-cd Podlet
-bun install
+curl -fsSL https://raw.githubusercontent.com/HellKaiser45/Podlet/dev/scripts/install.sh | bash
 ```
 
-Put `podlet` on your `PATH`:
+One command installs and prepares everything:
 
-```bash
-cd apps/cli && bun link
-```
+1. installs [Bun](https://bun.sh) if it is missing,
+2. clones Podlet into `~/Podlet` (override with `PODLET_DIR=...`),
+3. runs `bun run setup` — workspace dependencies, the Python agent-core venv,
+   seeding `~/.podlet`, `podlet` on your `PATH`, and the web UI build.
 
-…or run it straight from the repo without linking:
-
-```bash
-bun run apps/cli/src/index.ts --help
-```
-
-Add at least one provider key to `~/.podlet/.env` (created on first run — see
-[Configuration](#configuration)):
+Then put one provider key in `~/.podlet/.env`:
 
 ```
 ANTHROPIC_API_KEY=sk-ant-...
 ```
 
-Then start the gateway and run something:
+and go:
 
 ```bash
-podlet serve                        # headless gateway — no web UI
-podlet run "summarise README.md"    # one-shot run to completion
+podlet --start-ui                  # gateway + agent core + web UI on http://localhost:3000
+podlet run "summarise README.md"   # headless one-shot run (starts the stack if needed)
 ```
 
-- `podlet serve` boots the gateway only (no web UI). `podlet --start-ui` (alias
-  of `podlet serve --ui`) boots the gateway and also serves the prebuilt web app
-  from `apps/web/dist`.
-- `podlet serve` writes `~/.podlet/gateway.json` (`{pid, port, url}`) so client
-  commands can find it.
-- **Client commands (`run`, `sessions`, `runs`, `agents`) auto-spawn a headless
-  gateway if none is running.** Discovery reads `~/.podlet/gateway.json`,
-  health-checks the URL, and — if that fails — spawns a detached headless
-  `podlet serve` (logs to `~/.podlet/logs/gateway.log`) and waits, bounded, for
-  it to answer. So `podlet run "…"` works from a cold start.
+`podlet --start-ui` (alias of `podlet serve --ui`) starts the gateway, the
+Python agent core and serves the built web app — all on one port. `podlet run`
+and the other client commands auto-start a headless stack if none is running.
+
+Already have the repo?
+`git clone https://github.com/HellKaiser45/Podlet.git && cd Podlet && bun run setup`
+does the same thing. `bun run setup` is idempotent — re-run it any time
+(`--reset` re-seeds `~/.podlet`, `--no-build` skips the web build, `--no-link`
+skips putting `podlet` on your `PATH`).
 
 > [!NOTE]
-> `--start-ui` serves the *built* frontend bundle. Run `bun run build` first if
-> `apps/web/dist` is missing or stale.
+> Windows: run the one-liner from WSL or Git Bash; the clone + `bun run setup`
+> form works from PowerShell too.
+> `podlet --start-ui` serves the *built* frontend bundle (`apps/web/dist`, built
+> by `bun run setup`); rebuild it with `bun run build` after changing web code.
 
 ### Docker
 
@@ -102,28 +93,6 @@ containerised gateway with `--remote`:
 podlet run "summarise README.md" --remote http://localhost:3000
 ```
 
-### ⚡ From source
-
-**Prerequisites:** [Bun](https://bun.sh) and Python 3.12.
-
-```bash
-git clone https://github.com/HellKaiser45/Podlet.git
-cd Podlet
-bun install
-bun run init      # one-time setup (seeds ~/.podlet)
-bun run start     # starts all three services
-```
-
-Add at least one provider key to `~/.podlet/.env` (see
-[Configuration](#configuration)):
-
-```
-ANTHROPIC_API_KEY=sk-ant-...
-```
-
-Open **<http://localhost:3002>**. *(Source mode runs a separate Vite dev server
-for the frontend, hence the different port from the gateway's 3000.)*
-
 ---
 
 ## CLI
@@ -139,8 +108,8 @@ a launcher for the gateway process itself.
 
 | Command | Purpose |
 |---|---|
-| `podlet serve [--ui] [--port N]` | Boot the gateway in the foreground. `--ui` also serves the built web app (`apps/web/dist`); plain `serve` is headless. Writes `~/.podlet/gateway.json`. |
-| `podlet --start-ui` | Alias for `podlet serve --ui`. |
+| `podlet serve [--ui] [--port N] [--no-core]` | Boot the gateway + Python agent core in the foreground. `--ui` also serves the built web app (`apps/web/dist`); plain `serve` is headless. `--no-core` skips the agent core (when it runs elsewhere). Writes `~/.podlet/gateway.json`. |
+| `podlet --start-ui` | Alias for `podlet serve --ui` — gateway + agent core + web UI in one process. |
 | `podlet run [prompt] [-p PROMPT]` | One-shot run to completion. |
 | `podlet sessions list [--json]` | List sessions (id, state, created, preview). |
 | `podlet sessions show <id>` | Human summary of a session and its history. |
@@ -315,11 +284,11 @@ or the other way around.
 
 ## Configuration
 
-**How configuration gets there:** the repo ships a `.podlet/` seed folder — default `config.json`, `models.json`, `mcp.json`, agents, skills, and an empty `.env` template. On the first `bun run init` (source) or the first `docker compose up -d` (Docker), that seed folder is copied to `~/.podlet/`, which becomes the live config directory the running app reads from thereafter.
+**How configuration gets there:** the repo ships a `.podlet/` seed folder — default `config.json`, `models.json`, `mcp.json`, agents, skills, and an empty `.env` template. On the first `bun run setup` (source) or the first `docker compose up -d` (Docker), that seed folder is copied to `~/.podlet/`, which becomes the live config directory the running app reads from thereafter.
 
 You can customize either before or after that first copy:
 
-- **Before:** edit the repo's `.podlet/` seed prior to your first init/build — your changes carry over in the copy.
+- **Before:** edit the repo's `.podlet/` seed prior to your first setup/build — your changes carry over in the copy.
 - **After:** edit `~/.podlet/` directly at any time — this is what the running app reads.
 
 **Where is my data?** Podlet's data lives in `~/.podlet` on the host, bind-mounted into the container at `/root/.podlet`. Nothing is stored inside the containers — config, agents, chat history, and generated files all survive rebuilds and resets.
@@ -538,6 +507,10 @@ The script applies the production ruleset to itself and probes writes inside `ar
 ---
 
 ## Contributing
+
+Dev mode (hot reload): `bun run start` runs the dev supervisor — Python agent
+core, gateway and the Vite dev server on <http://localhost:3002>.
+`bun run dev:gateway` / `bun run dev:web` run one service at a time.
 
 Follow the commit style: `feat:`, `fix:`, `docs:`, `refactor:`, `test:`, `chore:`. See [AGENTS.md](AGENTS.md) for architecture notes.
 

@@ -47,8 +47,8 @@ Check whether it already exists. This repo has known duplication that should be 
 ## Commands
 
 ```bash
-bun run init          # setup wizard → ~/.podlet
-bun run start         # python + gateway + web
+bun run setup         # one-command native setup → ~/.podlet (deps, venv, link CLI, build web)
+bun run start         # python + gateway + web (dev supervisor)
 bun run dev:gateway
 bun run dev:web
 bun run typecheck     # tsc --noEmit in apps/gateway and apps/web
