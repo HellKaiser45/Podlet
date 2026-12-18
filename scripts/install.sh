@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # One-command installer for Podlet (Linux/macOS — on Windows use install.ps1).
 #
-#   curl -fsSL https://raw.githubusercontent.com/HellKaiser45/Podlet/dev/scripts/install.sh | bash
+#   curl -fsSL https://raw.githubusercontent.com/HellKaiser45/Podlet/main/scripts/install.sh | bash
 #
 # What it does:
 #   1. installs Bun if it is missing (https://bun.sh)
@@ -22,7 +22,7 @@
 #
 # Environment:
 #   PODLET_DIR     where to install (default: $HOME/Podlet)
-#   PODLET_BRANCH  branch to install (default: dev)
+#   PODLET_BRANCH  branch to install (default: main)
 #   PODLET_REPO    git URL          (default: https://github.com/HellKaiser45/Podlet.git)
 #
 # Extra arguments after `--` are passed to `bun run setup`, e.g.:
@@ -30,7 +30,7 @@
 set -euo pipefail
 
 REPO_URL="${PODLET_REPO:-https://github.com/HellKaiser45/Podlet.git}"
-BRANCH="${PODLET_BRANCH:-dev}"
+BRANCH="${PODLET_BRANCH:-main}"
 PODLET_DIR="${PODLET_DIR:-$HOME/Podlet}"
 TARBALL_URL="https://codeload.github.com/HellKaiser45/Podlet/tar.gz/refs/heads/$BRANCH"
 

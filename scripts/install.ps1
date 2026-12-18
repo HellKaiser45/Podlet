@@ -1,6 +1,6 @@
 # One-command installer for Podlet on Windows (PowerShell 5.1+).
 #
-#   irm https://raw.githubusercontent.com/HellKaiser45/Podlet/dev/scripts/install.ps1 | iex
+#   irm https://raw.githubusercontent.com/HellKaiser45/Podlet/main/scripts/install.ps1 | iex
 #
 # What it does:
 #   1. installs Bun if it is missing (https://bun.sh)
@@ -14,12 +14,12 @@
 #
 # Parameters (only when run as a saved script, e.g. .\install.ps1 -Branch main):
 #   -PodletDir  where to install the source (default: $HOME\Podlet)
-#   -Branch     branch to install           (default: dev)
+#   -Branch     branch to install           (default: main)
 #   -Repo       GitHub repo as owner/name   (default: HellKaiser45/Podlet)
 
 param(
   [string]$PodletDir = "$HOME\Podlet",
-  [string]$Branch = "dev",
+  [string]$Branch = "main",
   [string]$Repo = "HellKaiser45/Podlet"
 )
 

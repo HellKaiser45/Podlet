@@ -10,6 +10,7 @@ import { runsCommand } from './commands/runs.ts';
 import { agentsCommand } from './commands/agents.ts';
 import { skillsCommand } from './commands/skills.ts';
 import { EXIT_OK, EXIT_USAGE } from './exit.ts';
+import pkg from '../package.json';
 
 function stdout(text: string): void {
   process.stdout.write(text);
@@ -50,7 +51,7 @@ export async function main(argv: string[]): Promise<number> {
     return EXIT_OK;
   }
   if (first === '--version') {
-    stdout('podlet 0.1.0\n');
+    stdout(`podlet ${pkg.version}\n`);
     return EXIT_OK;
   }
   if (first === 'help') {
