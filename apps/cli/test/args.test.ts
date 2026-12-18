@@ -88,9 +88,9 @@ describe('parseArgv', () => {
 });
 
 describe('resolveApprovalMode', () => {
-  test('defaults to ask on a TTY and deny-all off a TTY', () => {
-    expect(resolveApprovalMode(undefined, true)).toEqual({ approvalMode: 'ask', interactive: true });
-    expect(resolveApprovalMode(undefined, false)).toEqual({ approvalMode: 'deny-all', interactive: false });
+  test('leaves approvalMode unset when the flag is absent (gateway config decides)', () => {
+    expect(resolveApprovalMode(undefined, true)).toEqual({ approvalMode: undefined, interactive: true });
+    expect(resolveApprovalMode(undefined, false)).toEqual({ approvalMode: undefined, interactive: false });
   });
 
   test('interactive is true only for ask on a TTY', () => {

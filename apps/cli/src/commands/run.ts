@@ -13,7 +13,7 @@ import {
 export interface RunCommandOptions {
   prompt: string;
   outputFormat: OutputFormat;
-  approvalMode: ApprovalMode;
+  approvalMode?: ApprovalMode;
   agentId?: string;
   sessionId?: string;
   continueLatest: boolean;
@@ -168,13 +168,14 @@ export async function runCommand(options: RunCommandOptions): Promise<number> {
 export function resolveApprovalMode(
   flag: string | undefined,
   isTTY: boolean,
-): { approvalMode: ApprovalMode; interactive: boolean } | { error: string } {
+): { approvalMode: ApprovalMode | undefined; interactive: boolean } | { error: string } {
   const valid: ApprovalMode[] = ['ask', 'auto-safe', 'auto-all', 'deny-all'];
   if (flag !== undefined && !valid.includes(flag as ApprovalMode)) {
     return { error: `Invalid --approval-mode: ${flag} (expected ask|auto-safe|auto-all|deny-all)` };
   }
-  const approvalMode = (flag as ApprovalMode | undefined) ?? (isTTY ? 'ask' : 'deny-all');
-  const interactive = approvalMode === 'ask' && isTTY;
+  // No flag: leave it unset so the gateway's configured mode is authoritative.
+  const approvalMode = flag as ApprovalMode | undefined;
+  const interactive = isTTY && (approvalMode === undefined || approvalMode === 'ask');
   return { approvalMode, interactive };
 }
 

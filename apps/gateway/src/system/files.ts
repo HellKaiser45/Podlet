@@ -26,7 +26,7 @@ export default async function createfilesystem(path: string) {
     configfiles.write(JSON.stringify({
       server: { port: 3000, host: "127.0.0.1", pythonPort: 8000, webPort: 3002 },
       database: { path: "podlet.db" },
-      features: { safemode: false }
+      features: { approvals: "auto-all" }
     }, null, 2))
   }
   if (!await modelsfiles.exists()) {
