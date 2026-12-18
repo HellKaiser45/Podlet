@@ -4,17 +4,81 @@
 
 # Podlet
 
-*Système modulaire d'orchestration d'agents IA — une application auto-hébergée pour orchestrer des agents spécialisés.*
+*Orchestration d'agents IA scriptable et utilisable en mode headless — un orchestrateur auto-hébergé pour agents spécialisés, avec un CLI d'abord et une interface web quand vous en avez besoin.*
 
 ![License](https://img.shields.io/badge/license-MIT-blue.svg)
+![Bun](https://img.shields.io/badge/runtime-Bun-black.svg)
+![CLI](https://img.shields.io/badge/CLI-podlet-informational.svg)
+
+---
+
+Podlet exécute des agents spécialisés — chacun avec son propre modèle, prompt,
+skills et serveurs MCP — sur un espace de travail isolé (sandboxé). Pilotez-le
+depuis un terminal avec le CLI `podlet`, depuis des scripts et de la CI, ou
+ouvrez l'interface web pour suivre une exécution et approuver les appels
+d'outils à la main. L'interface web est **optionnelle** : tout ce que fait l'UI
+passe par la même gateway, et par la même API HTTP `/v1` que celle utilisée par
+le CLI.
 
 ---
 
 ## Démarrage rapide
 
-*Deux façons de lancer Podlet — choisissez-en une.*
+*Trois façons de lancer Podlet — choisissez-en une.*
 
-### Docker (recommandé)
+### Headless / CLI
+
+**Prérequis :** [Bun](https://bun.sh), Python 3.12.
+
+```bash
+git clone https://github.com/HellKaiser45/Podlet.git
+cd Podlet
+bun install
+```
+
+Placez `podlet` sur votre `PATH` :
+
+```bash
+cd apps/cli && bun link
+```
+
+…ou exécutez-le directement depuis le dépôt, sans le lier :
+
+```bash
+bun run apps/cli/src/index.ts --help
+```
+
+Ajoutez au moins une clé de fournisseur dans `~/.podlet/.env` (créé au premier
+lancement — voir [Configuration](#configuration)) :
+
+```
+ANTHROPIC_API_KEY=sk-ant-...
+```
+
+Démarrez ensuite la gateway et lancez quelque chose :
+
+```bash
+podlet serve                        # gateway headless — sans interface web
+podlet run "résume README.md"       # exécution unique jusqu'à la fin
+```
+
+- `podlet serve` démarre uniquement la gateway (pas d'interface web).
+  `podlet --start-ui` (alias de `podlet serve --ui`) démarre la gateway et sert
+  aussi l'application web précompilée depuis `apps/web/dist`.
+- `podlet serve` écrit `~/.podlet/gateway.json` (`{pid, port, url}`) pour que
+  les commandes client puissent le retrouver.
+- **Les commandes client (`run`, `sessions`, `runs`, `agents`) démarrent
+  automatiquement une gateway headless si aucune n'est en cours.** La découverte
+  lit `~/.podlet/gateway.json`, vérifie la santé de l'URL, et — en cas d'échec —
+  lance un `podlet serve` headless détaché (logs dans
+  `~/.podlet/logs/gateway.log`) et attend, de façon bornée, qu'il réponde.
+  `podlet run "…"` fonctionne donc à froid.
+
+> [!NOTE]
+> `--start-ui` sert le bundle frontend *compilé*. Lancez `bun run build` au
+> préalable si `apps/web/dist` est absent ou obsolète.
+
+### Docker
 
 **Prérequis :** Docker et Docker Compose.
 
@@ -31,6 +95,13 @@ ANTHROPIC_API_KEY=sk-ant-...
 ```
 
 Ouvrez **<http://localhost:3000>**. *(Docker sert le frontend précompilé via le serveur gateway/Elysia — un seul processus, un seul port.)*
+
+Le même port expose l'API `/v1`, donc un CLI lancé ailleurs peut piloter une
+gateway conteneurisée avec `--remote` :
+
+```bash
+podlet run "résume README.md" --remote http://localhost:3000
+```
 
 ### ⚡ Depuis les sources
 
@@ -51,6 +122,198 @@ ANTHROPIC_API_KEY=sk-ant-...
 ```
 
 Ouvrez **<http://localhost:3002>**. *(Le mode source exécute un serveur de développement Vite séparé pour le frontend, d'où le port différent du 3000 de la gateway.)*
+
+---
+
+## CLI
+
+`podlet` est la porte d'entrée scriptable de la gateway : un client HTTP + SSE,
+et un lanceur pour le processus de la gateway lui-même.
+
+<p align="center">
+  <img src="docs/assets/cli-terminal.svg" width="820" alt="Session de terminal montrant la sortie de podlet run, podlet sessions list et podlet runs attach" />
+</p>
+
+### Référence des commandes
+
+| Commande | Objectif |
+|---|---|
+| `podlet serve [--ui] [--port N]` | Démarre la gateway au premier plan. `--ui` sert aussi l'application web compilée (`apps/web/dist`) ; `serve` seul est headless. Écrit `~/.podlet/gateway.json`. |
+| `podlet --start-ui` | Alias de `podlet serve --ui`. |
+| `podlet run [prompt] [-p PROMPT]` | Exécution unique jusqu'à la fin. |
+| `podlet sessions list [--json]` | Liste les sessions (id, état, date de création, aperçu). |
+| `podlet sessions show <id>` | Résumé lisible d'une session et de son historique. |
+| `podlet sessions export <id> [--out FILE]` | Export JSON complet de la session (stdout, ou écrit dans `FILE`). |
+| `podlet sessions prune --older-than DAYS` | Supprime les sessions plus anciennes que `DAYS` (409 refusé tant qu'une exécution est `working`/`blocked`). |
+| `podlet runs list [--session ID] [--json]` | Liste les exécutions. |
+| `podlet runs show <id> [--json]` | Affiche une exécution (statut + résultat). |
+| `podlet runs attach <id>` | Suit en direct les événements d'une exécution, lisible sur stderr ; demande les approbations sur un TTY. |
+| `podlet agents list [--json]` | Liste les agents configurés. |
+| `podlet --help`, `podlet help [cmd]`, `podlet <cmd> --help` | Aide. |
+
+### Options de `run`
+
+| Option | Signification |
+|---|---|
+| `--output-format text\|json\|stream-json` | Format de stdout. Par défaut `text`. |
+| `--approval-mode ask\|auto-safe\|auto-all\|deny-all` | Par défaut `ask` sur un TTY, `deny-all` hors TTY. L'exécution n'est créée avec `interactive: true` que si le mode est `ask` **et** que stdin + stdout/stderr sont un TTY. |
+| `--agent ID` | Identifiant d'agent (par défaut `default`). |
+| `--session ID` / `--resume ID` | Reprendre une session précise (alias). |
+| `--continue` | Reprendre la dernière session. Incompatible avec `--session`. |
+| `--timeout SECS` | Interrompt l'exécution et sort avec le code `4` après `SECS`. |
+| `--remote URL` | Parle à la gateway à `URL` au lieu de la découverte. Valable pour toutes les commandes client. |
+
+### Formats de sortie et discipline de stdout
+
+Pour `run` et `attach`, **stdout ne porte que les résultats/JSONL** ; tous les
+logs, la progression et les invites interactives vont sur **stderr**. Le CLI
+peut ainsi être inséré sans risque dans un pipeline.
+
+- `text` — n'affiche que la chaîne `result` finale du `CliResultRecord`.
+- `json` — affiche le JSON complet du `CliResultRecord` (avec saut de ligne
+  final) : `subtype`, `isError`, `result`, `stopReason`, `numTurns`, `usage`.
+- `stream-json` — affiche chaque `CliEvent` sur une ligne JSONL dès son arrivée
+  (sans ligne de résumé finale). Les événements incluent `run_started`,
+  `message_delta`, `tool_started`, `tool_finished`, `approval_requested`,
+  `approval_resolved`, `run_finished` et `error`, chacun portant un `seq`
+  monotone par exécution.
+- `attach` — événements lisibles sur stderr ; rien sur stdout.
+
+### Approbations : sécurité en mode non supervisé
+
+Les approbations ne bloquent jamais une exécution :
+
+- Le mode d'approbation par défaut est `ask` sur un TTY et `deny-all` hors TTY,
+  pour qu'une tâche cron ou une étape de CI n'attende jamais un humain absent.
+- Le mode `ask` n'est interactif que si stdin et stdout/stderr sont un TTY et que
+  l'exécution a été créée avec `interactive: true` ; sinon la demande est
+  refusée immédiatement au lieu de bloquer.
+- `auto-safe` autorise les outils en lecture seule / à faible risque et refuse
+  le reste ; `auto-all` autorise tout — à n'utiliser que si vous en acceptez le
+  risque ; `deny-all` refuse toutes les demandes d'approbation.
+
+### Sessions : lister, afficher, exporter, purger
+
+```bash
+podlet sessions list                      # id, état, date, aperçu
+podlet sessions show 0198f0c4-1f5a-7b3e-9d2c-0a1b2c3d4e5f
+podlet sessions export <id> --out session.json
+podlet sessions prune --older-than 30     # en jours ; 409 si une exécution tourne
+```
+
+Reprendre une session dans une invocation ultérieure :
+
+```bash
+podlet run "ajoute maintenant des tests" --continue           # dernière session
+podlet run "ajoute maintenant des tests" --resume <sessionId> # session précise
+```
+
+`--resume` est un alias de `--session` ; `--continue` choisit la dernière session
+et ne peut pas être combiné avec `--session`.
+
+### Suivi en direct
+
+```bash
+podlet runs list                       # exécutions récentes
+podlet runs list --session <sessionId>
+podlet runs show <runId>               # statut + résultat
+podlet runs show <runId> --json
+podlet runs attach <runId>             # suit les événements en direct ; prompts d'approbation sur un TTY
+```
+
+`run` et `attach` consomment `GET /v1/runs/:id/events?since=N` (SSE). Le client
+mémorise le `seq` le plus élevé reçu et, en cas de connexion interrompue, se
+reconnecte avec `?since=lastSeq` en utilisant des tentatives exponentielles
+bornées et en dédupliquant les événements rejoués.
+
+### Découverte de la gateway et démarrage automatique
+
+Les commandes client (`run`, `sessions`, `runs`, `agents`) résolvent la gateway
+dans cet ordre :
+
+1. `--remote URL`, s'il est fourni (vérifié par health-check, ne lance rien).
+2. Sinon, lire `~/.podlet/gateway.json` et vérifier la santé de l'URL.
+3. Si le fichier est absent ou l'URL impropre, lancer un `podlet serve` headless
+   détaché (sous-processus bun écrivant dans `~/.podlet/logs/gateway.log`) et
+   attendre, de façon bornée (~20 s), qu'il réponde.
+
+### Codes de sortie
+
+Partagés avec le contrat de la gateway (`apps/gateway/src/cli/exit-codes.ts`) :
+
+| Code | Signification |
+|---|---|
+| `0` | ok |
+| `1` | erreur générale |
+| `2` | erreur d'usage (commande/option inconnue, arguments invalides) |
+| `3` | refusé par la politique |
+| `4` | délai dépassé (`--timeout SECS`) |
+| `5` | interrompu |
+| `130` | SIGINT (le CLI envoie d'abord `POST /v1/runs/:id/interrupt`) |
+
+### Dans un pipeline
+
+Parce que stdout ne contient que le résultat et que le code de sortie est dérivé
+du résultat de l'exécution, `podlet` se compose comme n'importe quel outil Unix :
+
+```bash
+podlet run "résume CHANGELOG.md" \
+  --approval-mode deny-all \
+  --output-format json \
+  | jq -r '.result'
+
+# faire échouer la tâche si l'exécution est en erreur ou si le code de sortie est non nul
+podlet run "lance la suite de tests" --approval-mode auto-safe --output-format json \
+  | jq -e '.isError == false' > /dev/null
+```
+
+Lire un événement par ligne pendant le flux :
+
+```bash
+podlet run "refactorise le parseur" --output-format stream-json \
+  | jq -c 'select(.type == "tool_started") | .toolName'
+```
+
+> [!NOTE]
+> La documentation du paquet — toutes les options, le contrat d'événements et les
+> notes d'implémentation du client — se trouve dans
+> [`apps/cli/README.md`](apps/cli/README.md).
+
+---
+
+## Architecture
+
+<p align="center">
+  <img src="docs/assets/architecture.svg" width="820" alt="Architecture de Podlet : le CLI, l'interface web et les scripts parlent à la gateway Elysia via /v1 REST et SSE ; la gateway pilote l'agent core Python, qui exécute les outils dans un espace de travail isolé" />
+</p>
+
+Podlet, c'est deux processus et un seul propriétaire de l'état :
+
+- **Clients** — l'interface web (SolidJS), le CLI `podlet` et vos propres
+  scripts parlent tous à la même surface `/v1` REST + SSE. Aucun client ne
+  détient d'état.
+- **Gateway** (Bun + Elysia) est le **seul écrivain** de l'état. Elle expose
+  `/v1` pour les exécutions, décisions, interruptions, sessions et agents ;
+  diffuse les événements d'exécution en SSE avec curseur `?since=N` ; respecte
+  un `Idempotency-Key` à la création d'une exécution ; et porte la politique
+  d'approbation. Les exécutions et leurs `run_events` vivent en SQLite, ce qui
+  permet de rejouer, reprendre ou rattacher une exécution après une reconnexion.
+- **Agent core** (Python, LiteLLM) exécute la boucle de l'agent : prompts,
+  modèles, skills, serveurs MCP et délégation vers des sous-agents.
+- **Exécutions isolées** — chaque exécution dispose de ses dossiers `workspace/`
+  et `artifacts/`, et les commandes shell sont confinées par Landlock (voir
+  [Isolation et sécurité](#isolation-sandboxing-et-sécurité)).
+
+Comme l'UI et le CLI passent par la même gateway, les deux sont interchangeables
+en cours d'exécution. La barre supérieure de l'interface web dispose d'un bouton
+**Copy CLI** qui copie
+
+```bash
+podlet run --resume <sessionId>
+```
+
+une conversation démarrée dans le navigateur peut ainsi être poursuivie dans un
+terminal — et inversement.
 
 ---
 
@@ -197,6 +460,8 @@ Les agents sont des fichiers JSON dans `~/.podlet/agents/`, chargés au démarra
 - **`subAgents`** — une liste d'`agentId` auxquels cet agent peut déléguer. Chaque identifiant devient un outil `agent_<id>` appelable depuis le contexte de cet agent, selon la même règle de nommage que les agents de premier niveau.
 - **`web_search`** — `true` envoie `web_search_options: {}` dans l'appel LiteLLM de cet agent, ce qui active la recherche côté fournisseur (le `web_search` d'OpenAI, par exemple). Omis (ou `false`), le paramètre n'est pas envoyé du tout.
 
+Choisissez un agent depuis le CLI avec `podlet run "…" --agent <agentId>`, ou listez ceux qui sont configurés avec `podlet agents list`.
+
 ---
 
 ## Skills
@@ -209,20 +474,57 @@ Pour plus d'informations sur les skills, consultez [la documentation Claude](htt
 
 ## Supervision humaine (Human-in-the-Loop)
 
-Avec `features.safemode: true`, les appels d'outils destructeurs (suppression de fichiers, commandes shell) sont mis en pause et demandent une approbation dans l'interface avant leur exécution. Approuvez ou rejetez chaque demande ; rien ne s'exécute sans votre accord.
+Avec `features.safemode: true`, les appels d'outils destructeurs (suppression de fichiers, commandes shell) sont mis en pause et demandent une approbation avant leur exécution. Dans l'interface web, ils apparaissent sous forme de carte d'approbation ; dans le CLI, sous forme d'invite sur stderr, ou d'événement `approval_requested` sur le flux d'exécution (répondez depuis l'UI avec **Copy CLI**, ou depuis un autre terminal avec `podlet runs attach`).
+
+L'option `--approval-mode` du CLI décide de ce qui se passe quand personne ne répond :
+
+| Mode | Comportement |
+|---|---|
+| `ask` | Demande l'approbation. Interactif uniquement si stdin et stdout/stderr sont un TTY (par défaut sur un TTY). |
+| `auto-safe` | Autorise les outils en lecture seule / à faible risque ; refuse le reste. |
+| `auto-all` | Autorise tous les appels d'outils sans demander. |
+| `deny-all` | Refuse toutes les demandes d'approbation (par défaut hors TTY). |
+
+> [!IMPORTANT]
+> **Non supervisé = refus.** Sans client capable de répondre, une demande est
+> refusée plutôt que laissée en attente : une exécution lancée depuis cron, la CI
+> ou un pipe ne reste jamais bloquée à attendre un humain. Définissez le mode
+> explicitement si vous voulez un autre résultat.
 
 ---
 
 ## Système de fichiers virtuel
 
-Chaque exécution de conversation dispose de deux dossiers isolés (sandboxés) sous `~/.podlet/` :
+Chaque exécution de conversation dispose de deux dossiers isolés (sandboxés) sous `~/.podlet/runs/<runId>/` :
 
 | Dossier | Objectif | Accès |
 |---|---|---|
-| `workspace/<runId>/` | Vos fichiers importés | Lecture seule pour les agents |
-| `artifacts/<runId>/` | Fichiers générés par les agents | Accessible en écriture, sous-dossiers par agent |
+| `runs/<runId>/workspace/` | Vos fichiers importés | Lecture seule pour les agents |
+| `runs/<runId>/artifacts/` | Fichiers générés par les agents | Accessible en écriture, sous-dossiers par agent |
 
-Les agents ne peuvent rien modifier en dehors de ces racines ou du dossier des skills.
+Les agents ne peuvent rien modifier en dehors de ces racines ou du dossier `~/.podlet/skills/`.
+
+---
+
+## Isolation (Sandboxing) et sécurité
+
+Les commandes shell lancées par l'agent sont confinées par **Landlock**, un module de sécurité Linux appliqué par un petit processus auxiliaire éphémère qui `execvp` ensuite la commande réelle. La prison (jail) est **en écriture seule** :
+
+1. **Écritures :** le shell ne peut écrire que dans le dossier `artifacts/` de l'exécution. Le noyau (Landlock) bloque toute autre écriture, y compris `workspace/`, `skills/` et le reste du dossier d'exécution.
+2. **Lectures :** non confinées par le noyau. Le garde-fou des commandes (`shell_guard.ts`) rejette les tentatives évidentes avant l'exécution : `cd ..`, chemins absolus ou en `~` vers des fichiers hors du dossier d'exécution passés en arguments, vidages d'environnement, élévation de privilèges.
+3. **Pas de Landlock, pas de shell :** si le confinement des écritures ne peut pas être appliqué, la commande est refusée et ne s'exécute jamais sans confinement.
+4. **Fichiers temporaires et caches d'outils** (bun, npm, uv, pip, cargo, go) sont redirigés sous `artifacts/`, seul endroit inscriptible.
+5. **Il n'existe aucune configuration de sandbox.**
+
+Les clés d'API des fournisseurs vivent dans `~/.podlet/.env` et ne sont jamais chargées dans l'environnement du processus de la gateway ; elles sont injectées uniquement dans les appels LLM.
+
+**Vérifier la prison :** Landlock ne fonctionne pas sur macOS, la vérification se fait donc dans le conteneur. Compilez l'image, puis :
+
+```bash
+docker compose run --rm gateway bun run scripts/verify-jail.ts /app/workspace
+```
+
+Le script applique le jeu de règles de production à lui-même et teste des écritures dans `artifacts/` et en dehors, en affichant un tableau PASS/FAIL et en sortant avec un code non nul en cas d'écart. La compilation de l'image Docker n'est **pas encore vérifiée** — cette commande est le moyen de la vérifier ; rien dans ce dépôt n'a confirmé une exécution réussie de la prison dans une image compilée.
 
 ---
 
@@ -230,9 +532,12 @@ Les agents ne peuvent rien modifier en dehors de ces racines ou du dossier des s
 
 | Couche | Technologies |
 |---|---|
+| CLI | Bun ; client HTTP + SSE simple contre `/v1` |
 | Gateway | Bun, Elysia, Drizzle ORM + SQLite, MCP TypeScript SDK, Zod |
 | Agent Core | Python 3.12, FastAPI, litellm, uvicorn, python-dotenv |
 | Frontend | SolidJS, Vite |
+| Web → Gateway | Eden Treaty (`@elysiajs/eden`) sur l'export typé `App` — aucun client écrit à la main |
+| Runtime | Bun de bout en bout : `bun --bun vite` pour le web, images de base `oven/bun`, `bunx` pour les serveurs MCP |
 
 ---
 

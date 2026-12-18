@@ -1,0 +1,58 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="900" height="520" viewBox="0 0 900 520" role="img" aria-label="Podlet CLI terminal session">
+  <title>podlet — terminal</title>
+  <desc>A stylized terminal showing a Podlet CLI session: serve --ui, run, sessions list and runs show --json.</desc>
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#191411"/>
+      <stop offset="1" stop-color="#0B0908"/>
+    </linearGradient>
+    <radialGradient id="glow" cx="0.18" cy="0.02" r="0.85">
+      <stop offset="0" stop-color="#F2C56B" stop-opacity="0.13"/>
+      <stop offset="0.55" stop-color="#F2C56B" stop-opacity="0.03"/>
+      <stop offset="1" stop-color="#F2C56B" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="win" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#191411"/>
+      <stop offset="1" stop-color="#14100D"/>
+    </linearGradient>
+    <linearGradient id="bar" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#1E1915"/>
+      <stop offset="1" stop-color="#191411"/>
+    </linearGradient>
+  </defs>
+
+  <!-- canvas -->
+  <rect x="0" y="0" width="900" height="520" rx="18" fill="url(#bg)"/>
+  <rect x="0" y="0" width="900" height="520" rx="18" fill="url(#glow)"/>
+  <rect x="0.75" y="0.75" width="898.5" height="518.5" rx="17.5" fill="none" stroke="#2A2119" stroke-width="1.5"/>
+
+  <!-- window -->
+  <rect x="22" y="22" width="856" height="476" rx="14" fill="url(#win)" stroke="#3A2E22" stroke-width="1.5"/>
+
+  <!-- title bar -->
+  <path d="M22 36 a14 14 0 0 1 14 -14 h828 a14 14 0 0 1 14 14 v32 h-856 z" fill="url(#bar)"/>
+  <line x1="22" y1="68" x2="878" y2="68" stroke="#302620" stroke-width="1"/>
+  <circle cx="52" cy="45" r="6.5" fill="#D9694F" opacity="0.95"/>
+  <circle cx="74" cy="45" r="6.5" fill="#E0A94E" opacity="0.95"/>
+  <circle cx="96" cy="45" r="6.5" fill="#8FBF6E" opacity="0.95"/>
+  <text x="450" y="50" text-anchor="middle" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="12.5" letter-spacing="0.6" fill="#9C8C74">podlet — terminal</text>
+
+  <!-- session -->
+    <text y="90.0" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="13.0" xml:space="preserve"><tspan x="48.0" fill="#96C474" font-weight="600">$ </tspan><tspan x="63.7" fill="#F1E4C9">podlet serve --ui &amp;</tspan></text>
+    <text y="113.0" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="13.0" xml:space="preserve"><tspan x="63.7" fill="#97876F">[podlet] gateway listening at http://127.0.0.1:3000 (ui enabled)</tspan></text>
+    <text y="159.0" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="13.0" xml:space="preserve"><tspan x="48.0" fill="#96C474" font-weight="600">$ </tspan><tspan x="63.7" fill="#F1E4C9">podlet run "Summarize the README" --agent default --output-format text</tspan></text>
+    <text y="182.0" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="13.0" xml:space="preserve"><tspan x="63.7" fill="#97876F">run 0199c3a1-7f2e-7b3d-a61e-8f42d59c0b73 session 0199c3a1-7f2e-7b1a-9c33-2b1f0e5a7c41</tspan></text>
+    <text y="205.0" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="13.0" xml:space="preserve"><tspan x="63.7" fill="#97876F">[run] started (agent default)</tspan></text>
+    <text y="228.0" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="13.0" xml:space="preserve"><tspan x="63.7" fill="#97876F">[tool] read_file started (call_9f3a2c)</tspan></text>
+    <text y="251.0" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="13.0" xml:space="preserve"><tspan x="63.7" fill="#97876F">[tool] read_file finished</tspan></text>
+    <text y="274.0" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="13.0" xml:space="preserve"><tspan x="63.7" fill="#FFFCF0">Podlet runs specialized agents — each with its own model, prompt, skills</tspan></text>
+    <text y="297.0" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="13.0" xml:space="preserve"><tspan x="63.7" fill="#FFFCF0">and MCP servers — against a sandboxed workspace.</tspan></text>
+    <text y="343.0" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="13.0" xml:space="preserve"><tspan x="48.0" fill="#96C474" font-weight="600">$ </tspan><tspan x="63.7" fill="#F1E4C9">podlet sessions list</tspan></text>
+    <text y="366.0" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="13.0" xml:space="preserve"><tspan x="63.7" fill="#A8997F">0199c3a1-7f2e-7b1a-9c33-2b1f0e5a7c41  </tspan><tspan x="361.0" fill="#96C474">done  </tspan><tspan x="408.0" fill="#97876F">2025-06-11T09:34:07.812Z  </tspan><tspan x="611.5" fill="#A8997F">Summarize the README</tspan></text>
+    <text y="389.0" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="13.0" xml:space="preserve"><tspan x="63.7" fill="#A8997F">0199c3a1-8b04-7d52-a7e1-6c9d40b2f118  </tspan><tspan x="361.0" fill="#D9A85C">working  </tspan><tspan x="431.5" fill="#97876F">2025-06-11T09:41:52.190Z  </tspan><tspan x="634.9" fill="#A8997F">List files in artifacts</tspan></text>
+    <text y="412.0" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="13.0" xml:space="preserve"><tspan x="48.0" fill="#96C474" font-weight="600">$ </tspan><tspan x="63.7" fill="#F1E4C9">podlet runs show 0199c3a1-7f2e-7b3d-a61e-8f42d59c0b73 --json</tspan></text>
+    <text y="435.0" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="13.0" xml:space="preserve"><tspan x="63.7" fill="#6E6152">{</tspan></text>
+    <text y="458.0" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="13.0" xml:space="preserve"><tspan x="79.3" fill="#D9A85C">"runId": </tspan><tspan x="149.7" fill="#A9C98A">"0199c3a1-7f2e-7b3d-a61e-8f42d59c0b73",</tspan></text>
+    <text y="481.0" font-family="ui-monospace, SFMono-Regular, Menlo, Consolas, monospace" font-size="13.0" xml:space="preserve"><tspan x="79.3" fill="#D9A85C">"state": </tspan><tspan x="149.7" fill="#A9C98A">"done",</tspan><tspan x="204.5" fill="#6E6152">  …</tspan></text>
+</svg>

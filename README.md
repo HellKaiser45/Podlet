@@ -4,17 +4,78 @@
 
 # Podlet
 
-*Modular AI Agent Orchestration System — a self-hosted app for orchestrating specialized agents.*
+*Scriptable, headless-capable AI agent orchestration — a self-hosted orchestrator for specialized agents, with a CLI first and a web UI when you want one.*
 
 ![License](https://img.shields.io/badge/license-MIT-blue.svg)
+![Bun](https://img.shields.io/badge/runtime-Bun-black.svg)
+![CLI](https://img.shields.io/badge/CLI-podlet-informational.svg)
+
+---
+
+Podlet runs specialized agents — each with its own model, prompt, skills and MCP
+servers — against a sandboxed workspace. Drive it from a terminal with the
+`podlet` CLI, from scripts and CI, or open the web UI when you want to watch a
+run and approve tool calls by hand. The web UI is **optional**: everything the
+UI does goes through the same gateway, and the same `/v1` HTTP API the CLI uses.
 
 ---
 
 ## Quick Start
 
-*Two ways to run Podlet — pick one.*
+*Three ways to run Podlet — pick one.*
 
-### Docker (recommended)
+### Headless / CLI
+
+**Prerequisites:** [Bun](https://bun.sh), Python 3.12.
+
+```bash
+git clone https://github.com/HellKaiser45/Podlet.git
+cd Podlet
+bun install
+```
+
+Put `podlet` on your `PATH`:
+
+```bash
+cd apps/cli && bun link
+```
+
+…or run it straight from the repo without linking:
+
+```bash
+bun run apps/cli/src/index.ts --help
+```
+
+Add at least one provider key to `~/.podlet/.env` (created on first run — see
+[Configuration](#configuration)):
+
+```
+ANTHROPIC_API_KEY=sk-ant-...
+```
+
+Then start the gateway and run something:
+
+```bash
+podlet serve                        # headless gateway — no web UI
+podlet run "summarise README.md"    # one-shot run to completion
+```
+
+- `podlet serve` boots the gateway only (no web UI). `podlet --start-ui` (alias
+  of `podlet serve --ui`) boots the gateway and also serves the prebuilt web app
+  from `apps/web/dist`.
+- `podlet serve` writes `~/.podlet/gateway.json` (`{pid, port, url}`) so client
+  commands can find it.
+- **Client commands (`run`, `sessions`, `runs`, `agents`) auto-spawn a headless
+  gateway if none is running.** Discovery reads `~/.podlet/gateway.json`,
+  health-checks the URL, and — if that fails — spawns a detached headless
+  `podlet serve` (logs to `~/.podlet/logs/gateway.log`) and waits, bounded, for
+  it to answer. So `podlet run "…"` works from a cold start.
+
+> [!NOTE]
+> `--start-ui` serves the *built* frontend bundle. Run `bun run build` first if
+> `apps/web/dist` is missing or stale.
+
+### Docker
 
 **Prerequisites:** Docker and Docker Compose.
 
@@ -24,13 +85,22 @@ cd Podlet
 docker compose up -d
 ```
 
-Add at least one provider key to `~/.podlet/.env` (created on first run — see [Configuration](#env)):
+Add at least one provider key to `~/.podlet/.env` (created on first run — see
+[Configuration](#configuration)):
 
 ```
 ANTHROPIC_API_KEY=sk-ant-...
 ```
 
-Open **<http://localhost:3000>**. *(Docker serves the prebuilt frontend through the gateway/Elysia server — one process, one port.)*
+Open **<http://localhost:3000>**. *(Docker serves the prebuilt frontend through
+the gateway/Elysia server — one process, one port.)*
+
+The same port exposes the `/v1` API, so a CLI running elsewhere can drive a
+containerised gateway with `--remote`:
+
+```bash
+podlet run "summarise README.md" --remote http://localhost:3000
+```
 
 ### ⚡ From source
 
@@ -44,13 +114,202 @@ bun run init      # one-time setup (seeds ~/.podlet)
 bun run start     # starts all three services
 ```
 
-Add at least one provider key to `~/.podlet/.env` (see [Configuration](#env)):
+Add at least one provider key to `~/.podlet/.env` (see
+[Configuration](#configuration)):
 
 ```
 ANTHROPIC_API_KEY=sk-ant-...
 ```
 
-Open **<http://localhost:3002>**. *(Source mode runs a separate Vite dev server for the frontend, hence the different port from the gateway's 3000.)*
+Open **<http://localhost:3002>**. *(Source mode runs a separate Vite dev server
+for the frontend, hence the different port from the gateway's 3000.)*
+
+---
+
+## CLI
+
+`podlet` is the scriptable front door to the gateway: an HTTP + SSE client, plus
+a launcher for the gateway process itself.
+
+<p align="center">
+  <img src="docs/assets/cli-terminal.svg" width="820" alt="Terminal session showing podlet run, podlet sessions list and podlet runs attach output" />
+</p>
+
+### Command reference
+
+| Command | Purpose |
+|---|---|
+| `podlet serve [--ui] [--port N]` | Boot the gateway in the foreground. `--ui` also serves the built web app (`apps/web/dist`); plain `serve` is headless. Writes `~/.podlet/gateway.json`. |
+| `podlet --start-ui` | Alias for `podlet serve --ui`. |
+| `podlet run [prompt] [-p PROMPT]` | One-shot run to completion. |
+| `podlet sessions list [--json]` | List sessions (id, state, created, preview). |
+| `podlet sessions show <id>` | Human summary of a session and its history. |
+| `podlet sessions export <id> [--out FILE]` | Full session export JSON (stdout, or written to `FILE`). |
+| `podlet sessions prune --older-than DAYS` | Delete sessions older than `DAYS` (409 refused while a run is working/blocked). |
+| `podlet runs list [--session ID] [--json]` | List runs. |
+| `podlet runs show <id> [--json]` | Show one run (status + result). |
+| `podlet runs attach <id>` | Live-tail a run's events, human-readable on stderr; prompts for approvals on a TTY. |
+| `podlet agents list [--json]` | List configured agents. |
+| `podlet --help`, `podlet help [cmd]`, `podlet <cmd> --help` | Usage. |
+
+### `run` flags
+
+| Flag | Meaning |
+|---|---|
+| `--output-format text\|json\|stream-json` | stdout format. Default `text`. |
+| `--approval-mode ask\|auto-safe\|auto-all\|deny-all` | Default `ask` on a TTY, `deny-all` off a TTY. The run is created `interactive: true` only when the mode is `ask` **and** stdin + stdout/stderr are a TTY. |
+| `--agent ID` | Agent id (default `default`). |
+| `--session ID` / `--resume ID` | Continue a specific session (aliases). |
+| `--continue` | Continue the latest session. Cannot be combined with `--session`. |
+| `--timeout SECS` | Interrupt the run and exit `4` after `SECS`. |
+| `--remote URL` | Talk to a gateway at `URL` instead of discovery. Works on all client commands. |
+
+### Output formats and stdout discipline
+
+For `run` and `attach`, **stdout carries only results/JSONL**; all logs,
+progress and interactive prompts go to **stderr**. That makes `podlet` safe to
+drop into a pipeline.
+
+- `text` — prints only the final `result` string from the `CliResultRecord`.
+- `json` — prints the full `CliResultRecord` JSON (with trailing newline):
+  `subtype`, `isError`, `result`, `stopReason`, `numTurns`, `usage`.
+- `stream-json` — prints each `CliEvent` as one JSONL line as it arrives (no
+  final summary line). Events include `run_started`, `message_delta`,
+  `tool_started`, `tool_finished`, `approval_requested`, `approval_resolved`,
+  `run_finished` and `error`, each stamped with a monotonic per-run `seq`.
+- `attach` — human-readable event lines on stderr; nothing on stdout.
+
+### Approvals: unattended safety
+
+Approvals never hang a run:
+
+- The default approval mode is `ask` on a TTY and `deny-all` off a TTY, so a
+  cron job or CI step never waits on a human that isn't there.
+- `ask` mode is only interactive when stdin and stdout/stderr are a TTY and
+  the run was created `interactive: true`; otherwise the request is denied
+  immediately rather than blocking.
+- `auto-safe` allows read-only/low-risk tools and denies the rest; `auto-all`
+  allows everything — use it only where you accept the risk; `deny-all` refuses
+  every approval request.
+
+### Sessions: list, show, export, prune
+
+```bash
+podlet sessions list                      # id, state, created, preview
+podlet sessions show 0198f0c4-1f5a-7b3e-9d2c-0a1b2c3d4e5f
+podlet sessions export <id> --out session.json
+podlet sessions prune --older-than 30     # days; 409 if a run is working/blocked
+```
+
+Continue a session in a follow-up invocation:
+
+```bash
+podlet run "now add tests" --continue           # latest session
+podlet run "now add tests" --resume <sessionId>  # a specific session
+```
+
+`--resume` is an alias of `--session`; `--continue` picks the latest session
+and cannot be combined with `--session`.
+
+### Live attach
+
+```bash
+podlet runs list                       # recent runs
+podlet runs list --session <sessionId>
+podlet runs show <runId>               # status + result
+podlet runs show <runId> --json
+podlet runs attach <runId>             # tail events live; prompts for approvals on a TTY
+```
+
+`run` and `attach` consume `GET /v1/runs/:id/events?since=N` (SSE). The client
+tracks the highest `seq` it has seen and, on a dropped connection, reconnects
+with `?since=lastSeq` using bounded exponential retries, deduping replayed
+events.
+
+### Gateway discovery and auto-start
+
+Client commands (`run`, `sessions`, `runs`, `agents`) resolve a gateway in this
+order:
+
+1. `--remote URL`, if given (health-checked, never spawns anything).
+2. Otherwise read `~/.podlet/gateway.json` and health-check the URL.
+3. If it is absent or unhealthy, spawn a detached headless `podlet serve` (a bun
+   subprocess logging to `~/.podlet/logs/gateway.log`) and wait, bounded (~20s),
+   for it to answer.
+
+### Exit codes
+
+Shared with the gateway contract (`apps/gateway/src/cli/exit-codes.ts`):
+
+| Code | Meaning |
+|---|---|
+| `0` | ok |
+| `1` | general error |
+| `2` | usage error (unknown command/flag, bad arguments) |
+| `3` | denied by policy |
+| `4` | timeout (`--timeout SECS`) |
+| `5` | interrupted |
+| `130` | SIGINT (the CLI sends `POST /v1/runs/:id/interrupt` first) |
+
+### In a pipeline
+
+Because stdout is results-only and the exit code is derived from the run's
+result record, `podlet` composes like any other Unix tool:
+
+```bash
+podlet run "summarise CHANGELOG.md" \
+  --approval-mode deny-all \
+  --output-format json \
+  | jq -r '.result'
+
+# fail the job on an error run or a non-zero exit
+podlet run "run the test suite" --approval-mode auto-safe --output-format json \
+  | jq -e '.isError == false' > /dev/null
+```
+
+Read one event per line as the run streams:
+
+```bash
+podlet run "refactor the parser" --output-format stream-json \
+  | jq -c 'select(.type == "tool_started") | .toolName'
+```
+
+> [!NOTE]
+> Package-level docs — every flag, the event contract and the client
+> implementation notes — live in [`apps/cli/README.md`](apps/cli/README.md).
+
+---
+
+## Architecture
+
+<p align="center">
+  <img src="docs/assets/architecture.svg" width="820" alt="Podlet architecture: CLI, web UI and scripts talk to the Elysia gateway over /v1 REST and SSE; the gateway drives the Python agent core, which runs tools in a sandboxed workspace" />
+</p>
+
+Podlet is two processes and one state owner:
+
+- **Clients** — the web UI (SolidJS), the `podlet` CLI, and your own scripts all
+  speak the same `/v1` REST + SSE surface. Nothing client-side holds state.
+- **Gateway** (Bun + Elysia) is the **single writer** of state. It exposes
+  `/v1` runs, decisions, interrupts, sessions and agents; streams run events
+  over SSE with `?since=N` cursors; honours an `Idempotency-Key` on run
+  creation; and owns the approval policy. Runs and their `run_events` live in
+  SQLite, so a run can be replayed, resumed or attached to after a reconnect.
+- **Agent core** (Python, LiteLLM) executes the agent loop: prompts, models,
+  skills, MCP servers and sub-agent delegation.
+- **Sandboxed runs** — every run gets a per-run `workspace/` and `artifacts/`
+  directory, and shell commands are confined by Landlock (see
+  [Sandboxing & Security](#sandboxing--security)).
+
+Because the UI and the CLI go through the same gateway, the two are
+interchangeable mid-run. The web topbar has a **Copy CLI** button that copies
+
+```bash
+podlet run --resume <sessionId>
+```
+
+so a conversation you started in the browser can be continued in a terminal —
+or the other way around.
 
 ---
 
@@ -197,6 +456,8 @@ Agents are JSON files in `~/.podlet/agents/`, loaded at gateway start.
 - **`subAgents`** — a list of `agentId`s this agent may delegate to. Each id becomes an `agent_<id>` tool callable from within that agent's context, subject to the same naming rule as top-level agents.
 - **`web_search`** — `true` sends `web_search_options: {}` on this agent's LiteLLM call, which turns on provider-side search (OpenAI's `web_search`, for example). Leave it out (or `false`) and the parameter is not sent at all.
 
+Select an agent from the CLI with `podlet run "…" --agent <agentId>`, or list what's configured with `podlet agents list`.
+
 ---
 
 ## Skills
@@ -209,7 +470,22 @@ For more information on skills, visit [the Claude docs](https://platform.claude.
 
 ## Human-in-the-Loop
 
-With `features.safemode: true`, destructive tool calls (file deletion, shell commands) pause and request approval in the UI before executing. Approve or reject each request; nothing runs without you.
+With `features.safemode: true`, destructive tool calls (file deletion, shell commands) pause and request approval before executing. In the web UI they surface as an approval card; in the CLI they surface as a prompt on stderr, or as an `approval_requested` event on the run stream (answer from the UI with **Copy CLI**, or from another terminal with `podlet runs attach`).
+
+The CLI's `--approval-mode` decides what happens when nothing answers:
+
+| Mode | Behavior |
+|---|---|
+| `ask` | Prompt for approval. Only interactive when stdin and stdout/stderr are a TTY (default on a TTY). |
+| `auto-safe` | Allow read-only/low-risk tools; deny the rest. |
+| `auto-all` | Allow every tool call without asking. |
+| `deny-all` | Deny every approval request (default off a TTY). |
+
+> [!IMPORTANT]
+> **Unattended = deny.** With no answer-capable client, a request is denied
+> rather than left pending, so a run started from cron, CI or a pipe never
+> hangs waiting for a human. Set the mode explicitly if you want a different
+> outcome.
 
 ---
 
@@ -252,6 +528,7 @@ The script applies the production ruleset to itself and probes writes inside `ar
 
 | Layer | Stack |
 |---|---|
+| CLI | Bun; plain HTTP + SSE client against `/v1` |
 | Gateway | Bun, Elysia, Drizzle ORM + SQLite, MCP TypeScript SDK, Zod |
 | Agent Core | Python 3.12, FastAPI, litellm, uvicorn, python-dotenv |
 | Frontend | SolidJS, Vite |
