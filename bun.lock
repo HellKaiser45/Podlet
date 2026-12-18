@@ -12,6 +12,20 @@
         "typescript": "^6.0.3",
       },
     },
+    "apps/cli": {
+      "name": "@podlet/cli",
+      "version": "0.1.0",
+      "bin": {
+        "podlet": "./src/index.ts",
+      },
+      "dependencies": {
+        "@podlet/config": "workspace:*",
+        "@podlet/types": "workspace:*",
+      },
+      "devDependencies": {
+        "@types/bun": "^1.3.8",
+      },
+    },
     "apps/gateway": {
       "name": "@podlet/gateway",
       "version": "1.0.50",
@@ -234,6 +248,8 @@
     "@nothing-but/utils": ["@nothing-but/utils@0.17.0", "", {}, "sha512-TuCHcHLOqDL0SnaAxACfuRHBNRgNJcNn9X0GiH5H3YSDBVquCr3qEIG3FOQAuMyZCbu9w8nk2CHhOsn7IvhIwQ=="],
 
     "@podlet/api-client": ["@podlet/api-client@workspace:packages/api-client"],
+
+    "@podlet/cli": ["@podlet/cli@workspace:apps/cli"],
 
     "@podlet/config": ["@podlet/config@workspace:packages/config"],
 

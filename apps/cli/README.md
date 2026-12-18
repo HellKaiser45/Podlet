@@ -1,0 +1,84 @@
+# @podlet/cli (`podlet`)
+
+CLI client for the Podlet gateway. The gateway is the single writer of state;
+this package is an HTTP/SSE client plus a launcher for the gateway process.
+
+## Commands
+
+| Command | Purpose |
+|---|---|
+| `podlet serve [--ui] [--port N]` | Boot the gateway in the foreground. `--ui` also serves the built web app (`apps/web/dist`); plain `serve` is headless. Writes `~/.podlet/gateway.json` (`{pid, port, url}`). |
+| `podlet --start-ui` | Alias for `podlet serve --ui`. |
+| `podlet run [prompt] [-p PROMPT]` | One-shot run to completion. |
+| `podlet sessions list [--json]` | List sessions (id, state, created, preview). |
+| `podlet sessions show <id>` | Human summary of a session and its history. |
+| `podlet sessions export <id> [--out FILE]` | Full session export JSON (stdout, or written to FILE). |
+| `podlet sessions prune --older-than DAYS` | Delete sessions older than DAYS (409 refused while a run is working/blocked). |
+| `podlet runs list [--session ID] [--json]` | List runs. |
+| `podlet runs show <id> [--json]` | Show one run (status + result). |
+| `podlet runs attach <id>` | Live-tail a run's events, human-readable on stderr; prompts for approvals on a TTY. |
+| `podlet agents list [--json]` | List configured agents. |
+| `podlet --help`, `podlet help [cmd]`, `podlet <cmd> --help` | Usage. |
+
+### `run` flags
+
+- `--output-format text|json|stream-json` (default `text`)
+- `--approval-mode ask|auto-safe|auto-all|deny-all` — default `ask` on a TTY, `deny-all` off a TTY.
+  The run is created `interactive: true` only when the mode is `ask` **and** stdin + stdout/stderr are a TTY.
+- `--agent ID` — agent id (default `default`).
+- `--session ID` / `--resume ID` — continue a specific session (aliases).
+- `--continue` — continue the latest session (`GET /v1/sessions`); cannot be combined with `--session`.
+- `--timeout SECS` — interrupt the run and exit 4 after SECS.
+- `--remote URL` — talk to a gateway at URL instead of discovery (works on all client commands).
+
+## Output formats and stdout discipline
+
+For `run` and `attach`, **stdout carries only results/JSONL**; all logs, progress
+and interactive prompts go to **stderr**.
+
+- `text`: prints only the final `result` string from the `CliResultRecord`.
+- `json`: prints the full `CliResultRecord` JSON (with trailing newline).
+- `stream-json`: prints each `CliEvent` as one JSONL line as it arrives (no final summary line).
+- `attach`: human-readable event lines on stderr; nothing on stdout.
+
+## Gateway discovery and auto-start
+
+Client commands (`run`, `sessions`, `runs`, `agents`):
+
+1. `--remote URL` if given (health-checked, no spawn).
+2. Otherwise read `~/.podlet/gateway.json` and health-check the URL.
+3. If absent or unhealthy, spawn a detached headless `podlet serve` (bun
+   subprocess, logs to `~/.podlet/logs/gateway.log`) and wait, bounded
+   (~20s), for it to answer.
+
+## Event streaming and reconnect
+
+`run`/`attach` consume `GET /v1/runs/:id/events?since=N` (SSE). The client
+tracks the highest `seq` seen; on a dropped connection it reconnects with
+`?since=lastSeq` (deduping replayed events) using bounded exponential retries.
+Non-TTY approval requests (and `ask` off a TTY) are denied immediately — the
+CLI never hangs unattended.
+
+## Exit codes
+
+Shared with the gateway contract (`apps/gateway/src/cli/exit-codes.ts`):
+
+| Code | Meaning |
+|---|---|
+| 0 | ok |
+| 1 | general error |
+| 2 | usage error (unknown command/flag, bad arguments) |
+| 3 | denied by policy |
+| 4 | timeout |
+| 5 | interrupted |
+| 130 | SIGINT (CLI sends `POST /v1/runs/:id/interrupt` first) |
+
+Exit code for `run` is derived from `exitCodeForResult(run_finished.result)`.
+
+## Development
+
+```bash
+bun apps/cli/src/index.ts --help
+bun test apps/cli
+cd apps/cli && bunx tsc --noEmit --types bun
+```
