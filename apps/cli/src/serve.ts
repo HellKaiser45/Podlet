@@ -3,12 +3,15 @@ import { mkdir } from 'node:fs/promises';
 import { existsSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { writeDiscovery, removeDiscovery } from './discovery.ts';
+import { openBrowser } from './open-browser.ts';
 
 export interface ServeOptions {
   ui: boolean;
   port?: number;
   /** Do not supervise the local Python agent core (when it runs elsewhere). */
   noCore?: boolean;
+  /** Open the web UI in the browser once it is listening (default: true when ui is on). */
+  open?: boolean;
 }
 
 interface AgentCoreHandle {
@@ -125,6 +128,10 @@ export async function serveCommand(options: ServeOptions): Promise<never> {
   process.stderr.write(
     `[podlet] gateway listening at ${url}${options.ui ? ' (ui enabled)' : ''}\n`,
   );
+  if (options.ui) {
+    process.stderr.write(`UI: ${url}\n`);
+    if (options.open !== false) openBrowser(url);
+  }
 
   const shutdown = async () => {
     core?.kill();

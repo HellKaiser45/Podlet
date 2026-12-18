@@ -1,8 +1,10 @@
 export const MAIN_HELP = `podlet — CLI for the Podlet gateway
 
 Usage:
-  podlet serve [--ui] [--port N]      Boot the gateway + Python agent core
-  podlet --start-ui                   Alias for "serve --ui" (gateway + core + web UI)
+  podlet serve [--ui] [--port N] [--no-open]
+                                      Boot the gateway + Python agent core
+  podlet --start-ui [--no-open]       Alias for "serve --ui" (gateway + core + web UI;
+                                      opens the browser unless --no-open)
   podlet run [prompt] [-p PROMPT]     Run one prompt to completion
   podlet sessions list [--json]       List sessions
   podlet sessions show <id>           Show a session summary
@@ -12,6 +14,9 @@ Usage:
   podlet runs show <id> [--json]
   podlet runs attach <id>             Tail a run's events live
   podlet agents list [--json]         List configured agents
+  podlet skills list [--json]         List installed skills (~/.podlet/skills)
+  podlet skills add <source> [--skill NAME] [--list] [--force] [--json]
+                                      Install skills from a local dir/file or GitHub
   podlet help [command]               Show help
 
 Run options:
@@ -41,9 +46,10 @@ export const SERVE_HELP = `Usage: podlet serve [--ui] [--port N]
 Boot the gateway in the foreground and write ~/.podlet/gateway.json.
 Also starts the Python agent core (uvicorn) unless one already answers on
 its port, so every run works without a second terminal.
-  --ui       Also serve the built web app (apps/web/dist)
+  --ui       Also serve the built web app (apps/web/dist) and open it
   --port N   Override the configured gateway port
   --no-core  Do not start the Python agent core (it runs elsewhere)
+  --no-open  Do not open the browser automatically
 `;
 
 export const RUN_HELP = `Usage: podlet run [prompt] [-p PROMPT] [options]
@@ -78,6 +84,24 @@ export const AGENTS_HELP = `Usage: podlet agents list [--json]
   --remote URL   Gateway URL override
 `;
 
+export const SKILLS_HELP = `Usage:
+  podlet skills list [--json]
+  podlet skills add <source> [--skill NAME] [--list] [--force] [--json]
+
+Sources:
+  <dir>              Local directory containing SKILL.md, <name>/SKILL.md,
+                     skills/*/SKILL.md, or .claude/skills/*/SKILL.md
+  <path>/SKILL.md    Local skill file
+  owner/repo         GitHub shorthand (main, falling back to master)
+  https://github.com/owner/repo[/tree/<ref>/<subdir>]
+
+Options:
+  --skill NAME   Install only the skill(s) matching NAME (simple * wildcard ok)
+  --list         List candidate skills without installing
+  --force        Overwrite an already installed skill
+  --json         Machine-readable output
+`;
+
 export function helpFor(command: string | undefined): string {
   switch (command) {
     case 'serve':
@@ -90,6 +114,8 @@ export function helpFor(command: string | undefined): string {
       return RUNS_HELP;
     case 'agents':
       return AGENTS_HELP;
+    case 'skills':
+      return SKILLS_HELP;
     default:
       return MAIN_HELP;
   }

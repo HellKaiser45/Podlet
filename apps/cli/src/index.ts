@@ -1,6 +1,6 @@
 #!/usr/bin/env bun
 import { boolFlag, parseArgv, stringFlag, type FlagSpecs, type ParsedArgs } from './args.ts';
-import { AGENTS_HELP, helpFor, MAIN_HELP, RUN_HELP, RUNS_HELP, SESSIONS_HELP, SERVE_HELP } from './help.ts';
+import { AGENTS_HELP, helpFor, MAIN_HELP, RUN_HELP, RUNS_HELP, SESSIONS_HELP, SERVE_HELP, SKILLS_HELP } from './help.ts';
 import { isOutputFormat } from './output.ts';
 import { isInteractiveTTY } from './interactive.ts';
 import { serveCommand } from './serve.ts';
@@ -8,6 +8,7 @@ import { resolveApprovalMode, runCommand } from './commands/run.ts';
 import { sessionsCommand } from './commands/sessions.ts';
 import { runsCommand } from './commands/runs.ts';
 import { agentsCommand } from './commands/agents.ts';
+import { skillsCommand } from './commands/skills.ts';
 import { EXIT_OK, EXIT_USAGE } from './exit.ts';
 
 function stdout(text: string): void {
@@ -72,6 +73,8 @@ export async function main(argv: string[]): Promise<number> {
       return runRuns(argv.slice(1));
     case 'agents':
       return runAgents(argv.slice(1));
+    case 'skills':
+      return runSkills(argv.slice(1));
     default:
       if (first.startsWith('-')) return usageError(`Unknown option: ${first}`);
       return usageError(`Unknown command: ${first}`);
@@ -84,6 +87,7 @@ async function runServe(argv: string[]): Promise<number> {
     ui: { type: 'boolean' },
     port: { type: 'string' },
     'no-core': { type: 'boolean' },
+    'no-open': { type: 'boolean' },
   };
   const parsed = parseOrUsage(argv, specs);
   if (typeof parsed === 'number') return parsed;
@@ -102,7 +106,13 @@ async function runServe(argv: string[]): Promise<number> {
       return usageError(`Invalid --port: ${portRaw}`);
     }
   }
-  await serveCommand({ ui: boolFlag(parsed, 'ui'), port, noCore: boolFlag(parsed, 'no-core') });
+  const ui = boolFlag(parsed, 'ui');
+  await serveCommand({
+    ui,
+    port,
+    noCore: boolFlag(parsed, 'no-core'),
+    open: ui && !boolFlag(parsed, 'no-open'),
+  });
   return EXIT_OK;
 }
 
@@ -250,6 +260,36 @@ async function runAgents(argv: string[]): Promise<number> {
   return agentsCommand(sub, parsed.positionals, {
     json: boolFlag(parsed, 'json'),
     remote: stringFlag(parsed, 'remote'),
+  });
+}
+
+async function runSkills(argv: string[]): Promise<number> {
+  const sub = argv[0];
+  if (!sub || sub === '--help' || sub === '-h') {
+    stdout(SKILLS_HELP);
+    return sub ? EXIT_OK : EXIT_USAGE;
+  }
+  const specs: FlagSpecs = {
+    ...commonSpecs,
+    json: { type: 'boolean' },
+    skill: { type: 'string' },
+    list: { type: 'boolean' },
+    force: { type: 'boolean' },
+  };
+  const parsed = parseOrUsage(argv.slice(1), specs);
+  if (typeof parsed === 'number') return parsed;
+  if (boolFlag(parsed, 'help')) {
+    stdout(SKILLS_HELP);
+    return EXIT_OK;
+  }
+  if (!['list', 'add'].includes(sub)) {
+    return usageError(`Unknown skills subcommand: ${sub}`);
+  }
+  return skillsCommand(sub, parsed.positionals, {
+    json: boolFlag(parsed, 'json'),
+    skill: stringFlag(parsed, 'skill'),
+    list: boolFlag(parsed, 'list'),
+    force: boolFlag(parsed, 'force'),
   });
 }
 
