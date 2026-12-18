@@ -23,10 +23,21 @@ UI does goes through the same gateway, and the same `/v1` HTTP API the CLI uses.
 ## See it in action
 
 <p align="center">
-  <img src="docs/demo/podlet-ui.gif" width="820" alt="Podlet web UI — type a prompt, watch the reply stream in, then copy the CLI command to resume the run in the terminal (illustrated preview)" />
+  <img src="docs/demo/podlet-ui.gif" width="820" alt="Podlet web UI — open a chat, type a prompt, watch the reply stream in live" />
 </p>
 
-<p align="center"><em>Web UI (<code>podlet --start-ui</code>) — illustrated preview of the interface served by the gateway.</em></p>
+<p align="center"><em>Web UI (<code>podlet --start-ui</code>) — a real session recorded from the app: type a prompt, send it, and watch the reply stream in with the agent's activity panel underneath.</em></p>
+
+<table align="center">
+  <tr>
+    <td><img src="docs/screenshots/ui-roster.png" alt="Podlet web UI — the agent roster" /></td>
+    <td><img src="docs/screenshots/ui-chat.png" alt="Podlet web UI — a finished exchange with the reply and the Agent Activity panel" /></td>
+  </tr>
+  <tr>
+    <td align="center"><em>Agent roster — each agent with its model, skills and MCP servers.</em></td>
+    <td align="center"><em>A finished exchange — the reply, the agent's activity, and the same composer for the next turn.</em></td>
+  </tr>
+</table>
 
 <p align="center">
   <img src="docs/demo/podlet-cli.gif" width="820" alt="podlet CLI — serve --ui, run a prompt, then sessions list, runs list and runs show --json" />

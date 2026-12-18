@@ -25,10 +25,21 @@ le CLI.
 ## Voir en action
 
 <p align="center">
-  <img src="docs/demo/podlet-ui.gif" width="820" alt="Interface web Podlet — saisissez un prompt, la réponse s'affiche en streaming, puis copiez la commande CLI pour reprendre la même exécution dans le terminal (aperçu illustré)" />
+  <img src="docs/demo/podlet-ui.gif" width="820" alt="Interface web Podlet — ouvrez une conversation, saisissez un prompt et regardez la réponse arriver en streaming" />
 </p>
 
-<p align="center"><em>Interface web (<code>podlet --start-ui</code>) — aperçu illustré de l'interface servie par la gateway.</em></p>
+<p align="center"><em>Interface web (<code>podlet --start-ui</code>) — une vraie session enregistrée depuis l'application : saisissez un prompt, envoyez-le et la réponse s'affiche en streaming, avec le panneau d'activité de l'agent en dessous.</em></p>
+
+<table align="center">
+  <tr>
+    <td><img src="docs/screenshots/ui-roster.png" alt="Interface web Podlet — le roster d'agents" /></td>
+    <td><img src="docs/screenshots/ui-chat.png" alt="Interface web Podlet — un échange terminé avec la réponse et le panneau Agent Activity" /></td>
+  </tr>
+  <tr>
+    <td align="center"><em>Roster d'agents — chaque agent avec son modèle, ses skills et ses serveurs MCP.</em></td>
+    <td align="center"><em>Un échange terminé — la réponse, l'activité de l'agent et le même champ de saisie pour le tour suivant.</em></td>
+  </tr>
+</table>
 
 <p align="center">
   <img src="docs/demo/podlet-cli.gif" width="820" alt="CLI podlet — serve --ui, exécution d'un prompt, puis sessions list, runs list et runs show --json" />
