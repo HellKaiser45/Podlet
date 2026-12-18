@@ -22,6 +22,22 @@ le CLI.
 
 ---
 
+## Voir en action
+
+<p align="center">
+  <img src="docs/demo/podlet-ui.gif" width="820" alt="Interface web Podlet — saisissez un prompt, la réponse s'affiche en streaming, puis copiez la commande CLI pour reprendre la même exécution dans le terminal (aperçu illustré)" />
+</p>
+
+<p align="center"><em>Interface web (<code>podlet --start-ui</code>) — aperçu illustré de l'interface servie par la gateway.</em></p>
+
+<p align="center">
+  <img src="docs/demo/podlet-cli.gif" width="820" alt="CLI podlet — serve --ui, exécution d'un prompt, puis sessions list, runs list et runs show --json" />
+</p>
+
+<p align="center"><em>CLI <code>podlet</code> — une session capturée : <code>run</code>, <code>sessions list</code>, <code>runs list</code>, <code>runs show --json</code>.</em></p>
+
+---
+
 ## Démarrage rapide
 
 ### Une commande (natif)
