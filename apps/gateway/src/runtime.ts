@@ -16,6 +16,7 @@ import { AgentEventStream } from "./stream_handler";
 import { HilManager } from "./hil/hil-manager";
 import { HistoryCRUDClient } from "./db/db_history_client";
 import { RunsStore } from "./cli/runs-store";
+import { EventStore } from "./cli/event-store";
 import PromptsManager from "./system/prompts";
 import { makeTreeRemovable } from "./system/sandbox";
 import { killAllShellChildren } from "./tools/core/core_tools";
@@ -80,6 +81,7 @@ export default class AppContainer {
   agentToolsManager: AgentToolManager;
   historyManager: HistoryCRUDClient;
   runsStore: RunsStore;
+  eventStore: EventStore;
   eventManager: Record<string, AgentEventStream> = {}
   /** Fan-out for run-status transitions; the SSE route subscribes to it. */
   readonly runStatusBus = new RunStatusBus()
@@ -91,6 +93,7 @@ export default class AppContainer {
     this.frameCRUD = new FrameCRUDClient(db)
     this.historyManager = new HistoryCRUDClient(db)
     this.runsStore = new RunsStore(db)
+    this.eventStore = new EventStore(db)
     this.hillManager = new HilManager(appconfig.safemode)
     this.mcpManager = new MCPManager(appconfig.podletDir)
     this.modelManager = new ModelsManager(appconfig.podletDir)

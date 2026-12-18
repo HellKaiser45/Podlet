@@ -5,8 +5,9 @@ import { AgentStackFrame, RunAgentInput, UserDecision, ExecutionContext, AgentSt
 import { randomUUIDv7 } from "bun";
 import { VirtualFileSystem } from "./system/sandbox";
 import { modelCapabilities } from "./system/capabilities";
-import type { CliResultRecord } from "@podlet/types";
+import type { CliResultRecord, RunStatus } from "@podlet/types";
 import { isTerminalRunState } from "./cli/runs-store";
+import { safeAppendEvent } from "./cli/event-store";
 
 
 function detectnewleaf(input: AgentStackFrame): boolean {
@@ -125,13 +126,33 @@ export class AgentOrchestrator {
     if (res.status === 'suspended') {
       if (record.state !== 'blocked') {
         await store.transitionRun(record.runId, 'blocked', { waitingFor: 'permission' })
+        for (const approval of res.pending_approvals.filter(ap => ap.approval_status.approval === 'pending')) {
+          await safeAppendEvent(this.appContainer.eventStore, record.runId, 'approval_requested', {
+            toolCallId: approval.tool_call.id,
+            toolName: (approval.tool_call as { function?: { name?: string } }).function?.name,
+            description: approval.description,
+          })
+        }
       }
       return
     }
 
     const terminalState = cancelled ? 'stopped' : res.status === 'completed' ? 'done' : 'failed'
     const result = this.buildResultRecord(res, terminalState)
+    if (terminalState === 'failed') {
+      await safeAppendEvent(this.appContainer.eventStore, record.runId, 'error', {
+        message: result.result ?? 'Run failed',
+        code: result.subtype,
+      })
+    }
     await store.transitionRun(record.runId, terminalState, { result, numTurns: result.numTurns })
+
+    const status: RunStatus = terminalState === 'done'
+      ? { state: 'done', result }
+      : terminalState === 'stopped'
+        ? { state: 'stopped', result }
+        : { state: 'failed', error: result.result ?? undefined, result }
+    await safeAppendEvent(this.appContainer.eventStore, record.runId, 'run_finished', { status, result })
   }
 
   /** The result record written when a run reaches a terminal state. */
@@ -167,6 +188,14 @@ export class AgentOrchestrator {
     }
   }
 
+  /** Emit run_started for a freshly created run record. */
+  private async emitRunStarted(input: RunAgentInput, runId: string, sessionId: string): Promise<void> {
+    await safeAppendEvent(this.appContainer.eventStore, runId, 'run_started', {
+      agentId: input.agentId,
+      sessionId,
+    })
+  }
+
   /** Create the run row for a fresh execution, or resume the blocked one. */
   private async ensureRunRecord(input: RunAgentInput): Promise<string | null> {
     const store = this.appContainer.runsStore
@@ -177,6 +206,7 @@ export class AgentOrchestrator {
     if (input.runRecordId) {
       const existing = await store.getRun(input.runRecordId)
       if (existing) {
+        await this.emitRunStarted(input, existing.runId, existing.sessionId)
         return existing.runId
       }
     }
@@ -197,6 +227,7 @@ export class AgentOrchestrator {
       agentId: input.agentId,
       source: input.source ?? (input.headless ? 'cli' : 'ui'),
     })
+    await this.emitRunStarted(input, runId, sessionId)
     return runId
   }
 
@@ -258,10 +289,17 @@ export class AgentOrchestrator {
 
     const getPausedFrames = await this.appContainer.frameCRUD.getByStatus(input.runId, "suspended");
     for (const frame of getPausedFrames) {
-      this.applyDecisionToFrame(frame, input.decision);
+      const resolved = this.applyDecisionToFrame(frame, input.decision);
       await this.appContainer.frameCRUD.update(frame.frame_id, {
         pending_approvals: frame.pending_approvals
       });
+      for (const entry of resolved) {
+        await safeAppendEvent(this.appContainer.eventStore, input.runRecordId, 'approval_resolved', {
+          toolCallId: entry.toolCallId,
+          decision: entry.decision,
+          source: 'ui',
+        });
+      }
     }
     const res = await this.restartLeaves(input);
     return res
@@ -319,10 +357,11 @@ export class AgentOrchestrator {
   private applyDecisionToFrame(
     frame: AgentStackFrame,
     decisions: Record<string, UserDecision>
-  ) {
+  ): { toolCallId: string; decision: 'approved' | 'rejected' }[] {
     /** No reference to the parameters of the class but we mutate directly the object
       * provided in parameter 
     */
+    const resolved: { toolCallId: string; decision: 'approved' | 'rejected' }[] = [];
     for (const approval of frame.pending_approvals) {
       const decision = decisions[approval.tool_call.id]
       if (decision) {
@@ -330,7 +369,12 @@ export class AgentOrchestrator {
         if (approval.approval_status.approval === 'rejected') {
           approval.approval_status.feedback = decision.feedback;
         }
+        resolved.push({
+          toolCallId: approval.tool_call.id,
+          decision: approval.approval_status.approval,
+        });
       }
     }
+    return resolved;
   }
 }

@@ -1,4 +1,4 @@
-import { sqliteTable, text, integer, uniqueIndex } from "drizzle-orm/sqlite-core";
+import { sqliteTable, text, integer, uniqueIndex, primaryKey } from "drizzle-orm/sqlite-core";
 import type { LiteLLMMessage, PendingApproval } from '../types';
 import type { CliResultRecord, RunSource, RunState, WaitingFor } from '@podlet/types';
 
@@ -38,6 +38,16 @@ export const runs = sqliteTable('runs', {
   source: text('source').$type<RunSource>().notNull(),
 }, (table) => [
   uniqueIndex('runs_idempotency_key_idx').on(table.idempotencyKey),
+]);
+
+export const runEvents = sqliteTable('run_events', {
+  runId: text('run_id').notNull(),
+  seq: integer('seq').notNull(),
+  type: text('type').notNull(),
+  payloadJson: text('payload_json').notNull(),
+  createdAt: integer('created_at', { mode: 'timestamp' }).$defaultFn(() => new Date()).notNull(),
+}, (table) => [
+  primaryKey({ columns: [table.runId, table.seq] }),
 ]);
 
 

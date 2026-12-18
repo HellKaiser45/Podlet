@@ -15,8 +15,10 @@ import promptsRoutes from './api-routes/prompts-routes';
 import resourcesRoutes from './api-routes/resources-routes';
 import cors from '@elysiajs/cors';
 import { VirtualFileSystem } from './system/sandbox';
+import { cliRoutes } from './cli/routes';
+import { safeAppendEvent } from './cli/event-store';
 import { mkdir } from 'node:fs/promises';
-import { join } from 'path';
+import { join, resolve } from 'path';
 
 /**
  * Transport idle timeout (seconds) for the HTTP server. Bun caps this at 255
@@ -190,11 +192,13 @@ export function chatRoutes(container: AppContainer) {
         } catch (err) {
           // The rejection carries no terminal event of its own, unlike the loop's
           // own error path, so push one before finishing.
+          const message = err instanceof Error ? err.message : 'Unknown orchestration error';
           stream.push({
             AgentId: body.agentId,
             type: EventType.RUN_ERROR,
-            message: err instanceof Error ? err.message : 'Unknown orchestration error',
+            message,
           })
+          await safeAppendEvent(container.eventStore, (input as { runRecordId?: string }).runRecordId, 'error', { message });
           await finishAndEmit(container, body.runId, stream, stream.signal.aborted ? 'cancelled' : 'error')
         } finally {
           // A suspended run keeps its entry: it will be resumed, not restarted.
@@ -379,15 +383,21 @@ export function chatRoutes(container: AppContainer) {
     })
 }
 
-export async function createServer(container: AppContainer) {
+export async function createServer(container: AppContainer, options: { serveUi?: boolean } = {}) {
   const corsOrigin = container.initConfig.corsOrigin;
 
-  // Check if static frontend files exist
-  let staticFrontend = false;
+  // Existing container layout is /app/frontend/dist. The monorepo build lives
+  // at apps/web/dist and is only mounted when the caller opts in (podlet --ui).
+  let staticDir: string | null = null;
   try {
     const stat = await Bun.file('/app/frontend/dist/index.html').stat();
-    staticFrontend = !!stat;
+    if (stat) staticDir = '/app/frontend/dist';
   } catch { }
+  if (!staticDir && options.serveUi) {
+    const candidate = resolve(import.meta.dir, '../../web/dist');
+    if (await Bun.file(join(candidate, 'index.html')).exists()) staticDir = candidate;
+  }
+  const staticFrontend = staticDir !== null;
 
   const api = new Elysia({ prefix: '/api' })
     .onRequest(({ request, set }) => {
@@ -416,18 +426,21 @@ export async function createServer(container: AppContainer) {
     .use(skillsRoutes(container))
     .use(transcribeRoutes(container));
 
+  const v1 = cliRoutes(container);
+
   if (staticFrontend) {
     return new Elysia()
       .use(api)
+      .use(v1)
       .get('/*', async ({ params }) => {
         const path = params['*'];
         // Serve real static assets (files with extensions)
         if (path && path.includes('.')) {
-          const file = Bun.file(`/app/frontend/dist/${path}`);
+          const file = Bun.file(`${staticDir}/${path}`);
           if (await file.exists()) return file;
         }
         // SPA fallback: serve index.html for all routes
-        return new Response(Bun.file('/app/frontend/dist/index.html'), {
+        return new Response(Bun.file(`${staticDir}/index.html`), {
           headers: { 'Content-Type': 'text/html' }
         });
       })
@@ -438,12 +451,15 @@ export async function createServer(container: AppContainer) {
       });
   }
 
-  return api.listen({
-    port: container.initConfig.port,
-    hostname: container.initConfig.host,
-    // Keep long-lived SSE streams from being cut by Bun's ~10s default.
-    idleTimeout: STREAM_IDLE_TIMEOUT_S,
-  });
+  return new Elysia()
+    .use(api)
+    .use(v1)
+    .listen({
+      port: container.initConfig.port,
+      hostname: container.initConfig.host,
+      // Keep long-lived SSE streams from being cut by Bun's ~10s default.
+      idleTimeout: STREAM_IDLE_TIMEOUT_S,
+    });
 }
 
 export async function cleanup(container: AppContainer) {

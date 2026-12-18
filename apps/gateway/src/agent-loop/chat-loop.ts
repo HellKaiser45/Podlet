@@ -7,6 +7,8 @@ import { EventType } from "@ag-ui/core";
 import { randomUUIDv7 } from "bun";
 import { VirtualFileSystem } from "../system/sandbox";
 import { runGeneration } from "./generation-runner";
+import { safeAppendEvent, type CliEventPayload } from "../cli/event-store";
+import type { CliEvent } from "@podlet/types";
 
 /** The single wording of a user-initiated stop, shared by every path below. */
 const CANCELLED_MESSAGE = 'Run cancelled by the user';
@@ -29,6 +31,14 @@ export class AgentChatLoop {
       return;
     }
     stream.push(event);
+  }
+
+  /**
+   * Emit a durable CliEvent for the run record. A no-op when the orchestrator
+   * did not attach a run record id, and never throws.
+   */
+  private async emitCli<T extends CliEvent['type']>(type: T, payload: CliEventPayload<T>): Promise<void> {
+    await safeAppendEvent(this.appContainer.eventStore, this.context.input.runRecordId, type, payload);
   }
 
   /**
@@ -286,6 +296,9 @@ export class AgentChatLoop {
           role: 'assistant',
           delta: chunk.delta.content ?? undefined
         })
+        if (typeof chunk.delta.content === 'string' && chunk.delta.content.length > 0) {
+          await this.emitCli('message_delta', { messageId, delta: chunk.delta.content });
+        }
         accu.constructMessage(chunk.delta)
 
         switch (chunk.finish_reason) {
@@ -440,6 +453,12 @@ export class AgentChatLoop {
         toolCallName: call.function?.name,
       });
 
+      await this.emitCli('tool_started', {
+        toolCallId: call.id,
+        toolName: call.function?.name,
+        args: call.function?.arguments,
+      });
+
       try {
         const args = JSON.parse(call.function.arguments);
 
@@ -493,7 +512,7 @@ export class AgentChatLoop {
 
         tool_promises.push(
           toolPromise.then(
-            (result) => {
+            async (result) => {
               const content = typeof result.content === "string"
                 ? result.content
                 : JSON.stringify(result.content);
@@ -507,6 +526,13 @@ export class AgentChatLoop {
                 content,
               });
 
+              await this.emitCli('tool_finished', {
+                toolCallId: call.id,
+                toolName: call.function?.name,
+                content,
+                isError: false,
+              });
+
               return result;
             },
             // A rejection of a normal tool must become a tool result exactly
@@ -515,7 +541,7 @@ export class AgentChatLoop {
             // `role:'tool'` entry makes the next LLM call die with
             // AI_MissingToolResultsError. Only a suspension is rethrown -- the
             // `Promise.allSettled` below reads it to enter AWAITING_APPROVAL.
-            (reason: unknown) => {
+            async (reason: unknown) => {
               if (reason instanceof AgentToolSuspended) throw reason;
 
               const error = reason instanceof Error ? reason : new Error(String(reason));
@@ -528,6 +554,13 @@ export class AgentChatLoop {
                 toolCallId: call.id,
                 role: "tool",
                 content: errorContent,
+              });
+
+              await this.emitCli('tool_finished', {
+                toolCallId: call.id,
+                toolName: call.function?.name,
+                content: errorContent,
+                isError: true,
               });
 
               return {
@@ -549,6 +582,13 @@ export class AgentChatLoop {
           toolCallId: call.id,
           role: "tool",
           content: errorContent,
+        });
+
+        await this.emitCli('tool_finished', {
+          toolCallId: call.id,
+          toolName: call.function?.name,
+          content: errorContent,
+          isError: true,
         });
 
         tool_promises.push(Promise.resolve({
@@ -661,6 +701,11 @@ export class AgentChatLoop {
             error: "Rejected by user",
             feedback: approval.approval_status.feedback,
           }),
+        });
+        await this.emitCli('approval_resolved', {
+          toolCallId: approval.tool_call.id,
+          decision: 'denied',
+          source: 'policy',
         });
       }
 
