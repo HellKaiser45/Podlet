@@ -20,6 +20,22 @@ UI does goes through the same gateway, and the same `/v1` HTTP API the CLI uses.
 
 ---
 
+## See it in action
+
+<p align="center">
+  <img src="docs/demo/podlet-ui.gif" width="820" alt="Podlet web UI — type a prompt, watch the reply stream in, then copy the CLI command to resume the run in the terminal (illustrated preview)" />
+</p>
+
+<p align="center"><em>Web UI (<code>podlet --start-ui</code>) — illustrated preview of the interface served by the gateway.</em></p>
+
+<p align="center">
+  <img src="docs/demo/podlet-cli.gif" width="820" alt="podlet CLI — serve --ui, run a prompt, then sessions list, runs list and runs show --json" />
+</p>
+
+<p align="center"><em><code>podlet</code> CLI — a captured session: <code>run</code>, <code>sessions list</code>, <code>runs list</code>, <code>runs show --json</code>.</em></p>
+
+---
+
 ## Quick Start
 
 ### One command (native)
