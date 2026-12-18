@@ -5,6 +5,8 @@ import { AgentStackFrame, RunAgentInput, UserDecision, ExecutionContext, AgentSt
 import { randomUUIDv7 } from "bun";
 import { VirtualFileSystem } from "./system/sandbox";
 import { modelCapabilities } from "./system/capabilities";
+import type { CliResultRecord } from "@podlet/types";
+import { isTerminalRunState } from "./cli/runs-store";
 
 
 function detectnewleaf(input: AgentStackFrame): boolean {
@@ -56,7 +58,7 @@ export class AgentOrchestrator {
     }
   }
 
-  async EndingEventHandler(input: RunAgentInput, res: AgentStackFrame) {
+  async EndingEventHandler(input: RunAgentInput, res: AgentStackFrame, runId?: string | null) {
     const cancelled = this.appContainer.eventManager[input.runId]?.signal.aborted === true;
     const conversationHistory = res.history.filter(m => {
       if (m.role === 'user') return true
@@ -104,9 +106,104 @@ export class AgentOrchestrator {
     // reloads while the run awaits approval must find it in history. The
     // resumed turn replaces the history with the complete one when it ends.
     await this.appContainer.historyManager.update(input.runId, conversationHistory)
+
+    await this.recordRunOutcome(input, res, runId, cancelled)
   }
+
+  /** Persist the run's state transition after a turn settles. */
+  private async recordRunOutcome(
+    input: RunAgentInput,
+    res: AgentStackFrame,
+    runId: string | null | undefined,
+    cancelled: boolean,
+  ): Promise<void> {
+    const store = this.appContainer.runsStore
+    if (!store) return
+    const record = runId ? await store.getRun(runId) : await store.latestRunForSession(input.runId)
+    if (!record || isTerminalRunState(record.state)) return
+
+    if (res.status === 'suspended') {
+      if (record.state !== 'blocked') {
+        await store.transitionRun(record.runId, 'blocked', { waitingFor: 'permission' })
+      }
+      return
+    }
+
+    const terminalState = cancelled ? 'stopped' : res.status === 'completed' ? 'done' : 'failed'
+    const result = this.buildResultRecord(res, terminalState)
+    await store.transitionRun(record.runId, terminalState, { result, numTurns: result.numTurns })
+  }
+
+  /** The result record written when a run reaches a terminal state. */
+  private buildResultRecord(
+    res: AgentStackFrame,
+    state: 'done' | 'failed' | 'stopped',
+  ): CliResultRecord {
+    const assistantMessages = res.history.filter((m) => m.role === 'assistant')
+    const lastAssistant = assistantMessages[assistantMessages.length - 1]
+    let resultText: string | null = null
+    if (lastAssistant) {
+      const content = (lastAssistant as { content?: unknown }).content
+      if (typeof content === 'string') {
+        resultText = content
+      } else if (Array.isArray(content)) {
+        const text = content
+          .filter((part): part is { type: string; text?: string } =>
+            !!part && typeof part === 'object' && (part as { type?: unknown }).type === 'text')
+          .map((part) => part.text ?? '')
+          .filter((value) => value.length > 0)
+          .join('\n')
+        resultText = text.length > 0 ? text : null
+      }
+    }
+
+    return {
+      subtype: state === 'done' ? 'success' : state === 'stopped' ? 'error_cancelled' : 'error_during_execution',
+      isError: state === 'failed',
+      result: resultText,
+      stopReason: state === 'done' ? 'end_turn' : state === 'stopped' ? 'cancelled' : 'error',
+      numTurns: assistantMessages.length,
+      usage: {},
+    }
+  }
+
+  /** Create the run row for a fresh execution, or resume the blocked one. */
+  private async ensureRunRecord(input: RunAgentInput): Promise<string | null> {
+    const store = this.appContainer.runsStore
+    if (!store) return null
+
+    // A caller that already created the row (POST /v1/runs) hands us its id:
+    // use it as-is and announce the run.
+    if (input.runRecordId) {
+      const existing = await store.getRun(input.runRecordId)
+      if (existing) {
+        return existing.runId
+      }
+    }
+
+    // Existing history is keyed by the conversation id, which is the runId the
+    // UI sends on every turn; each execution gets its own `runs` row.
+    const sessionId = input.runId
+    const latest = await store.latestRunForSession(sessionId)
+    if (latest && latest.state === 'blocked') {
+      await store.transitionRun(latest.runId, 'working')
+      return latest.runId
+    }
+
+    const runId = randomUUIDv7()
+    await store.createRun({
+      runId,
+      sessionId,
+      agentId: input.agentId,
+      source: input.source ?? (input.headless ? 'cli' : 'ui'),
+    })
+    return runId
+  }
+
   /** Main entry point to sort and route depending if we are resuming or not */
   async executeAgent(input: RunAgentInput) {
+    const runId = await this.ensureRunRecord(input)
+    if (runId) input.runRecordId = runId
 
     this.appContainer.eventManager[input.runId].push({
       AgentId: input.agentId,
@@ -124,7 +221,7 @@ export class AgentOrchestrator {
     } else {
       output_frame = await this.startNewExecution(input)
     }
-    await this.EndingEventHandler(input, output_frame)
+    await this.EndingEventHandler(input, output_frame, runId)
     return output_frame
   }
 

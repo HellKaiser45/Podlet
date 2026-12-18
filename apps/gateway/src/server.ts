@@ -126,6 +126,10 @@ export function chatRoutes(container: AppContainer) {
         agentId: body.agentId,
         decision: body.decision,
         generation: body.generation,
+        headless: body.headless,
+        approvalMode: body.approvalMode,
+        source: body.source,
+        canClientAnswer: body.canClientAnswer,
       } satisfies RunAgentInput
 
       // Synchronous from here to the status transition: no await may separate
