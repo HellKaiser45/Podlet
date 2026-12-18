@@ -94,7 +94,7 @@ export default class AppContainer {
     this.historyManager = new HistoryCRUDClient(db)
     this.runsStore = new RunsStore(db)
     this.eventStore = new EventStore(db)
-    this.hillManager = new HilManager(appconfig.safemode)
+    this.hillManager = new HilManager(appconfig.approvals)
     this.mcpManager = new MCPManager(appconfig.podletDir)
     this.modelManager = new ModelsManager(appconfig.podletDir)
     this.skillManager = new SkillsManager(appconfig.podletDir)

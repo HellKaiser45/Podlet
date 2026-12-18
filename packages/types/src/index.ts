@@ -43,6 +43,8 @@ export interface ConfigFile {
     path?: string;
   };
   features?: {
+    approvals?: ApprovalMode | string;
+    /** Legacy boolean; still read for backward compatibility. */
     safemode?: boolean;
     vision?: {
       enabled?: boolean;
@@ -93,7 +95,7 @@ export interface AppConfig {
   webPort: number;
   dbPath: string;
   corsOrigin: string;
-  safemode: boolean;
+  approvals: ApprovalMode;
   vision: VisionSettings;
 }
 

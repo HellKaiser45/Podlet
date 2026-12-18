@@ -13,6 +13,7 @@ import filesRoutes, { filesLimitsRoutes } from './api-routes/files-routes';
 import { skillsRoutes } from "./api-routes/skills-routes";
 import promptsRoutes from './api-routes/prompts-routes';
 import resourcesRoutes from './api-routes/resources-routes';
+import configRoutes from './api-routes/config-routes';
 import cors from '@elysiajs/cors';
 import { VirtualFileSystem } from './system/sandbox';
 import { cliRoutes } from './cli/routes';
@@ -129,7 +130,7 @@ export function chatRoutes(container: AppContainer) {
         decision: body.decision,
         generation: body.generation,
         headless: body.headless,
-        approvalMode: body.approvalMode,
+        approvalMode: body.approvalMode ?? container.initConfig.approvals,
         source: body.source,
         canClientAnswer: body.canClientAnswer,
       } satisfies RunAgentInput
@@ -424,6 +425,7 @@ export async function createServer(container: AppContainer, options: { serveUi?:
     .use(filesRoutes(container))
     .use(filesLimitsRoutes())
     .use(skillsRoutes(container))
+    .use(configRoutes(container))
     .use(transcribeRoutes(container));
 
   const v1 = cliRoutes(container);

@@ -225,7 +225,7 @@ export function cliRoutes(container: AppContainer) {
         message: { role: 'user', content: body.prompt },
         agentId,
         headless: !interactive,
-        approvalMode: body.approvalMode,
+        approvalMode: body.approvalMode ?? container.initConfig.approvals,
         source,
         canClientAnswer: interactive,
         runRecordId: runId,
