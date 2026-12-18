@@ -240,15 +240,6 @@ class AgentConstructor:
             content = json.dumps(content, sort_keys=True, default=str)
         return hashlib.sha256(content.encode("utf-8")).hexdigest()[:32]
 
-    def _is_opencode(self) -> bool:
-        """OpenCode Go routes via an OpenAI-compatible provider (LiteLLM has
-        no native 'opencode' prefix), so detect it by provider name OR by
-        base_url pointing at opencode.ai."""
-        cfg = self.parameters.config
-        if cfg.provider == "opencode":
-            return True
-        return bool(cfg.base_url and "opencode.ai" in cfg.base_url)
-
     def _strip_image_parts(self, messages: list[dict]) -> list[dict]:
         """Return a copy of ``messages`` with image payloads removed.
 
@@ -328,9 +319,8 @@ class AgentConstructor:
 
         NOTE: ``drop_params=True`` only strips unsupported *top-level* params;
         it does NOT remove ``cache_control`` fields once litellm has injected
-        them into message payloads. Strict upstream gateways (e.g. OpenCode)
-        hard-reject those fields, so ``run_streaming`` only enables injection
-        for providers that accept it (see the OpenCode guard there).
+        them into message payloads, so providers that strictly validate
+        request bodies may reject them.
         """
         points: list[dict] = [
             {"location": "message", "role": "system"},
@@ -366,17 +356,9 @@ class AgentConstructor:
             # LiteLLM response-cache layer
             "caching": True,
             "cache_key": self._build_cache_key(messages),
+            # Provider-level prompt-cache annotations (Anthropic / OpenAI).
+            "cache_control_injection_points": self._build_cache_control_injection_points(messages),
         }
-
-        # Provider-level prompt-cache annotations (Anthropic / OpenAI).
-        # NOT for OpenCode Go: its upstream gateway strictly validates the
-        # request body and hard-rejects the injected ``cache_control`` fields
-        # (drop_params cannot help here -- the fields are already embedded in
-        # the message payloads by the time drop_params runs).
-        if not self._is_opencode():
-            completion_kwargs["cache_control_injection_points"] = (
-                self._build_cache_control_injection_points(messages)
-            )
 
         # Optional extras ----------------------------------------------------
         if self.parameters.tools:
@@ -387,14 +369,7 @@ class AgentConstructor:
             completion_kwargs["api_base"] = cfg.base_url
         if cfg.temperature is not None:
             completion_kwargs["temperature"] = cfg.temperature
-        # OpenCode Go: its upstream gateway rejects native reasoning-control
-        # params with a 400 ("native reasoning control reasoning_effort is
-        # not allowed") -- the reasoning budget is managed server-side by
-        # OpenCode. Since the endpoint is served to litellm as a generic
-        # openai-compatible provider, litellm considers reasoning_effort a
-        # valid OpenAI param and forwards it (drop_params cannot help), so
-        # the guard must live here.
-        if cfg.reasoning_effort is not None and not self._is_opencode():
+        if cfg.reasoning_effort is not None:
             completion_kwargs["reasoning_effort"] = cfg.reasoning_effort
         if cfg.api_key_name:
             api_key = _resolve_api_key(cfg.api_key_name)
@@ -402,23 +377,12 @@ class AgentConstructor:
                 completion_kwargs["api_key"] = api_key
 
         # Provider identification headers -----------------------------------
-        extra_headers: dict[str, str] = {}
         if cfg.provider == "openrouter":
             # App attribution per OpenRouter specs
-            extra_headers.update({
+            completion_kwargs["extra_headers"] = {
                 "HTTP-Referer": "https://github.com/HellKaiser45/Podlet",
                 "X-OpenRouter-Title": "Podlet",
-            })
-        if self._is_opencode():
-            # OpenCode subscription compatibility: identify as this app
-            # (not a generic SDK) and send a stable per-conversation session
-            # id so routing/prompt caching can be optimized.
-            extra_headers.update({
-                "User-Agent": "Podlet/1.0",
-                "x-opencode-session": f"ses_{self._conversation_id}",
-            })
-        if extra_headers:
-            completion_kwargs["extra_headers"] = extra_headers
+            }
 
         # Model-level escape hatch, applied last so it can override what Podlet
         # sends: a top-level shallow merge, nested objects (extra_body) passed
