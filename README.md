@@ -307,8 +307,7 @@ your file explorer to see it.
     "path": "podlet.db"
   },
   "features": {
-    "approvals": "auto-all",
-    "vision": { "enabled": true, "max_edge": 1568, "max_images_per_call": 4 }
+    "approvals": "auto-all"
   }
 }
 ```
@@ -323,9 +322,6 @@ your file explorer to see it.
 | `server.webPort` | number | `3002` | Web UI dev port; also derives the CORS origin. |
 | `database.path` | string | `"podlet.db"` | SQLite file name inside `~/.podlet`. |
 | `features.approvals` | string | `"auto-all"` | What happens before an agent changes a file or runs a command. See [Approvals](#approvals). Editable in the **Settings** page. |
-| `features.vision.enabled` | boolean | `true` | Global kill switch for the image-viewing tool. |
-| `features.vision.max_edge` | number | `1568` | Longest edge used when shrinking an image before sending. |
-| `features.vision.max_images_per_call` | number | `4` | How many images one `see_image` call may request. |
 
 ### `.env`
 

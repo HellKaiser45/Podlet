@@ -53,10 +53,6 @@ export async function loadConfig(): Promise<AppConfig> {
   let host = configFile.server?.host ?? '127.0.0.1';
   const dbName = configFile.database?.path ?? 'podlet.db';
   const approvals = resolveApprovalsMode(configFile.features);
-  const vision = {
-    enabled: configFile.features?.vision?.enabled ?? true,
-    max_images_per_call: configFile.features?.vision?.max_images_per_call ?? 4,
-  };
   const dbPath = join(podletDir, dbName);
 
   const llmApiUrl = process.env.LLM_SERVICE_HOST
@@ -76,7 +72,6 @@ export async function loadConfig(): Promise<AppConfig> {
     webPort,
     corsOrigin,
     approvals,
-    vision,
   };
 }
 

@@ -32,7 +32,6 @@ function featuresView(container: AppContainer) {
   return {
     features: {
       approvals: container.initConfig.approvals,
-      vision: container.initConfig.vision,
     },
   };
 }

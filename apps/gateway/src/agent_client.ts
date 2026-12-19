@@ -26,10 +26,9 @@ export class AgentClient {
       ...await this.appContainer.agentToolsManager.getAgentAsToolDefinition(agent.subAgents || []),
     ];
 
-    const visionEnabled = this.appContainer.initConfig.vision?.enabled !== false;
-    // see_image injects images into the conversation, so it is only offered when
-    // vision is enabled for the instance AND the bound model declares image input.
-    const gatedTools = visionEnabled && caps.image
+    // see_image injects images into the conversation, so it is gated per model:
+    // the tool is only offered when the bound model declares image input.
+    const gatedTools = caps.image
       ? functionTools
       : functionTools.filter((tool: any) => tool?.function?.name !== 'see_image');
 

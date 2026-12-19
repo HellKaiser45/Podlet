@@ -12,7 +12,6 @@ function makeHarness() {
     initConfig: {
       podletDir,
       approvals: 'auto-all',
-      vision: { enabled: true, max_images_per_call: 4 },
     },
   } as unknown as AppContainer;
   const app = configRoutes(container);
@@ -24,14 +23,13 @@ afterAll(async () => {
 });
 
 describe('config routes', () => {
-  test('GET returns approvals and vision', async () => {
+  test('GET returns approvals', async () => {
     const { app } = makeHarness();
     const res = await app.handle(new Request('http://localhost/config'));
     expect(res.status).toBe(200);
     expect(await res.json()).toEqual({
       features: {
         approvals: 'auto-all',
-        vision: { enabled: true, max_images_per_call: 4 },
       },
     });
   });
@@ -48,7 +46,6 @@ describe('config routes', () => {
           custom: { keep: 'me' },
           features: {
             somethingElse: 'keep',
-            vision: { enabled: false, max_images_per_call: 2 },
           },
         },
         null,
@@ -69,7 +66,6 @@ describe('config routes', () => {
     expect(await res.json()).toEqual({
       features: {
         approvals: 'deny-all',
-        vision: { enabled: true, max_images_per_call: 4 },
       },
     });
     expect(container.initConfig.approvals).toBe('deny-all');
@@ -79,7 +75,6 @@ describe('config routes', () => {
     expect(saved.server).toEqual({ port: 4321 });
     expect(saved.database).toEqual({ path: 'custom.db' });
     expect(saved.custom).toEqual({ keep: 'me' });
-    expect(saved.features.vision).toEqual({ enabled: false, max_images_per_call: 2 });
     expect(saved.features.somethingElse).toBe('keep');
   });
 

@@ -106,7 +106,7 @@ scripts/
 
 ```
 ~/.podlet/
-  config.json            ports, host, db name, safemode, vision settings
+  config.json            ports, host, db name, safemode
   .env                   provider API keys (never loaded into gateway process env)
   podlet.db              SQLite: chats, messages, HIL frames
   models.json            model definitions
@@ -358,7 +358,7 @@ scripts/
 
 ```
 ~/.podlet/
-  config.json            ports, host, db name, safemode, vision settings
+  config.json            ports, host, db name, safemode
   .env                   provider API keys (never loaded into gateway process env)
   podlet.db              SQLite: chats, messages, HIL frames
   models.json            model definitions
