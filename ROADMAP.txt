@@ -109,7 +109,7 @@ CLI / API
       sessions list/export, SSE events?since=N                                 cli/routes.ts
 [x] durable runs table + run_events event log (monotonic seq, replay cursor)  drizzle 0005/0006
 [x] approvals setting features.approvals (auto-all default | ask | deny-all),
-      legacy safemode -> ask, GET/PATCH /api/config, Settings page (3 options)
+      GET/PATCH /api/config, Settings page (3 options)
 [x] `podlet serve` starts the Python agent core and reuses one already listening
 [x] `--start-ui` opens the browser when listening (--no-open)
 [x] skills add one-liner from dir/file/repo + skills list, CLI + gateway skills CRUD

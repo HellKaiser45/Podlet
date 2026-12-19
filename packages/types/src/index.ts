@@ -44,8 +44,6 @@ export interface ConfigFile {
   };
   features?: {
     approvals?: ApprovalMode | string;
-    /** Legacy boolean; still read for backward compatibility. */
-    safemode?: boolean;
   };
 }
 

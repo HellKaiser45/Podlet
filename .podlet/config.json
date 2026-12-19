@@ -8,7 +8,5 @@
   "database": {
     "path": "podlet.db"
   },
-  "features": {
-    "safemode": false
-  }
+  "features": {}
 }
