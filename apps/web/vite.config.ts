@@ -6,9 +6,9 @@ import { prodConfig } from '@podlet/config';
 
 
 
-// Docker builds set VITE_API_URL='' (relative paths, served same-origin by the
-// gateway). Native dev falls back to '' as well: requests go through the dev
-// proxy below, so remote machines reach the stack with no CORS involved.
+// VITE_API_URL='' is the default: relative paths, served same-origin. Native
+// dev goes through the proxy below, so remote machines reach the stack with no
+// CORS involved.
 const apiUrl = 'VITE_API_URL' in process.env
   ? process.env.VITE_API_URL!
   : '';
@@ -24,7 +24,7 @@ export default defineConfig(({ command }) => ({
     // Bind all interfaces so the dev server is reachable on the LAN.
     host: true,
     // Relay API calls to the gateway server-side (dev server only — the
-    // `server` block is ignored by `vite build`, which is what Docker runs).
+    // `server` block is ignored by `vite build`).
     proxy: {
       '/api': {
         target: `http://127.0.0.1:${prodConfig.port}`,

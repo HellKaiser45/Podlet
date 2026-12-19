@@ -65,12 +65,6 @@ export async function loadConfig(): Promise<AppConfig> {
 
   let corsOrigin = `http://localhost:${webPort}`;
 
-  // Docker overlay: override settings for container runtime without modifying config.json
-  if (process.env.PODLET_DOCKER === '1') {
-    host = '0.0.0.0';
-    corsOrigin = 'http://localhost:3002';
-  }
-
   return {
     podletDir,
     dbName,

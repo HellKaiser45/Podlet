@@ -53,7 +53,6 @@ First stable release.
   - `install.sh` (POSIX) and `install.ps1` (Windows) one-command installers.
   - Installers auto-install Bun and Python (via `uv`), build the web UI, and open
     the UI when ready.
-  - Docker support marked experimental.
 - **Documentation**
   - Updated README, documentation under `docs/`, screenshots, and demo GIFs.
 
@@ -83,7 +82,6 @@ First stable release.
 
 ### Known limitations
 
-- Docker support is experimental and not recommended for regular use.
 - The command guard is a deterministic deny-list boundary, not a kernel sandbox;
   a sufficiently obfuscated command can bypass a string-level check. Use the
   `ask` approval mode for additional confirmation.

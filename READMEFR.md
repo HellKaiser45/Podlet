@@ -100,11 +100,6 @@ sources (`--reset` réinitialise `~/.podlet`, `--no-build` saute le build web,
 > `podlet --start-ui` sert le bundle frontend *compilé* (`apps/web/dist`, compilé
 > par l'installeur) ; relancez `bun run build` après tout changement du code web.
 
-> [!WARNING]
-> **Docker est expérimental en ce moment et déconseillé.** La configuration
-> compose existe dans le dépôt mais a des problèmes connus pour un usage
-> basique — utilisez l'installeur natif ci-dessus.
-
 ---
 
 ## CLI
