@@ -22,7 +22,7 @@ export interface Script {
   items: ListItem[];
 }
 
-export interface ListItem {
+interface ListItem {
   pipeline: Pipeline;
   opAfter: ';' | '\n' | '&&' | '||' | null;
 }
@@ -40,7 +40,7 @@ export interface SimpleCommand {
   redirects: Redirect[];
 }
 
-export interface SubshellCommand {
+interface SubshellCommand {
   kind: 'subshell';
   script: Script;
   bodyStart: number;
@@ -247,7 +247,7 @@ class Parser {
     for (;;) {
       const c = this.text[this.i];
       if (c === undefined) return;
-      if (c !== undefined && isSpace(c)) { this.i++; continue; }
+      if (isSpace(c)) { this.i++; continue; }
       if (c === '\\' && this.text[this.i + 1] === '\n') { this.i += 2; continue; }
       return;
     }
