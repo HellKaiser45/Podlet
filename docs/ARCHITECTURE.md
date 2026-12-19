@@ -55,7 +55,7 @@ apps/
       system/                  everything stateful
         sandbox.ts             VirtualFileSystem — virtual paths, tree, uploads, archives
         tree-policy.ts         gitignore parser + NOISE/HEAVY classification
-        shell_guard.ts         the shell boundary: deny-list guard blocking out-of-root paths, home refs and writes outside artifacts/
+        shell_guard.ts         shell pipeline: shell_parse (scanner), shell_guard (analyzeShell deny-list), shell_translate (VFS resolution), shell_runner (Bun Shell child)
         agents.ts  prompts.ts  skills.ts  models.ts  mcp/  secrets.ts
         vision.ts  vision-hydrate.ts  vision-cache.ts  artifact-hydrate.ts
         capabilities.ts  file-limits.ts  files.ts  usage.ts
@@ -309,7 +309,7 @@ apps/
       system/                  everything stateful
         sandbox.ts             VirtualFileSystem — virtual paths, tree, uploads, archives
         tree-policy.ts         gitignore parser + NOISE/HEAVY classification
-        shell_guard.ts         the shell boundary: deny-list guard blocking out-of-root paths, home refs and writes outside artifacts/
+        shell_guard.ts         shell pipeline: shell_parse (scanner), shell_guard (analyzeShell deny-list), shell_translate (VFS resolution), shell_runner (Bun Shell child)
         agents.ts  prompts.ts  skills.ts  models.ts  mcp/  secrets.ts
         vision.ts  vision-hydrate.ts  vision-cache.ts  artifact-hydrate.ts
         capabilities.ts  file-limits.ts  files.ts  usage.ts
@@ -526,15 +526,17 @@ This project targets **Bun** (1.3+) end to end. Node APIs work, but each one you
 
 ## 6. The security model
 
-Shell commands run natively on every OS (`bash -c` on POSIX, `cmd.exe /c` on Windows). There is no kernel sandbox in front of them; the shell guard is the boundary.
+Shell commands run through **Bun Shell** in a child runner (`system/shell_runner.ts`) on every OS — there is no `bash -c` / `cmd.exe` branch. There is no kernel sandbox in front of them; the shell guard is the boundary.
 
-### `shell_guard` (the boundary today) — `system/shell_guard.ts`
+### The shell pipeline
 
-A pre-spawn string filter that rejects obvious credential reads, out-of-root paths, home references, Windows absolute/UNC paths, parent traversal and destructive writes outside `artifacts/`, returning a readable "Blocked:" message before anything is spawned.
+`system/shell_parse.ts` → `system/shell_guard.ts` (`analyzeShell`) → `system/shell_translate.ts` → `system/shell_runner.ts`.
 
-- It works on every OS — the same deny-list runs on Linux, macOS and Windows.
-- It is **best-effort, not a kernel-enforced sandbox**: interpreter one-liners, `xargs`, `find -exec`, env-var indirection, base64 payloads and `${IFS}` can get past it. Do not rely on a single rule where a bypass would be catastrophic; the guard rail fails fast with a clear message.
-- It is deterministic and never touches the filesystem: path checks are purely lexical. Relative paths are evaluated against the run root, and write targets must resolve under `artifacts/` — only `artifacts/` is writable; `workspace/` and `skills/` are read-only.
+- `shell_parse` scans a command fail-closed into a `Script` tree with source spans; anything it does not understand fails with `unsupported-syntax`.
+- `analyzeShell` is a virtual-path-only deny-list: it walks the tree with a cwd-set state machine and rejects obvious credential reads, out-of-root paths, home references, Windows absolute/UNC paths, parent traversal, dynamic path words and destructive writes outside `artifacts/`, returning a readable "Blocked:" message before anything is spawned. It never touches the filesystem.
+- `translateShell` re-runs `analyzeShell`, then resolves the validated path words through `resolveVirtual` (rooted words become quoted real paths, `$(date …)` is materialised, globs are expanded, nested `bash -c` bodies are re-translated). It can only add `symlink-escape` / `path-escape`.
+- `execute_shell` requires `cwd`: `workspace/` or `artifacts/`, optionally a subdirectory. Relative paths resolve against it; words starting with `workspace/`, `artifacts/` or `skills/` always mean that root, and `..` is blocked everywhere. Only `artifacts/` is writable.
+- It is **best-effort, not a kernel-enforced sandbox**: interpreter one-liners (`python -c`), `xargs`, `find -exec`, env-var indirection, base64 payloads and `${IFS}` can get past it. Do not rely on a single rule where a bypass would be catastrophic; the guard rail fails fast with a clear message.
 - Temporary files and tool caches (bun, npm, uv, pip, cargo, go) are redirected under `artifacts/`, the only writable place.
 
 ### Other invariants

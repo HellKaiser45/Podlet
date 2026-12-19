@@ -1,11 +1,12 @@
-import { mkdir } from 'node:fs/promises';
+import { mkdir, stat } from 'node:fs/promises';
 import { join } from 'node:path';
 import { ChatCompletionTool, ChatCompletionToolMessageParam } from 'openai/resources/chat/completions';
 import type { SeeImageReceipt } from '@podlet/types';
-import { VirtualFileSystem, resolveWithin } from '../../system/sandbox';
+import { VirtualFileSystem } from '../../system/sandbox';
 import { prepareImage, normaliseMime, type PreparedImage } from '../../system/vision';
 import { visionCache } from '../../system/vision-cache';
-import { checkShellCommand } from '../../system/shell_guard';
+import { translateShell } from '../../system/shell_translate';
+import { hasParentSegment, splitRooted } from '../../system/virtual_paths';
 
 interface ITool {
   name: string;
@@ -113,6 +114,8 @@ export interface ShellExecutionResult {
   blocked?: { rule: string };
   /** Set when the user stopped the run; the process was killed like a timeout. */
   cancelled?: boolean;
+  /** Normalised virtual cwd ('artifacts' or 'artifacts/trades'); never a physical path. */
+  cwd?: string;
 }
 
 // ---------------------------------------------------------------------------
@@ -128,8 +131,8 @@ const SHELL_TRUNCATION_MARKER = '\n[output truncated at 2MB]';
 
 /**
  * Live shell process-group ids (the pid of the detached session/group leader
- * spawned by ShellTool). A later task wires `killAllShellChildren` into
- * gateway shutdown; nothing calls it yet.
+ * spawned by ShellTool). `killAllShellChildren` signals them from gateway
+ * shutdown (runtime.ts cleanup).
  */
 export const liveShellProcessGroups = new Set<number>();
 
@@ -237,6 +240,45 @@ function captureStream(stream: ReadableStream<Uint8Array> | undefined): Captured
   };
 }
 
+function blockedResult(startTime: number, rule: string, message: string, cwd?: string): ShellExecutionResult {
+  return {
+    success: false,
+    stdout: '',
+    stderr: `${message}\n\n[This command was blocked by the shell guard before execution — it never ran, so it neither read nor wrote anything.]`,
+    exitCode: null,
+    timedOut: false,
+    duration: Date.now() - startTime,
+    blocked: { rule },
+    ...(cwd !== undefined ? { cwd } : {}),
+  };
+}
+
+/** Normalise the shell `cwd` argument to a virtual path, or explain the refusal. */
+function normalizeShellCwd(raw: unknown): { ok: true; cwd: string } | { ok: false; message: string } {
+  if (typeof raw !== 'string') {
+    return { ok: false, message: 'Blocked: cwd must be a string ("workspace/" or "artifacts/", optionally a subdirectory).' };
+  }
+  const trimmed = raw.trim();
+  const cwd = trimmed.endsWith('/') ? trimmed.slice(0, -1) : trimmed;
+  const invalid = (reason: string) => ({
+    ok: false as const,
+    message: `Blocked: cwd must be "workspace/" or "artifacts/" (optionally a subdirectory) — ${reason}.`,
+  });
+
+  if (cwd === '' || cwd === '.') return invalid('received an empty path');
+  if (cwd.startsWith('./')) return invalid('relative prefixes like "./" are not allowed');
+  if (cwd.startsWith('/') || cwd.startsWith('~')) return invalid('absolute and home paths are not allowed');
+  if (/^[A-Za-z]:/.test(cwd) || cwd.includes('\\')) return invalid('Windows paths are not allowed');
+  if (/[?*\[]/.test(cwd)) return invalid('glob characters are not allowed');
+  if (cwd.includes('$') || cwd.includes('`')) return invalid('expansions are not allowed');
+  if (hasParentSegment(cwd)) return invalid('parent traversal (..) is not allowed');
+  const rooted = splitRooted(cwd);
+  if (rooted === null || rooted.root === 'skills') {
+    return invalid('it must start with "workspace/" or "artifacts/"');
+  }
+  return { ok: true, cwd };
+}
+
 class ShellTool implements ITool {
   readonly name = 'execute_shell';
 
@@ -250,11 +292,13 @@ class ShellTool implements ITool {
         'NEVER use cat, echo, tee, sed, awk, patch, or similar to handle file content.',
         '',
         'RULES:',
-        '- The cwd is the run root; all paths are relative and start with workspace/, artifacts/ or skills/ (e.g. `cat workspace/foo`, `cat artifacts/foo`).',
-        '- artifacts/ is the writable area; workspace/ and skills/ are read-only (a write there fails with "Permission denied"). Temp files and tool caches also go under artifacts/.',
-        '- workspace/ and skills/ are read-only; only those three directories are visible to the other tools, so clone/build/output into artifacts/ (e.g. `git clone <url> artifacts/<name>`). Anything elsewhere is invisible and does not appear in the file tree.',
-        '- Shell output may leak real filesystem paths; keep using relative paths in later tool calls.',
-        '- The shell guard blocks out-of-root paths, absolute paths, home references (`~`, `$HOME`, `%USERPROFILE%`), parent traversal (`cd ..`), environment dumps, privilege escalation and destructive writes outside artifacts/ before execution with a "Blocked:" message; do not retry or work around them.',
+        '- Two working directories: workspace/ (read-only input) and artifacts/ (writable). `cwd` is REQUIRED: "workspace/" or "artifacts/", optionally a subdirectory (e.g. "artifacts/analysis").',
+        '- Relative paths resolve against `cwd`; words starting with workspace/, artifacts/ or skills/ always mean that root (write ./skills/x for a local directory named like a root).',
+        '- Never use absolute paths, ~ or .. (.. is blocked even inside a root). Only artifacts/ is writable.',
+        '- The shell is bash-like Bun Shell: use $(...) for substitution; no & background, no |&, no $((...)), no loops or if, no ${x:-y}. Join commands with &&, ||, ;.',
+        '- Paths inside script bodies (python -c "...", node -e "...") are relative to cwd and are not translated — use relative paths there.',
+        '- stage_files copies workspace/a/b to artifacts/a/b (the workspace/ prefix is replaced).',
+        '- The shell guard blocks out-of-root paths, absolute paths, home references, parent traversal and writes outside artifacts/ before execution with a "Blocked:" message; do not retry or work around them.',
         '',
         'NOT FOR: long-running servers, interactive commands (vim/ssh), watch modes, background processes.',
         'Timeout: default 30s, max 300s.',
@@ -264,11 +308,11 @@ class ShellTool implements ITool {
         properties: {
           command: {
             type: 'string',
-            description: 'Shell command to execute with bash -c (POSIX) or cmd.exe /c (Windows)',
+            description: 'Shell command to execute (bash-like Bun Shell).',
           },
-          working_directory: {
+          cwd: {
             type: 'string',
-            description: 'Optional directory inside the run root to run in (e.g. artifacts). Defaults to the run root.',
+            description: '"workspace/" or "artifacts/" (optionally a subdirectory, e.g. "artifacts/analysis"). Relative paths in the command resolve against it; words starting with workspace/, artifacts/ or skills/ are root paths.',
           },
           timeout: {
             type: 'number',
@@ -277,7 +321,7 @@ class ShellTool implements ITool {
             maximum: 300,
           },
         },
-        required: ['command'],
+        required: ['command', 'cwd'],
       },
     },
   };
@@ -286,50 +330,78 @@ class ShellTool implements ITool {
   setVfs(vfs: VirtualFileSystem) { this.vfs = vfs; }
 
   async execute(args: Record<string, any>, signal?: AbortSignal): Promise<ShellExecutionResult> {
-    const { command, working_directory, timeout = 30 } = args;
+    const { command, cwd: rawCwd, timeout = 30 } = args;
     const startTime = Date.now();
     let timedOut = false;
+    let logicalCwd: string | undefined;
 
     try {
       const runRoot = this.vfs?.runRoot;
       if (!runRoot) throw new Error('VirtualFileSystem not initialized');
 
-      // The shell guard is the boundary (see shell_guard.ts): it rejects
-      // out-of-root paths, home references and writes outside artifacts/
-      // before anything is spawned.
-      const violation = checkShellCommand(String(command ?? ''), { runRoot });
-      if (violation) {
-        // The guard rejects before the spawn, so nothing ran.
+      const normalized = normalizeShellCwd(rawCwd);
+      if (!normalized.ok) {
+        return blockedResult(startTime, 'invalid-cwd', normalized.message);
+      }
+      const cwd = normalized.cwd;
+      logicalCwd = cwd;
+
+      const text = String(command ?? '');
+      if (text.trim() === '') {
         return {
           success: false,
           stdout: '',
-          stderr: `${violation.message}\n\n[This command was blocked by the shell guard before execution — it never ran, so it neither read nor wrote anything.]`,
+          stderr: 'No command provided.',
           exitCode: null,
           timedOut: false,
           duration: Date.now() - startTime,
-          blocked: { rule: violation.rule },
+          cwd,
         };
       }
 
-      const cwd = typeof working_directory === 'string' && working_directory.trim() !== ''
-        ? resolveWithin(runRoot, working_directory)
-        : runRoot;
+      const translated = translateShell(text, { cwd }, this.vfs!);
+      if (!translated.ok) {
+        return blockedResult(startTime, translated.violation.rule, translated.violation.message, cwd);
+      }
+
+      let realCwd: string;
+      try {
+        realCwd = this.vfs!.resolveVirtual(cwd);
+      } catch (err) {
+        const message = this.vfs!.sanitizeErrorMessage(err);
+        const rule = /symlink/i.test(message) ? 'symlink-escape' : 'invalid-cwd';
+        return blockedResult(startTime, rule, message, cwd);
+      }
+
+      const rooted = splitRooted(cwd)!;
+      if (rooted.root === 'artifacts') {
+        await mkdir(realCwd, { recursive: true });
+      } else {
+        let info;
+        try {
+          info = await stat(realCwd);
+        } catch {
+          return blockedResult(startTime, 'invalid-cwd', `Blocked: cwd must be an existing directory — "${cwd}" does not exist.`, cwd);
+        }
+        if (!info.isDirectory()) {
+          return blockedResult(startTime, 'invalid-cwd', `Blocked: cwd must be a directory — "${cwd}" is not a directory.`, cwd);
+        }
+      }
 
       // artifacts/ is the only writable directory, so it is also the only
       // scratch space: temp files and tool caches all land here.
       const artifactsDir = join(runRoot, 'artifacts');
       await mkdir(artifactsDir, { recursive: true });
 
-      const spawnArgv = process.platform === 'win32'
-        ? ['cmd.exe', '/d', '/s', '/c', command]
-        : ['bash', '-c', command];
-      const proc = Bun.spawn(spawnArgv, {
-        cwd,
+      const runnerPath = join(import.meta.dir, '../../system/shell_runner.ts');
+      const proc = Bun.spawn([process.execPath, runnerPath], {
+        cwd: runRoot,
         // Own session/process group (setsid) on POSIX: lets us SIGTERM the
         // whole group so descendants cannot hold the pipes open forever.
         detached: process.platform !== 'win32',
         stdout: 'pipe',
         stderr: 'pipe',
+        stdin: 'pipe',
         env: {
           // The gateway environment is passed through; temp files and tool
           // caches are redirected into artifacts/ because it is the only
@@ -356,6 +428,9 @@ class ShellTool implements ITool {
       });
 
       liveShellProcessGroups.add(proc.pid);
+
+      proc.stdin.write(JSON.stringify({ command: translated.command, cwd: realCwd }));
+      await proc.stdin.end();
 
       const stdoutCapture = captureStream(proc.stdout);
       const stderrCapture = captureStream(proc.stderr);
@@ -431,6 +506,7 @@ class ShellTool implements ITool {
           timedOut: false,
           duration,
           cancelled: true,
+          cwd,
         };
       }
 
@@ -442,6 +518,7 @@ class ShellTool implements ITool {
           exitCode: null,
           timedOut: true,
           duration,
+          cwd,
         };
       }
 
@@ -452,12 +529,14 @@ class ShellTool implements ITool {
         exitCode,
         timedOut: false,
         duration,
+        cwd,
       };
     } catch (error) {
       return {
         success: false, stdout: '',
         stderr: error instanceof Error ? error.message : String(error),
         exitCode: null, timedOut, duration: Date.now() - startTime,
+        ...(logicalCwd !== undefined ? { cwd: logicalCwd } : {}),
       };
     }
   }
@@ -650,6 +729,7 @@ class StageFilesTool implements ITool {
       description: [
         'Copy files from read-only workspace/ to writable artifacts/, preserving directory structure.',
         'ALWAYS call this before editing any workspace/ file — it creates the editable copy you can then modify with write_file or apply_diff.',
+        'The workspace/ prefix is replaced: workspace/data/a.csv is copied to artifacts/data/a.csv; the response lists artifacts/... paths. To rename or copy inside artifacts use cp via execute_shell.',
         'Files already staged in artifacts/ are skipped safely.',
         'Accepts individual files or entire directories.',
       ].join('\n'),
@@ -879,9 +959,9 @@ export class CoreToolsManager {
     if (toolName === 'execute_shell') {
       if (!this.vfs) return this.makeShellError(toolCallId, 'VirtualFileSystem not initialized');
 
-      // ShellTool itself resolves `working_directory` against the run root and
-      // defaults to it, so arguments are forwarded untouched. Only the output
-      // needs sanitising, because commands like `pwd` print real paths.
+      // ShellTool validates the virtual `cwd` argument, translates the command
+      // and spawns the runner in the real cwd. Only the output needs
+      // sanitising, because commands like `pwd` print real paths.
       // The shell tool is the only core tool that can be interrupted: it holds a
       // live process, everything else is a short in-process call.
       const result = await this.shellTool.execute(args, signal) as ShellExecutionResult;
