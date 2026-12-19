@@ -6,7 +6,7 @@ import { VirtualFileSystem } from '../../system/sandbox';
 import { prepareImage, normaliseMime, type PreparedImage } from '../../system/vision';
 import { visionCache } from '../../system/vision-cache';
 import { translateShell } from '../../system/shell_translate';
-import { hasParentSegment, splitRooted } from '../../system/virtual_paths';
+import { normalizeShellCwd, splitRooted } from '../../system/virtual_paths';
 
 interface ITool {
   name: string;
@@ -254,31 +254,6 @@ function blockedResult(startTime: number, rule: string, message: string, cwd?: s
 }
 
 /** Normalise the shell `cwd` argument to a virtual path, or explain the refusal. */
-function normalizeShellCwd(raw: unknown): { ok: true; cwd: string } | { ok: false; message: string } {
-  if (typeof raw !== 'string') {
-    return { ok: false, message: 'Blocked: cwd must be a string ("workspace/" or "artifacts/", optionally a subdirectory).' };
-  }
-  const trimmed = raw.trim();
-  const cwd = trimmed.endsWith('/') ? trimmed.slice(0, -1) : trimmed;
-  const invalid = (reason: string) => ({
-    ok: false as const,
-    message: `Blocked: cwd must be "workspace/" or "artifacts/" (optionally a subdirectory) — ${reason}.`,
-  });
-
-  if (cwd === '' || cwd === '.') return invalid('received an empty path');
-  if (cwd.startsWith('./')) return invalid('relative prefixes like "./" are not allowed');
-  if (cwd.startsWith('/') || cwd.startsWith('~')) return invalid('absolute and home paths are not allowed');
-  if (/^[A-Za-z]:/.test(cwd) || cwd.includes('\\')) return invalid('Windows paths are not allowed');
-  if (/[?*\[]/.test(cwd)) return invalid('glob characters are not allowed');
-  if (cwd.includes('$') || cwd.includes('`')) return invalid('expansions are not allowed');
-  if (hasParentSegment(cwd)) return invalid('parent traversal (..) is not allowed');
-  const rooted = splitRooted(cwd);
-  if (rooted === null || rooted.root === 'skills') {
-    return invalid('it must start with "workspace/" or "artifacts/"');
-  }
-  return { ok: true, cwd };
-}
-
 class ShellTool implements ITool {
   readonly name = 'execute_shell';
 

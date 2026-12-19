@@ -14,14 +14,15 @@
 // already the chosen directory.
 
 import { analyzeShell, type ShellGuardViolation, type ShellUse } from './shell_guard';
+import type { Script } from './shell_parse';
 import { splitRooted } from './virtual_paths';
 import type { VirtualFileSystem } from './sandbox';
 
-export interface ShellTranslateContext {
+interface ShellTranslateContext {
   cwd: string;
 }
 
-export type ShellTranslateResult =
+type ShellTranslateResult =
   | { ok: true; command: string }
   | { ok: false; violation: ShellGuardViolation };
 
@@ -93,6 +94,24 @@ function translateUse(use: ShellUse, vfs: VirtualFileSystem): string | null {
   }
 }
 
+// Bun Shell rejects `>&N` with no explicit fd, so collect every such operator
+// and make it `1>&N` (an insertion at the operator's start offset).
+function fdDupOffsets(script: Script, offset = 0): number[] {
+  const out: number[] = [];
+  for (const item of script.items) {
+    for (const cmd of item.pipeline.commands) {
+      if (cmd.kind === 'simple') {
+        for (const r of cmd.redirects) {
+          if (r.op === '>&' && r.fd === null) out.push(offset + r.start);
+        }
+      } else {
+        out.push(...fdDupOffsets(cmd.script, offset + cmd.bodyStart));
+      }
+    }
+  }
+  return out;
+}
+
 export function translateShell(
   text: string,
   context: ShellTranslateContext,
@@ -104,12 +123,18 @@ export function translateShell(
   }
 
   try {
-    const uses = [...analysis.uses].sort((a, b) => b.start - a.start);
-    let command = text;
-    for (const use of uses) {
+    const edits: Array<{ start: number; end: number; text: string }> = [];
+    for (const use of [...analysis.uses].sort((a, b) => b.start - a.start)) {
       const replacement = translateUse(use, vfs);
-      if (replacement === null) continue;
-      command = command.slice(0, use.start) + replacement + command.slice(use.end);
+      if (replacement !== null) edits.push({ start: use.start, end: use.end, text: replacement });
+    }
+    for (const start of fdDupOffsets(analysis.script)) {
+      edits.push({ start, end: start, text: '1' });
+    }
+    edits.sort((a, b) => b.start - a.start);
+    let command = text;
+    for (const edit of edits) {
+      command = command.slice(0, edit.start) + edit.text + command.slice(edit.end);
     }
     return { ok: true, command };
   } catch (err) {

@@ -30,14 +30,14 @@ export interface ShellGuardViolation {
   message: string;
 }
 
-export interface ShellGuardContext {
+interface ShellGuardContext {
   /** Virtual working directory: 'artifacts' or 'workspace' (optionally a subdir). */
   cwd: string;
 }
 
-export type ShellUseRole = 'read' | 'write' | 'cd';
+type ShellUseRole = 'read' | 'write' | 'cd';
 
-export type ShellUseKind = 'rooted' | 'relative' | 'glob' | 'date' | 'nested';
+type ShellUseKind = 'rooted' | 'relative' | 'glob' | 'date' | 'nested';
 
 export interface ShellUse {
   start: number;
@@ -51,7 +51,7 @@ export interface ShellUse {
   prefix?: string;
 }
 
-export type ShellAnalysis =
+type ShellAnalysis =
   | { violation: ShellGuardViolation }
   | { script: Script; uses: ShellUse[] };
 
@@ -109,6 +109,9 @@ const ALLOWED_DEVICES = new Set(['/dev/null', '/dev/stdout', '/dev/stderr', '/de
 // Violations
 // ---------------------------------------------------------------------------
 
+const WRITE_OUTSIDE_MESSAGE =
+  'Blocked: writing outside artifacts/ is not permitted. Only artifacts/ is writable.';
+
 const MESSAGES: Record<string, string> = {
   'env-secret':
     'Blocked: provider credentials must not be read from the environment. Use the configured model and tools instead of inspecting API keys.',
@@ -132,10 +135,8 @@ const MESSAGES: Record<string, string> = {
     "Blocked: reading .env files or process environments is not permitted. If you need configuration values, read the project's own config files under artifacts/.",
   'path-dynamic':
     'Blocked: a path word contains an unsupported expansion. Compute the value in a separate command and write the literal path.',
-  'write-outside':
-    'Blocked: writing outside artifacts/ is not permitted. Only artifacts/ is writable.',
-  'write-outside-cmd':
-    'Blocked: writing outside artifacts/ is not permitted. Only artifacts/ is writable.',
+  'write-outside': WRITE_OUTSIDE_MESSAGE,
+  'write-outside-cmd': WRITE_OUTSIDE_MESSAGE,
   'cd-outside':
     'Blocked: changing to that directory is not permitted. Stay within workspace/ or artifacts/, relative to the working directory.',
   'unsupported-syntax':
@@ -202,7 +203,8 @@ interface PartsInfo {
   badBrace: boolean;
 }
 
-const DATE_SPECS = new Set(['Y', 'y', 'm', 'd', 'H', 'M', 'S', 'F', 'T', 'j', '%']);
+const DATE_SPECIFIERS = ['Y', 'y', 'm', 'd', 'H', 'M', 'S', 'F', 'T', 'j', '%'] as const;
+const DATE_SPECS = new Set<string>(DATE_SPECIFIERS);
 
 function isValidDateFormat(format: string): boolean {
   for (let i = 0; i < format.length; i++) {
@@ -218,47 +220,34 @@ function isValidDateFormat(format: string): boolean {
   return true;
 }
 
-function renderDateFormat(format: string, utc: boolean): string {
+// The specifier table: one entry per `%X`, evaluated against the current time in
+// UTC or local time.
+function dateValues(utc: boolean): Record<typeof DATE_SPECIFIERS[number], string> {
   const d = new Date();
+  const pad = (n: number, width = 2): string => String(n).padStart(width, '0');
   const year = utc ? d.getUTCFullYear() : d.getFullYear();
   const month = (utc ? d.getUTCMonth() : d.getMonth()) + 1;
   const day = utc ? d.getUTCDate() : d.getDate();
-  const hour = utc ? d.getUTCHours() : d.getHours();
-  const minute = utc ? d.getUTCMinutes() : d.getMinutes();
-  const second = utc ? d.getUTCSeconds() : d.getSeconds();
-  const pad2 = (n: number): string => String(n).padStart(2, '0');
-  const yyyy = String(year).padStart(4, '0');
-  const yy = pad2(year % 100);
-  const mm = pad2(month);
-  const dd = pad2(day);
-  const HH = pad2(hour);
-  const MM = pad2(minute);
-  const SS = pad2(second);
+  const HH = pad(utc ? d.getUTCHours() : d.getHours());
+  const MM = pad(utc ? d.getUTCMinutes() : d.getMinutes());
+  const SS = pad(utc ? d.getUTCSeconds() : d.getSeconds());
+  const yyyy = pad(year, 4);
+  const mm = pad(month);
+  const dd = pad(day);
   const doy = Math.floor((Date.UTC(year, month - 1, day) - Date.UTC(year, 0, 1)) / 86400000) + 1;
-  const jjj = String(doy).padStart(3, '0');
+  return {
+    Y: yyyy, y: pad(year % 100), m: mm, d: dd, H: HH, M: MM, S: SS,
+    F: `${yyyy}-${mm}-${dd}`, T: `${HH}:${MM}:${SS}`, j: pad(doy, 3), '%': '%',
+  };
+}
 
+function renderDateFormat(format: string, utc: boolean): string {
+  const values = dateValues(utc);
   let out = '';
   for (let i = 0; i < format.length; i++) {
     const c = format[i]!;
-    if (c === '%') {
-      const n = format[i + 1]!;
-      i++;
-      switch (n) {
-        case 'Y': out += yyyy; break;
-        case 'y': out += yy; break;
-        case 'm': out += mm; break;
-        case 'd': out += dd; break;
-        case 'H': out += HH; break;
-        case 'M': out += MM; break;
-        case 'S': out += SS; break;
-        case 'F': out += `${yyyy}-${mm}-${dd}`; break;
-        case 'T': out += `${HH}:${MM}:${SS}`; break;
-        case 'j': out += jjj; break;
-        case '%': out += '%'; break;
-      }
-    } else {
-      out += c;
-    }
+    if (c === '%') out += values[format[++i]! as typeof DATE_SPECIFIERS[number]];
+    else out += c;
   }
   return out;
 }
@@ -497,95 +486,82 @@ function redirectRole(op: '>' | '>>' | '>|' | '<' | '<>' | '>&' | '<&' | '&>' | 
 // Per-category argument classification
 // ---------------------------------------------------------------------------
 
-function classifyGrep(args: Word[], entries: Map<Word, PathEntry>): void {
-  let patternFlagSeen = false;
-  let positionalDataUsed = false;
-  for (let i = 0; i < args.length; i++) {
-    const w = args[i]!;
-    const t = w.text;
-    if (t === '-e' || t === '--regexp') { patternFlagSeen = true; i++; continue; }
-    if (t.startsWith('--regexp=')) { patternFlagSeen = true; continue; }
-    if (t.startsWith('-e') && !t.startsWith('--')) { patternFlagSeen = true; continue; }
-    if (t === '-f' || t === '--file') {
-      patternFlagSeen = true;
-      const v = args[i + 1];
-      if (v) { addPath(entries, v, 'read'); i++; }
-      continue;
-    }
-    if (t.startsWith('--file=')) {
-      patternFlagSeen = true;
-      addPath(entries, w, 'read', false, flagValueSubject(w));
-      continue;
-    }
-    if (t.startsWith('-f') && !t.startsWith('--')) {
-      patternFlagSeen = true;
-      addPath(entries, w, 'read', false, attachedValueSubject(w, 2));
-      continue;
-    }
-    if (t.startsWith('-')) continue;
-    if (!patternFlagSeen && !positionalDataUsed) { positionalDataUsed = true; continue; }
-    addPath(entries, w, 'read');
-  }
+// One parameterised classifier for grep/sed/awk: a data flag consumes a value
+// (`-e VALUE`, `--expr=VALUE` or `-ePAT`; a path only for the file flags), the
+// first positional is data, and the rest are paths.
+interface DataClassifierConfig {
+  /** Flags that consume the next word; only `fileFlags` names a path. */
+  valueFlags: Set<string>;
+  fileFlags: Set<string>;
+  /** Short flags whose attached value is a path (`-fFILE`) / is not (`-ePAT`). */
+  attachedFile: Set<string>;
+  attachedSkip: Set<string>;
+  /** Flags whose next word is skipped without recording (`-v`, `-F`). */
+  skipValues: Set<string>;
+  pathRole: ShellUseRole | ((args: Word[]) => ShellUseRole);
 }
 
-function classifySed(args: Word[], entries: Map<Word, PathEntry>): void {
-  const inPlace = args.some(w => /^-[^-]*i/.test(w.text));
-  let scriptFlagSeen = false;
-  let positionalDataUsed = false;
-  for (let i = 0; i < args.length; i++) {
-    const w = args[i]!;
-    const t = w.text;
-    if (t === '-e' || t === '--expression') { scriptFlagSeen = true; i++; continue; }
-    if (t.startsWith('--expression=')) { scriptFlagSeen = true; continue; }
-    if (t.startsWith('-e') && !t.startsWith('--')) { scriptFlagSeen = true; continue; }
-    if (t === '-f' || t === '--file') {
-      scriptFlagSeen = true;
-      const v = args[i + 1];
-      if (v) { addPath(entries, v, 'read'); i++; }
-      continue;
-    }
-    if (t.startsWith('--file=')) {
-      scriptFlagSeen = true;
-      addPath(entries, w, 'read', false, flagValueSubject(w));
-      continue;
-    }
-    if (t.startsWith('-f') && !t.startsWith('--')) {
-      scriptFlagSeen = true;
-      addPath(entries, w, 'read', false, attachedValueSubject(w, 2));
-      continue;
-    }
-    if (t.startsWith('-')) continue;
-    if (!scriptFlagSeen && !positionalDataUsed) { positionalDataUsed = true; continue; }
-    addPath(entries, w, inPlace ? 'write' : 'read');
-  }
-}
+const GREP_CLASSIFIER: DataClassifierConfig = {
+  valueFlags: new Set(['-e', '--regexp', '-f', '--file']), fileFlags: new Set(['-f', '--file']),
+  attachedFile: new Set(['-f']), attachedSkip: new Set(['-e']), skipValues: new Set(), pathRole: 'read',
+};
+const SED_CLASSIFIER: DataClassifierConfig = {
+  valueFlags: new Set(['-e', '--expression', '-f', '--file']), fileFlags: new Set(['-f', '--file']),
+  attachedFile: new Set(['-f']), attachedSkip: new Set(['-e']), skipValues: new Set(),
+  pathRole: args => (args.some(w => /^-[^-]*i/.test(w.text)) ? 'write' : 'read'),
+};
+const AWK_CLASSIFIER: DataClassifierConfig = {
+  valueFlags: new Set(['-f', '--file']), fileFlags: new Set(['-f', '--file']),
+  attachedFile: new Set(['-f']), attachedSkip: new Set(), skipValues: new Set(['-v', '-F']), pathRole: 'read',
+};
 
-function classifyAwk(args: Word[], entries: Map<Word, PathEntry>): void {
-  let fileFlagSeen = false;
+function classifyDataArgs(
+  config: DataClassifierConfig,
+  args: Word[],
+  entries: Map<Word, PathEntry>,
+): void {
+  const pathRole = typeof config.pathRole === 'function' ? config.pathRole(args) : config.pathRole;
+  let dataFlagSeen = false;
   let positionalDataUsed = false;
   for (let i = 0; i < args.length; i++) {
     const w = args[i]!;
     const t = w.text;
-    if (t === '-f' || t === '--file') {
-      fileFlagSeen = true;
+    // `-e PATTERN`, `-f FILE`: consumes the next word (a path only for -f).
+    if (config.valueFlags.has(t)) {
+      dataFlagSeen = true;
       const v = args[i + 1];
-      if (v) { addPath(entries, v, 'read'); i++; }
+      if (v) {
+        if (config.fileFlags.has(t)) addPath(entries, v, 'read');
+        i++;
+      }
       continue;
     }
-    if (t.startsWith('--file=')) {
-      fileFlagSeen = true;
+    // `--file=FILE`
+    const eq = t.indexOf('=');
+    if (t.startsWith('--') && eq > 0 && config.fileFlags.has(t.slice(0, eq))) {
+      dataFlagSeen = true;
       addPath(entries, w, 'read', false, flagValueSubject(w));
       continue;
     }
-    if (t.startsWith('-f') && !t.startsWith('--')) {
-      fileFlagSeen = true;
+    if (t.startsWith('--') && eq > 0 && config.valueFlags.has(t.slice(0, eq))) {
+      dataFlagSeen = true;
+      continue;
+    }
+    // `-fFILE` / `-ePATTERN`
+    const two = t.slice(0, 2);
+    if (!t.startsWith('--') && t.length > 2 && config.attachedFile.has(two)) {
+      dataFlagSeen = true;
       addPath(entries, w, 'read', false, attachedValueSubject(w, 2));
       continue;
     }
-    if (t === '-v' || t === '-F') { i++; continue; }
+    if (!t.startsWith('--') && t.length > 2 && config.attachedSkip.has(two)) {
+      dataFlagSeen = true;
+      continue;
+    }
+    if (config.skipValues.has(t)) { i++; continue; }
     if (t.startsWith('-')) continue;
-    if (!fileFlagSeen && !positionalDataUsed) { positionalDataUsed = true; continue; }
-    addPath(entries, w, 'read');
+    if (!dataFlagSeen && !positionalDataUsed) { positionalDataUsed = true; continue; }
+    addPath(entries, w, pathRole);
   }
 }
 
@@ -678,7 +654,7 @@ function classifyGeneric(args: Word[], entries: Map<Word, PathEntry>): void {
 // Command unwrapping
 // ---------------------------------------------------------------------------
 
-function unwrapCommand(words: Word[]): { cmdIdx: number; cmdWord?: Word; argWords: Word[] } {
+function unwrapCommand(words: Word[]): { cmdWord?: Word; argWords: Word[] } {
   let i = 0;
   while (i < words.length) {
     const t = words[i]!.text;
@@ -691,7 +667,7 @@ function unwrapCommand(words: Word[]): { cmdIdx: number; cmdWord?: Word; argWord
     if (WRAPPERS.has(t)) { i++; continue; }
     break;
   }
-  return { cmdIdx: i, cmdWord: words[i], argWords: words.slice(i + 1) };
+  return { cmdWord: words[i], argWords: words.slice(i + 1) };
 }
 
 // ---------------------------------------------------------------------------
@@ -699,12 +675,26 @@ function unwrapCommand(words: Word[]): { cmdIdx: number; cmdWord?: Word; argWord
 // ---------------------------------------------------------------------------
 
 class Walker {
-  readonly uses: ShellUse[] = [];
+  uses: ShellUse[] = [];
 
-  walkScript(script: Script, state: Set<string>, offset: number, collect: boolean): Set<string> {
+  /**
+   * Run a sub-walk whose collected uses are discarded — a nested `bash -c`
+   * body is reported as one `nested` use instead of its inner paths.
+   */
+  private silently<T>(walk: () => T): T {
+    const saved = this.uses;
+    this.uses = [];
+    try {
+      return walk();
+    } finally {
+      this.uses = saved;
+    }
+  }
+
+  walkScript(script: Script, state: Set<string>, offset: number): Set<string> {
     let current = state;
     for (const item of script.items) {
-      const result = this.evalPipeline(item.pipeline, current, offset, collect);
+      const result = this.evalPipeline(item.pipeline, current, offset);
       const op = item.opAfter;
       if (op === '&&') current = result.success;
       else if (op === '||') current = result.fail;
@@ -717,13 +707,12 @@ class Walker {
     pipeline: Pipeline,
     state: Set<string>,
     offset: number,
-    collect: boolean,
   ): { success: Set<string>; fail: Set<string> } {
     if (pipeline.commands.length === 1) {
-      return this.evalCommand(pipeline.commands[0]!, state, offset, collect);
+      return this.evalCommand(pipeline.commands[0]!, state, offset);
     }
     for (const cmd of pipeline.commands) {
-      this.evalCommand(cmd, new Set(state), offset, collect);
+      this.evalCommand(cmd, new Set(state), offset);
     }
     return { success: new Set(state), fail: new Set(state) };
   }
@@ -732,20 +721,18 @@ class Walker {
     cmd: Command,
     state: Set<string>,
     offset: number,
-    collect: boolean,
   ): { success: Set<string>; fail: Set<string> } {
     if (cmd.kind === 'subshell') {
-      this.walkScript(cmd.script, new Set(state), offset + cmd.bodyStart, collect);
+      this.walkScript(cmd.script, new Set(state), offset + cmd.bodyStart);
       return { success: state, fail: state };
     }
-    return this.evalSimple(cmd, state, offset, collect);
+    return this.evalSimple(cmd, state, offset);
   }
 
   private evalSimple(
     cmd: SimpleCommand,
     state: Set<string>,
     offset: number,
-    collect: boolean,
   ): { success: Set<string>; fail: Set<string> } {
     const { cmdWord, argWords } = unwrapCommand(cmd.words);
     const cmdName = cmdWord ? cmdWord.text : '';
@@ -778,7 +765,7 @@ class Walker {
       if (target.text === '-') fail('cd-outside');
       addPath(entries, target, 'cd');
     } else if (cmdName !== '' && !DATA_COMMANDS.has(cmdName)) {
-      this.classifyArgs(cmdName, argWords, entries, state, offset, collect);
+      this.classifyArgs(cmdName, argWords, entries, state, offset);
     }
 
     let cdSuccess: Set<string> | null = null;
@@ -794,12 +781,12 @@ class Walker {
       const entry = entries.get(node.word);
       if (entry) {
         if (entry.role === 'cd') {
-          cdSuccess = this.checkCd(entry, state, offset, collect);
+          cdSuccess = this.checkCd(entry, state, offset);
         } else {
-          this.checkPath(entry, state, offset, collect);
+          this.checkPath(entry, state, offset);
         }
       }
-      this.walkWordSubsts(node.word, state, offset, collect);
+      this.walkWordSubsts(node.word, state, offset);
     }
 
     if (cmdName === 'cd' && cdSuccess !== null) {
@@ -814,13 +801,12 @@ class Walker {
     entries: Map<Word, PathEntry>,
     state: Set<string>,
     offset: number,
-    collect: boolean,
   ): void {
-    if (GREP_COMMANDS.has(cmdName)) { classifyGrep(args, entries); return; }
-    if (cmdName === 'sed') { classifySed(args, entries); return; }
-    if (cmdName === 'awk') { classifyAwk(args, entries); return; }
+    if (GREP_COMMANDS.has(cmdName)) { classifyDataArgs(GREP_CLASSIFIER, args, entries); return; }
+    if (cmdName === 'sed') { classifyDataArgs(SED_CLASSIFIER, args, entries); return; }
+    if (cmdName === 'awk') { classifyDataArgs(AWK_CLASSIFIER, args, entries); return; }
     if (INTERPRETERS.has(cmdName)) {
-      this.classifyInterpreter(cmdName, args, entries, state, offset, collect);
+      this.classifyInterpreter(cmdName, args, entries, state, offset);
       return;
     }
     if (FILE_COMMANDS.has(cmdName)) { classifyFile(cmdName, args, entries); return; }
@@ -834,7 +820,6 @@ class Walker {
     entries: Map<Word, PathEntry>,
     state: Set<string>,
     offset: number,
-    collect: boolean,
   ): void {
     const shFamily = SH_FAMILY.has(cmdName);
     const inlineFlag = shFamily ? '-c' : (cmdName === 'python' || cmdName === 'python3' ? '-c' : '-e');
@@ -852,17 +837,15 @@ class Walker {
           }
           const parsed = parseShell(body.text, 'posix');
           if (!parsed.ok) fail('unsupported-syntax', parsed.message);
-          this.walkScript(parsed.script, new Set(state), 0, false);
-          if (collect) {
-            this.uses.push({
-              start: body.start + offset,
-              end: body.end + offset,
-              role: 'read',
-              kind: 'nested',
-              text: body.text,
-              candidates: [...state],
-            });
-          }
+          this.silently(() => this.walkScript(parsed.script, new Set(state), 0));
+          this.uses.push({
+            start: body.start + offset,
+            end: body.end + offset,
+            role: 'read',
+            kind: 'nested',
+            text: body.text,
+            candidates: [...state],
+          });
         }
         continue;
       }
@@ -872,7 +855,7 @@ class Walker {
     }
   }
 
-  private checkPath(entry: PathEntry, state: Set<string>, offset: number, collect: boolean): void {
+  private checkPath(entry: PathEntry, state: Set<string>, offset: number): void {
     const t = entry.pathText;
     if (hasHomeReference(t)) fail('home-reference');
     if (isWindowsPath(t)) fail('windows-path');
@@ -903,10 +886,10 @@ class Walker {
       }
     }
 
-    if (collect) this.uses.push(this.buildUse(entry, analysis, state, offset));
+    this.uses.push(this.buildUse(entry, analysis, state, offset));
   }
 
-  private checkCd(entry: PathEntry, state: Set<string>, offset: number, collect: boolean): Set<string> {
+  private checkCd(entry: PathEntry, state: Set<string>, offset: number): Set<string> {
     const t = entry.pathText;
     if (hasParentSegment(t)) fail('parent-traversal');
     if (hasHomeReference(t)) fail('home-reference');
@@ -920,7 +903,7 @@ class Walker {
     const rooted = splitRooted(t);
     if (rooted && rooted.root === 'skills') fail('cd-outside');
 
-    if (collect) this.uses.push(this.buildUse(entry, analysis, state, offset));
+    this.uses.push(this.buildUse(entry, analysis, state, offset));
 
     const next = new Set<string>();
     if (rooted) {
@@ -953,12 +936,12 @@ class Walker {
     return use;
   }
 
-  private walkWordSubsts(word: Word, state: Set<string>, offset: number, collect: boolean): void {
+  private walkWordSubsts(word: Word, state: Set<string>, offset: number): void {
     for (const part of word.parts) {
       if (part.kind !== 'subst') continue;
       const delim = part.raw.startsWith('`') ? 1 : 2;
       const bodyOffset = offset + part.start + delim;
-      this.walkScript(part.script, new Set(state), bodyOffset, collect);
+      this.walkScript(part.script, new Set(state), bodyOffset);
     }
   }
 }
@@ -981,7 +964,7 @@ export function analyzeShell(text: string, context: ShellGuardContext): ShellAna
 
   const walker = new Walker();
   try {
-    walker.walkScript(parsed.script, new Set([context.cwd]), 0, true);
+    walker.walkScript(parsed.script, new Set([context.cwd]), 0);
   } catch (err) {
     if (err instanceof GuardViolationError) {
       return { violation: err.violation };

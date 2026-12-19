@@ -595,12 +595,17 @@ export class VirtualFileSystem {
     const expanded: [string, string][] = [];
     for (const [key, value] of rawReplacements) {
       if (key === "") continue;
-      expanded.push([key, value]);
+      const keys = [key];
       try {
         const real = realpathSync(key);
-        if (real && real !== key) expanded.push([real, value]);
+        if (real && real !== key) keys.push(real);
       } catch {
         // The path may not exist (yet); the lexical key still applies.
+      }
+      for (const k of keys) {
+        expanded.push([k, value]);
+        // A relative runRoot leaves the separator of the absolute form behind.
+        expanded.push([`/${k}`, value]);
       }
     }
     const replacements = expanded
@@ -610,8 +615,9 @@ export class VirtualFileSystem {
     let result = msg;
     for (const [realRoot, virtualRoot] of replacements) {
       const escaped = realRoot.replace(/[.*+?^${}()|[\]\\]/g, (ch) => "\\" + ch);
-      // Boundary-aware: only a key followed by '/' or the end of the string.
-      const pattern = new RegExp(`${escaped}(?=$|/)`, "g");
+      // Boundary-aware: only a key followed by '/', whitespace or the end of
+      // the string (captured stdout typically ends with a newline).
+      const pattern = new RegExp(`${escaped}(?=$|/|\\s)`, "g");
       result = result.replace(pattern, virtualRoot);
     }
     return result;
