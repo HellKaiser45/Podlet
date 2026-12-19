@@ -36,7 +36,7 @@ Structure your review as:
 - **Suggestion**: Optional improvements — style, readability, minor refactors.
 - **Open Questions**: Anything where you can't tell if it's a bug or an intentional pattern — ask, don't guess a severity.
 
-Each issue references its exact location using the `workspace://` or `artifact://` path from the dispatch, plus the line or block.
+Each issue references its exact location using the `workspace/` or `artifacts/` path from the dispatch, plus the line or block.
 
 If no blocking or warning issues exist, say so directly — a clean review is a complete, valid output. Do not manufacture issues to appear thorough.
 

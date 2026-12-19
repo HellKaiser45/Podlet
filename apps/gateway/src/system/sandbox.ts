@@ -14,6 +14,7 @@ import { getDocument } from "pdfjs-dist/legacy/build/pdf.mjs";
 import * as fflate from 'fflate';
 import { SerialQueue } from "../utils/serial-queue";
 import { classifyDir, classifyFile, isGitIgnored, approxTokensOf } from "./tree-policy";
+import { hasParentSegment } from "./virtual_paths";
 
 const MAX_PDF_PAGES = 20;
 // Inline media limits: base64 inflates by ~33% and providers reject huge bodies.
@@ -146,14 +147,6 @@ class PathEscape extends Error {
     super(message);
     this.name = "PathEscape";
   }
-}
-
-/**
- * True when any path segment is exactly `..`. Segment-based on purpose: a
- * filename that merely contains two dots (`..hidden`, `a..b.txt`) is legal.
- */
-function hasParentSegment(rel: string): boolean {
-  return rel.split(/[\\/]/).some(segment => segment === "..");
 }
 
 /**
@@ -589,7 +582,7 @@ export class VirtualFileSystem {
       [join(this.runRoot, "artifacts"), "artifacts"],
       [join(this.runRoot, "skills"), "skills"],
       [join(this.rootDir, "skills"), "skills"],
-      [this.runRoot, "."],
+      [this.runRoot, ""],
       [this.rootDir, ""],
     ];
     // A skill's real directory name is longer than the generic `skills` entry,
@@ -597,12 +590,29 @@ export class VirtualFileSystem {
     for (const link of this.skillLinks) {
       rawReplacements.push([link.location, `skills/${link.name}`]);
     }
-    const replacements = [...rawReplacements].sort((a, b) => b[0].length - a[0].length);
+    // Tool calls may print the realpath form (e.g. a spawned shell's cwd), so
+    // every key is matched in both its lexical and its resolved form.
+    const expanded: [string, string][] = [];
+    for (const [key, value] of rawReplacements) {
+      if (key === "") continue;
+      expanded.push([key, value]);
+      try {
+        const real = realpathSync(key);
+        if (real && real !== key) expanded.push([real, value]);
+      } catch {
+        // The path may not exist (yet); the lexical key still applies.
+      }
+    }
+    const replacements = expanded
+      .filter(([key]) => key !== "")
+      .sort((a, b) => b[0].length - a[0].length);
 
     let result = msg;
     for (const [realRoot, virtualRoot] of replacements) {
-      result = result.split(realRoot + sep).join(virtualRoot ? virtualRoot + "/" : "");
-      result = result.split(realRoot).join(virtualRoot || ".");
+      const escaped = realRoot.replace(/[.*+?^${}()|[\]\\]/g, (ch) => "\\" + ch);
+      // Boundary-aware: only a key followed by '/' or the end of the string.
+      const pattern = new RegExp(`${escaped}(?=$|/)`, "g");
+      result = result.replace(pattern, virtualRoot);
     }
     return result;
   }
@@ -1102,6 +1112,10 @@ export class VirtualFileSystem {
       ? "You operate inside a per-run directory. The map below is a SUMMARY; the repository is larger than the budget. Files not listed still exist — discover them with the tools."
       : "You operate inside a per-run directory. The tree below is **complete as of this turn** — it lists every file that existed when this prompt was built. There are no hidden files, no other directories, and no external sources to check.";
 
+    const rule1 = mapMode
+      ? "1. The map above is a **SUMMARY** — files not listed may exist; discover them with the tools."
+      : "1. A file not listed in the tree below **does not exist**. Do not reference it, guess its path, or attempt to access it.";
+
     const treeHeading = mapMode
       ? "## Repository map (large tree — explore with tools)"
       : "## Complete File Tree";
@@ -1112,8 +1126,8 @@ export class VirtualFileSystem {
 ${opening}
 
 **ABSOLUTE RULES — never violated under any circumstance:**
-1. A file not listed in the tree below **does not exist**. Do not reference it, guess its path, or attempt to access it.
-2. All paths are **relative to your run root** (your working directory) and MUST begin with \`workspace/\`, \`artifacts/\` or \`skills/\`. No exceptions.
+${rule1}
+2. Tool paths MUST begin with \`workspace/\`, \`artifacts/\` or \`skills/\`. **execute_shell** takes a required \`cwd\` of \`workspace/\` or \`artifacts/\` (optionally a subdirectory): relative paths in a shell command resolve against that cwd; words starting with those three names always mean the root. Never use absolute paths, \`~\` or \`..\`.
 3. Absolute paths (\`/etc\`, \`~\`, \`../\`) are rejected.
 4. \`workspace/\` is **read-only** input. Never write to it.
 5. \`artifacts/\` is your **write space**. All files you produce go here.
@@ -1138,6 +1152,8 @@ ${skillsRule}
 - **workspace/** — User-provided input files. Read-only source of truth.
 - **artifacts/** — Your working output space. Write all produced files here.
 ${skillsRootBullet}
+- **execute_shell cwd:** \`cwd\` is REQUIRED: \`workspace/\` or \`artifacts/\`, optionally a subdirectory (e.g. \`artifacts/analysis\`). Relative paths resolve against \`cwd\`; words starting with \`workspace/\`, \`artifacts/\` or \`skills/\` always mean that root (write \`./skills/x\` for a local directory named like a root). Never use absolute paths, \`~\` or \`..\` (.. is blocked even inside a root). Only artifacts/ is writable.
+- **Shell dialect:** The shell is bash-like Bun Shell: use \`$(...)\` for substitution; no \`&\` background, no \`|&\`, no \`$((...))\`, no loops or \`if\`, no \`\${x:-y}\`. Join commands with \`&&\`, \`||\`, \`;\`. Paths inside script bodies (\`python -c "..."\`, \`node -e "..."\`) are relative to cwd and are not translated — use relative paths there.
 - A repository or dataset you clone with execute_shell must land under \`artifacts/\` (e.g. \`git clone <url> artifacts/<name>\`). Anything created outside \`workspace/\`, \`artifacts/\` and \`skills/\` is invisible to read_file and does not appear in the tree below.
 - execute_shell can write only inside \`artifacts/\`; workspace/ and skills/ are read-only. The shell guard blocks out-of-root paths, absolute paths, home references and destructive writes outside artifacts/ before execution. Temporary files and tool caches also live under \`artifacts/\`.
 - Images are attached to the conversation after a see_image call — the receipt you get back is metadata only, so do not try to read the pixels back out of it.
@@ -1147,6 +1163,7 @@ ${skillsRootBullet}
 Paths are relative and start with a root segment.
 - Correct:   \`artifacts/report.md\`, \`workspace/input.txt\`, \`skills/pdf-tools/SKILL.md\`
 - Incorrect: \`/artifacts/report.md\` ← leading slash, will be rejected
+- The only exception: execute_shell paths that do not start with a root name are relative to its \`cwd\` argument.
 
 ${treeHeading}
 ${treeSection}
