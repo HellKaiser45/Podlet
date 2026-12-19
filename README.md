@@ -96,11 +96,6 @@ skips putting `podlet` on your `PATH`, `--open-ui` opens the UI when done).
 > `podlet --start-ui` serves the *built* frontend bundle (`apps/web/dist`, built
 > by the installer); rebuild it with `bun run build` after changing web code.
 
-> [!WARNING]
-> **Docker is experimental right now and not recommended.** The compose setup
-> exists in the repo but has known issues for basic use — use the native
-> installer above.
-
 ---
 
 ## CLI

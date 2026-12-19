@@ -20,8 +20,6 @@ const pythonPort = config.server?.pythonPort ?? 8000;
 const webPort = config.server?.webPort ?? 3002;
 const host = config.server?.host ?? '127.0.0.1';
 
-const isDocker = process.env.PODLET_DOCKER === '1';
-
 // ── Track children ───────────────────────────────────────
 
 const children: ReturnType<typeof Bun.spawn>[] = [];
@@ -76,34 +74,26 @@ async function main() {
   console.log('  ╚════════════════════════════════════════╝');
   console.log('');
 
-  if (isDocker) {
-    console.log('  Running in Docker mode. Only starting gateway.');
-    console.log('  Other services are managed by Docker Compose.');
-    console.log('');
+  // 1. Python / FastAPI backend
+  const venvDir = path.join(repoRoot, 'agent_core_py', '.venv');
+  if (!existsSync(venvDir)) {
+    console.error('  [!] Python venv not found. Run "bun run init" first.');
+    process.exit(1);
   }
 
-  if (!isDocker) {
-    // 1. Python / FastAPI backend
-    const venvDir = path.join(repoRoot, 'agent_core_py', '.venv');
-    if (!existsSync(venvDir)) {
-      console.error('  [!] Python venv not found. Run "bun run init" first.');
-      process.exit(1);
-    }
+  const pythonBin = isWin
+    ? path.join(venvDir, 'Scripts', 'python.exe')
+    : path.join(venvDir, 'bin', 'python');
 
-    const pythonBin = isWin
-      ? path.join(venvDir, 'Scripts', 'python.exe')
-      : path.join(venvDir, 'bin', 'python');
+  console.log('  [python] Starting on ' + host + ':' + pythonPort);
+  start('python', pythonBin, [
+    '-m', 'uvicorn', 'main:app',
+    '--host', host,
+    '--port', String(pythonPort),
+  ], { cwd: path.join(repoRoot, 'agent_core_py') });
 
-    console.log('  [python] Starting on ' + host + ':' + pythonPort);
-    start('python', pythonBin, [
-      '-m', 'uvicorn', 'main:app',
-      '--host', host,
-      '--port', String(pythonPort),
-    ], { cwd: path.join(repoRoot, 'agent_core_py') });
-
-    // Wait for Python to bind
-    await new Promise((r) => setTimeout(r, 2000));
-  }
+  // Wait for Python to bind
+  await new Promise((r) => setTimeout(r, 2000));
 
   // 2. Gateway (Elysia/Bun)
   console.log('  [gateway] Starting on ' + host + ':' + gatewayPort);
@@ -116,26 +106,20 @@ async function main() {
 
   await new Promise((r) => setTimeout(r, 1000));
 
-  if (!isDocker) {
-    // 3. Web UI (SolidJS / Vite dev server)
-    console.log('  [web] Starting on http://localhost:' + webPort);
-    start('web', 'bun', [
-      'run', '--filter', '@podlet/web', 'dev',
-    ], {
-      cwd: repoRoot,
-      env: { ...process.env, PORT: String(webPort) },
-    });
-  }
+  // 3. Web UI (SolidJS / Vite dev server)
+  console.log('  [web] Starting on http://localhost:' + webPort);
+  start('web', 'bun', [
+    'run', '--filter', '@podlet/web', 'dev',
+  ], {
+    cwd: repoRoot,
+    env: { ...process.env, PORT: String(webPort) },
+  });
 
   console.log('');
   console.log('  ─────────────────────────────────────────');
-  if (isDocker) {
-    console.log('  Frontend available at: http://localhost:' + webPort);
-  } else {
-    console.log('  Gateway:    http://localhost:' + gatewayPort);
-    console.log('  Python LLM: http://localhost:' + pythonPort);
-    console.log('  Web UI:     http://localhost:' + webPort);
-  }
+  console.log('  Gateway:    http://localhost:' + gatewayPort);
+  console.log('  Python LLM: http://localhost:' + pythonPort);
+  console.log('  Web UI:     http://localhost:' + webPort);
   console.log('  ─────────────────────────────────────────');
   console.log('  Press Ctrl+C to stop all services.');
   console.log('');

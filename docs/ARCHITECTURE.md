@@ -104,8 +104,6 @@ scripts/
 
 ## 3. Data layout — `~/.podlet`
 
-Docker bind-mounts this to `/root/.podlet`; `HOME=/root` is pinned in the image so `homedir()` resolves consistently.
-
 ```
 ~/.podlet/
   config.json            ports, host, db name, safemode, vision settings
@@ -358,8 +356,6 @@ scripts/
 
 ## 3. Data layout — `~/.podlet`
 
-Docker bind-mounts this to `/root/.podlet`; `HOME=/root` is pinned in the image so `homedir()` resolves consistently.
-
 ```
 ~/.podlet/
   config.json            ports, host, db name, safemode, vision settings
@@ -511,15 +507,12 @@ This project targets **Bun** (1.3+) end to end. Node APIs work, but each one you
 | Run and message ids | `crypto.randomUUID()` / `randomUUIDv7()` from `'bun'` — no `uuid` package |
 | Web scripts | every script is `bun --bun vite` / `bun --bun vite build` / `bun --bun vite preview` — Vite on Bun's runtime, not Node's |
 | Gateway dev script | `bun run --watch src/start_prod_server.ts` |
-| Base images | `oven/bun:1` (frontend build) and `oven/bun:1-debian` (gateway). No Node base image anywhere, and `npx` does not appear in the image — `.podlet/mcp.json` launches MCP servers with `bunx` |
 | SQLite | `bun:sqlite` via drizzle |
 
 ### Scripts and tooling rules
 
 - Every `package.json` script runs through Bun. A bare `vite` / `tsc` / `node` invocation is a bug — prefix with `bun --bun` when the tool must run on Bun's runtime.
-- Base images are `oven/bun`. Do not introduce a Node base image, and do not reintroduce `npx`.
 - One lockfile: `bun.lock`. Never commit `package-lock.json`, `yarn.lock`, or `pnpm-lock.yaml`.
-- `oven/bun:1-debian` is used (not alpine) because the gateway needs Chromium, Python, and shared libraries for MCP servers.
 - **There is no test suite.** The repo has no test runner and no `test` script; the suites were deleted by an explicit maintainer decision. Do not reintroduce a test framework without that decision, and do not treat "it compiles" as coverage.
 
 ---
@@ -558,10 +551,9 @@ bun run dev:gateway              # gateway only (--watch)
 bun run dev:web                  # web only
 bun run typecheck                # tsc --noEmit in apps/gateway then apps/web
 bun run build                    # bun --bun vite build for apps/web
-docker compose up --build        # full stack (build UNVERIFIED — see §6)
 ```
 
-Prerequisites: Bun ≥ 1.3, Docker (optional), Python 3.12 (only for local `agent_core_py`).
+Prerequisites: Bun ≥ 1.3, Python 3.12 (only for local `agent_core_py`).
 
 There is no test command. `bun run typecheck` and `bun run build` are the checks that exist.
 

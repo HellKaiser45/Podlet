@@ -77,9 +77,9 @@ P3  M    generic CRUD route factory (11 files in api-routes today)        api-ro
 P3  S    trim redundant comments                                          gateway
 
 DOCS / OPS
-P1  ?    DOCKER: still unstable. DECISION: fix or retire compose.yml.
-           README now says "experimental, not recommended"; landlock note obsolete.
-P2  XS   compose.yml: --user, no ~/.ssh, no full env, workspace ro        compose.yml
+P2  S    DOCKER: retired from dev (Dockerfile, compose.yml, entrypoint,     removed
+           .dockerignore, agent_core_py/Dockerfile, PODLET_DOCKER). Rework properly
+           later and re-land then.
 P2  XS   lazy run-dir creation (empty chat = no dir), GC as backstop      sandbox.ts
 
 FEATURES / FOLLOW-UPS
@@ -196,7 +196,7 @@ CLEANUP (landed)
 - Landlock / jail fail-closed / jail verification: removed in v1.0.0. The boundary is
   the shell guard + per-run root + approvals (deny-list model, documented as such).
 - "DOCKER: fail-closed jail may refuse execute_shell under seccomp": moot without jail;
-  Docker is now marked experimental in README, decision still open (see TODO).
+  Docker images and compose removed from dev — to be reworked (see TODO).
 - "CLI: podlet run / --detach / runs tail (parked by owner)": podlet run + sessions +
   runs + agents + skills shipped; --detach and runs tail remain (see FEATURES).
 - "binary deny-list removed", "?override=1 machinery removed", attachments every file

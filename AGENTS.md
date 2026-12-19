@@ -7,7 +7,7 @@ Operational contract for AI coding agents and new contributors working in this r
 
 ## Non-negotiables
 
-1. **Everything runs on Bun.** Use `Bun.file`, `Bun.write`, `Bun.spawn`, `Bun.$`, `bun:sqlite`, `Bun.CryptoHasher`, `crypto.randomUUID()`. Keep `node:path` and structural `node:fs/promises` calls — Bun has no equivalent. Web scripts are `bun --bun vite`; base images are `oven/bun`; `npx` is replaced by `bunx`. The full replacement table is in the architecture doc §5.
+1. **Everything runs on Bun.** Use `Bun.file`, `Bun.write`, `Bun.spawn`, `Bun.$`, `bun:sqlite`, `Bun.CryptoHasher`, `crypto.randomUUID()`. Keep `node:path` and structural `node:fs/promises` calls — Bun has no equivalent. Web scripts are `bun --bun vite`; `npx` is replaced by `bunx`. The full replacement table is in the architecture doc §5.
 2. **New gateway calls use the Eden treaty client.** All web→gateway HTTP goes through `packages/api-client` (`treaty<App>`), surfaced as `api` from `apps/web/src/utils/api/share.api.ts`. HTTP lives in `apps/web/src/utils/api/`; do not add `fetch()` to a store — add a typed route instead. **Raw `fetch` is allowed only with a justification comment** stating why Eden cannot express the call. The complete list of current exceptions is the five functions in `apps/web/src/utils/api/file.api.ts`: three browser `<a href>` navigations (`downloadFile`, `downloadFolder`, `artifactFileUrl`) and two marked `EDEN-TODO` for param encoding (`deleteFile`, `updateFileContent` — a virtual path with slashes must travel as one percent-encoded `:fileid` segment, and Eden appends dynamic params verbatim). See §4.
 3. **Never break the `App` type.** `apps/gateway/src/index.ts` must export `Awaited<ReturnType<typeof createServer>>` and must not call `createServer` at module scope. `packages/api-client` imports it with `import type`, so the type crosses the package boundary without executing the server. If you find `as unknown as Parameters<typeof api.x.post>[0]`, this regression is back.
 4. **All filesystem paths go through `VirtualFileSystem.resolveVirtual()`.** It is the path-traversal boundary. Valid prefixes are exactly `workspace/`, `artifacts/`, `skills/`.
@@ -53,7 +53,6 @@ bun run dev:gateway
 bun run dev:web
 bun run typecheck     # tsc --noEmit in apps/gateway and apps/web
 bun run build         # bun --bun vite build (apps/web)
-docker compose up --build
 ```
 
 ## Notes for this branch
