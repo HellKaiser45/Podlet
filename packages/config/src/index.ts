@@ -18,16 +18,12 @@ export function isApprovalMode(value: unknown): value is ApprovalMode {
  * Precedence:
  *  - an explicit, valid `features.approvals` wins;
  *  - a present but invalid `features.approvals` falls back to `auto-all`;
- *  - otherwise legacy `features.safemode === true` maps to `ask`;
  *  - anything else (missing) defaults to `auto-all`.
  */
 export function resolveApprovalsMode(features?: ConfigFile['features']): ApprovalMode {
   const raw = features?.approvals;
   if (raw !== undefined) {
     return isApprovalMode(raw) ? raw : 'auto-all';
-  }
-  if (features?.safemode === true) {
-    return 'ask';
   }
   return 'auto-all';
 }
