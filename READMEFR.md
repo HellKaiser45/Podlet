@@ -318,8 +318,7 @@ fichiers cachés dans votre explorateur pour le voir.
     "path": "podlet.db"
   },
   "features": {
-    "approvals": "auto-all",
-    "vision": { "enabled": true, "max_edge": 1568, "max_images_per_call": 4 }
+    "approvals": "auto-all"
   }
 }
 ```
@@ -334,9 +333,6 @@ fichiers cachés dans votre explorateur pour le voir.
 | `server.webPort` | nombre | `3002` | Port de dev de l'interface web ; détermine aussi l'origine CORS. |
 | `database.path` | chaîne | `"podlet.db"` | Nom du fichier SQLite dans `~/.podlet`. |
 | `features.approvals` | chaîne | `"auto-all"` | Ce qui se passe avant qu'un agent modifie un fichier ou lance une commande. Voir [Approbations](#approbations). Modifiable dans la page **Settings**. |
-| `features.vision.enabled` | booléen | `true` | Interrupteur global de l'outil de lecture d'images. |
-| `features.vision.max_edge` | nombre | `1568` | Bord le plus long utilisé lors du redimensionnement d'une image avant envoi. |
-| `features.vision.max_images_per_call` | nombre | `4` | Nombre d'images qu'un appel `see_image` peut demander. |
 
 ### `.env`
 

@@ -46,16 +46,7 @@ export interface ConfigFile {
     approvals?: ApprovalMode | string;
     /** Legacy boolean; still read for backward compatibility. */
     safemode?: boolean;
-    vision?: {
-      enabled?: boolean;
-      max_images_per_call?: number;
-    };
   };
-}
-
-export interface VisionSettings {
-  enabled: boolean;
-  max_images_per_call: number;
 }
 
 /**
@@ -96,7 +87,6 @@ export interface AppConfig {
   dbPath: string;
   corsOrigin: string;
   approvals: ApprovalMode;
-  vision: VisionSettings;
 }
 
 //==============================

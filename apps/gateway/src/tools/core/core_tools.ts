@@ -766,7 +766,6 @@ class SeeImageTool implements ITool {
             description: 'One or more relative image paths to look at (e.g. workspace/screenshots/home.png, artifacts/out/chart.jpg)',
             items: { type: 'string' },
             minItems: 1,
-            maxItems: 4,
           },
         },
         required: ['paths'],
