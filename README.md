@@ -98,6 +98,38 @@ skips putting `podlet` on your `PATH`, `--open-ui` opens the UI when done).
 
 ---
 
+## From your phone
+
+The gateway binds your LAN (`0.0.0.0`) by default. Loopback —
+`http://localhost:3000` — needs nothing.
+
+- **Opening it on your phone:** the web UI shows a **Use on your phone** panel
+  whose big QR is the HTTPS pairing URL — scan it. The panel also has a
+  "Without HTTPS (chat only — no microphone)" link for the plain listener. On
+  a headless box the terminal prints the pairing URL and a QR for both http
+  and https at startup instead. Any device that has that URL is paired. The
+  panel itself is loopback-only, since the endpoint hands out the token.
+- **Running it in the background:** `podlet service install` sets Podlet up as
+  a per-user service — a systemd user unit + linger on Linux, a LaunchAgent on
+  macOS, a Startup `.cmd` on Windows — so it survives logout and reboot. No
+  `sudo`.
+- **Phone microphone needs HTTPS — and it is on by default:** the gateway
+  serves the plain listener on `port` and a TLS listener with a self-signed
+  certificate on `port + 1`, so the phone microphone works with no extra flag.
+  The phone warns once on that certificate — accept it (Advanced → Proceed).
+  Chrome forgets that acceptance after about 7 days, so you re-accept roughly
+  weekly. Set `"https": false` in `config.json` to turn the TLS listener off;
+  `podlet serve --https` (or `PODLET_HTTPS=1`) forces it on. A certificate
+  signed by a local CA (`mkcert`) removes the warning entirely if you want
+  that.
+- **Networks you do not control** (cafe, airport, hotel): some routers block
+  device-to-device traffic, so the phone may not reach the machine at all.
+  Use a tunnel (Tailscale, WireGuard) there.
+- **Firewall:** the first LAN start may trigger the OS firewall prompt; on
+  Linux, `sudo ufw allow 3000/tcp`.
+
+---
+
 ## CLI
 
 `podlet` is the scriptable front door to the gateway: an HTTP + SSE client, plus
@@ -299,9 +331,10 @@ your file explorer to see it.
 {
   "server": {
     "port": 3000,
-    "host": "127.0.0.1",
+    "host": "0.0.0.0",
     "pythonPort": 8000,
-    "webPort": 3002
+    "webPort": 3002,
+    "https": true
   },
   "database": {
     "path": "podlet.db"
@@ -317,9 +350,11 @@ your file explorer to see it.
 | Field | Type | Default | Effect |
 |---|---|---|---|
 | `server.port` | number | `3000` | Gateway API port. |
-| `server.host` | string | `"127.0.0.1"` | Bind address (`0.0.0.0` exposes it to your network). |
+| `server.host` | string | `"0.0.0.0"` | Bind address. The default binds your LAN; `127.0.0.1` restricts it to this machine. Requests from other devices need the pairing token. |
 | `server.pythonPort` | number | `8000` | Python backend port. |
-| `server.webPort` | number | `3002` | Web UI dev port; also derives the CORS origin. |
+| `server.webPort` | number | `3002` | Web UI dev port (Vite dev server only; the served app does not use it). |
+| `server.https` | boolean | `true` | Also serve HTTPS on port+1 with a self-signed cert, so the phone microphone works. `"https": false` disables the TLS listener; `podlet serve --https` / `PODLET_HTTPS=1` forces it on. |
+| `server.publicUrl` | string | (none) | Advertised URL the phone should open, e.g. `http://podlet.local:3000`. Overrides the detected LAN address in the pairing URL/QR and the cert SAN. Use it on a homeserver with DHCP. |
 | `database.path` | string | `"podlet.db"` | SQLite file name inside `~/.podlet`. |
 | `features.approvals` | string | `"auto-all"` | What happens before an agent changes a file or runs a command. See [Approvals](#approvals). Editable in the **Settings** page. |
 
@@ -526,7 +561,7 @@ LLM calls only.
 ## Contributing
 
 Any contribution is welcome — issues, ideas, fixes. Feedback will be
-considered. See [AGENTS.md](AGENTS.md) for architecture notes.
+considered.
 
 ---
 

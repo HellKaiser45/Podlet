@@ -310,9 +310,10 @@ fichiers cachés dans votre explorateur pour le voir.
 {
   "server": {
     "port": 3000,
-    "host": "127.0.0.1",
+    "host": "0.0.0.0",
     "pythonPort": 8000,
-    "webPort": 3002
+    "webPort": 3002,
+    "https": true
   },
   "database": {
     "path": "podlet.db"
@@ -328,9 +329,11 @@ fichiers cachés dans votre explorateur pour le voir.
 | Champ | Type | Valeur par défaut | Effet |
 |---|---|---|---|
 | `server.port` | nombre | `3000` | Port de l'API de la gateway. |
-| `server.host` | chaîne | `"127.0.0.1"` | Adresse d'écoute (`0.0.0.0` l'expose sur votre réseau). |
+| `server.host` | chaîne | `"0.0.0.0"` | Adresse d'écoute. Par défaut la gateway écoute sur votre réseau ; `127.0.0.1` la restreint à cette machine. Les requêtes venant d'autres appareils exigent le jeton d'appairage. |
 | `server.pythonPort` | nombre | `8000` | Port du backend Python. |
-| `server.webPort` | nombre | `3002` | Port de dev de l'interface web ; détermine aussi l'origine CORS. |
+| `server.webPort` | nombre | `3002` | Port de dev de l'interface web (serveur de dev Vite uniquement ; l'application servie ne l'utilise pas). |
+| `server.https` | booléen | `true` | Sert aussi HTTPS sur port+1 avec un certificat auto-signé, pour que le micro du téléphone fonctionne. `"https": false` désactive l'écouteur TLS ; `podlet serve --https` / `PODLET_HTTPS=1` le force. |
+| `server.publicUrl` | chaîne | (aucune) | URL annoncée que le téléphone doit ouvrir, par ex. `http://podlet.local:3000`. Remplace l'adresse LAN détectée dans l'URL/QR d'appairage et dans le SAN du certificat. À utiliser sur un serveur avec DHCP. |
 | `database.path` | chaîne | `"podlet.db"` | Nom du fichier SQLite dans `~/.podlet`. |
 | `features.approvals` | chaîne | `"auto-all"` | Ce qui se passe avant qu'un agent modifie un fichier ou lance une commande. Voir [Approbations](#approbations). Modifiable dans la page **Settings**. |
 
@@ -540,7 +543,7 @@ la gateway ; elles sont injectées uniquement dans les appels LLM.
 ## Contribuer
 
 Toute contribution est la bienvenue — issues, idées, correctifs. Le feedback sera
-considéré. Consultez [AGENTS.md](AGENTS.md) pour les notes d'architecture.
+considéré.
 
 ---
 

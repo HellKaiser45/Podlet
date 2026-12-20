@@ -33,7 +33,6 @@ Sections: 1 RELEASE GATE | 2 TODO (still in code) | 3 DONE since last review
 2. TODO  --  still present in the code at v1.0.0
 =========================================================================
 SECURITY
-P0  XS   python: CORS allow_origins=["*"] + allow_credentials=True        main.py
 P0  XS   HIL: gate apply_diff + stage_files (keyword heuristic in
            isEditingTool() misses both)                                   hil-manager.ts
 
@@ -139,13 +138,26 @@ MODELS / CAPABILITIES
 [x] user-set per-model capability flags (image/video/audio/file)
 [x] voice input via local faster-whisper (transcribe route)
 [x] LLM retries: transient-error retry policy + longer backoff           core.py
-[x] bind 127.0.0.1 by default                                           packages/config
+[x] default bind 0.0.0.0 (LAN) with pairing token; loopback needs no token packages/config
+[x] TLS listener on port+1, self-signed cert (SAN = hostname + LAN IPs) apps/gateway/tls.ts
 [x] conversation label never rewritten (renames persist)                db_history_client.ts
 [x] SSE heartbeat/keepalive on the wire                                 stream_handler.ts
 [x] web: stream per run with reconnect/backoff (supersedes EventSource Map design)
 [x] shell: artifacts/ is the only writable and scratch directory; VFS cleanups
 [x] MCP: virtual path translation in tool args; server instructions + annotations passed
 [x] skills identified by SKILL.md name, not directory name
+[x] python core: CORS removed entirely (CORSMiddleware deleted, CoreSecretMiddleware
+      shared-secret header added, uvicorn bound to 127.0.0.1; gateway is the only client)
+                                                                        agent_core_py/main.py
+
+
+NETWORK / ACCESS
+[x] pairing URL + terminal QR (http and https), PhonePanel in the web UI apps/cli/pairing.ts
+[x] per-user service install/status/uninstall (systemd user unit + linger,
+      LaunchAgent, Windows Startup .cmd); survives logout and reboot    apps/cli/src/service.ts
+[x] server.publicUrl for DHCP/homeserver installs (advertised URL + cert SAN)
+[x] `bun run start` delegates to the serve --ui path (dev server out of the
+      default start path)                                               scripts/start.ts
 
 
 =========================================================================
