@@ -1,8 +1,15 @@
 import { readdir } from "node:fs/promises";
 import { join, resolve, sep } from 'node:path'
-import { Agent } from "../types"
+import { Agent, AgentGeneration } from "../types"
 import { SerialQueue } from "../utils/serial-queue"
 
+/**
+ * An update patch for an agent. `generation: null` is an explicit "remove the
+ * field", the same convention ModelsManager uses for its patch fields.
+ */
+export type AgentPatch = Omit<Partial<Agent>, 'generation'> & {
+  generation?: AgentGeneration | null;
+};
 
 export default class AgentsManager {
   private readonly agentsDir: string;
@@ -29,7 +36,7 @@ export default class AgentsManager {
         try {
           // Bun caches import()ed modules by path, so in-place rewrites (the
           // rename cascade) would stay invisible to this reload
-          return (await Bun.file(join(this.agentsDir, filePath)).json()) as Agent;
+          return (await Bun.file(join(this.agentsDir, filePath)).json()) as Record<string, any>;
         } catch (e) {
           console.warn(`[AgentsManager] skipping unreadable agent file: ${filePath}`, e);
           return null;
@@ -38,14 +45,24 @@ export default class AgentsManager {
     );
 
     for (let i = 0; i < results.length; i++) {
-      const agent = results[i];
-      if (!agent) continue;
-      if (typeof agent.agentId !== 'string' || !/^[a-zA-Z0-9_-]{1,58}$/.test(agent.agentId)) {
+      const raw = results[i];
+      if (!raw) continue;
+      if (typeof raw.agentId !== 'string' || !/^[a-zA-Z0-9_-]{1,58}$/.test(raw.agentId)) {
         console.warn(`[AgentsManager] skipping agent file with invalid agent id: ${filePaths[i]}`);
         continue;
       }
+      const filename = filePaths[i];
+      // Legacy migration: agents used to carry a provider-tool on/off map
+      // (`provider_tools`, or the older `builtin_tools`) and a `web_search`
+      // boolean. Web search is gone entirely, so all three obsolete keys are
+      // dropped on load, before validation, and the next save writes the new shape.
+      delete raw.provider_tools;
+      delete raw.builtin_tools;
+      delete raw.web_search;
+      const agent = raw as Agent;
+
       this.agents[agent.agentId] = agent;
-      this.agentIdToFilename.set(agent.agentId, filePaths[i]);
+      this.agentIdToFilename.set(agent.agentId, filename);
     }
   }
 
@@ -62,9 +79,12 @@ export default class AgentsManager {
       throw new Error(`Invalid prompt path: path traversal detected`);
     }
 
-    const { default: prompt } = await import(resolvedPath, { with: { type: "text" } })
+    const file = Bun.file(resolvedPath);
+    if (!(await file.exists())) {
+      throw new Error(`Prompt file not found for agent: ${agentId}`);
+    }
 
-    return prompt
+    return await file.text();
   }
 
   private simpleHash(str: string): string {
@@ -99,7 +119,7 @@ export default class AgentsManager {
     });
   }
 
-  async update(agentId: string, partial: Partial<Agent>): Promise<Agent> {
+  async update(agentId: string, partial: AgentPatch): Promise<Agent> {
     return this.serialQueue.enqueue(async () => {
       const existing = this.agents[agentId];
       if (!existing) {
@@ -109,7 +129,12 @@ export default class AgentsManager {
       if (!filename) {
         throw new Error('Agent file not found: ' + agentId);
       }
-      const { agentId: requestedAgentId, ...safePartial } = partial;
+      const { agentId: requestedAgentId, ...restPartial } = partial;
+      // `generation: null` clears the field on the merged agent; it is stripped
+      // here so a null can never reach the stored object.
+      const clearedGeneration = restPartial.generation === null;
+      const safePartial = { ...restPartial } as unknown as Partial<Agent>;
+      if (clearedGeneration) delete safePartial.generation;
       const newAgentId = requestedAgentId?.trim();
 
       if (newAgentId && newAgentId !== agentId) {
@@ -121,6 +146,7 @@ export default class AgentsManager {
         }
 
         const renamed: Agent = { ...existing, ...safePartial, agentId: newAgentId };
+        if (clearedGeneration) delete renamed.generation;
         const newFilename = this.toFilename(newAgentId);
         for (const [otherId, otherFilename] of this.agentIdToFilename) {
           if (otherId !== agentId && otherFilename === newFilename) {
@@ -167,6 +193,8 @@ export default class AgentsManager {
       }
 
       const updated = { ...existing, ...safePartial };
+      // An explicit null removed the field; a partial object is kept as given.
+      if (clearedGeneration) delete updated.generation;
       const filepath = join(this.agentsDir, filename);
       await Bun.file(filepath).write(JSON.stringify(updated, null, 2));
       this.agents[agentId] = updated;

@@ -73,7 +73,7 @@ export default function ApprovalPanel() {
                 </pre>
 
                 <Show when={pa.description}>
-                  <p class="text-xs text-base-content/50 mb-2">{pa.description}</p>
+                  <p class="text-xs text-base-content/70 mb-2">{pa.description}</p>
                 </Show>
 
                 <Show when={!decided()}>
@@ -117,7 +117,7 @@ export default function ApprovalPanel() {
           SUBMIT DECISIONS ({Object.keys(decisions()).length}/{pending().length})
         </button>
         <Show when={!allDecided() && pending().length > 0}>
-          <span class="text-xs text-base-content/40">
+          <span class="text-xs text-base-content/65">
             Decide on all tools to continue
           </span>
         </Show>

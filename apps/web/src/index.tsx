@@ -1,11 +1,16 @@
 import './index.css';
 import { render } from 'solid-js/web';
 import { Router, Route } from '@solidjs/router'
-import 'solid-devtools';
+if (import.meta.env.DEV) {
+  await import('solid-devtools');
+}
 import App from './App';
 import AgentBuilder from './routes/AgentBuilder';
-import PlaygroundPage from './routes/playground';
-import Sidebar from './components/sidebar';
+import ModelsPage from './routes/Models';
+import McpsPage from './routes/Mcps';
+import SkillsPage from './routes/Skills';
+import PromptsPage from './routes/Prompts';
+import SettingsPage from './routes/Settings';
 import Chat from './components/chat/mainChat';
 
 
@@ -20,8 +25,11 @@ if (import.meta.env.DEV && !(root instanceof HTMLElement)) {
 render(() => (
   <Router root={App} >
     <Route path={"/"} component={AgentBuilder} />
-    <Route path={"/playground"}
-      component={PlaygroundPage} />
+    <Route path={"/models"} component={ModelsPage} />
+    <Route path={"/mcps"} component={McpsPage} />
+    <Route path={"/skills"} component={SkillsPage} />
+    <Route path={"/prompts"} component={PromptsPage} />
+    <Route path={"/settings"} component={SettingsPage} />
     <Route path={'/chat/:runid'} component={Chat} />
   </Router>
 

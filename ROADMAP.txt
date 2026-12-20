@@ -1,0 +1,242 @@
+PODLET ROADMAP
+==============
+size: XS <1h | S <0.5d | M 1-2d | L multi-day
+priority: P0 blocking | P1 high | P2 quality | P3 later
+[x] = done and merged to dev
+
+Last reviewed: 2026-12-18, at v1.0.0 prep (dev @ e18e846).
+Sections: 1 RELEASE GATE | 2 TODO (still in code) | 3 DONE since last review
+| 4 DONE (history) | 5 NO LONGER RELEVANT | 6 DESIGN NOTES | 7 DEFERRED
+
+
+=========================================================================
+1. RELEASE GATE (v1.0.0)  --  what is left before main can take the tag
+=========================================================================
+[ ] P0 S   Windows smoke test: install.ps1 + basic `podlet run`
+              (PowerShell installer never executed; cmd.exe shell path and
+               junction skill links never run on Windows either)      scripts/install.ps1
+[ ] P0 XS  merge dev -> main; tag v1.0.0; GitHub release from CHANGELOG.md
+[ ] P0 XS  confirm README one-liners work from main (they point at /main/ since e18e846)
+[ ] P1 XS  Windows: normalize `\\?\` prefix when comparing readlink() of a junction
+              in ensureSymlink reuse check (else the link is recreated every run)   sandbox.ts
+[ ] P1 XS  Windows: clearer warning when a skill link cannot be created
+              (FAT/network drives: shell misses skills/, read_file still works)     sandbox.ts
+[ ] P1 S   fresh-machine install E2E: uv bootstrap -> Python 3.12 -> venv -> pip -> build -> open UI
+[ ] P1 S   real LLM end-to-end `podlet run` with tool calls + approvals
+              (runs so far only against stub core / unit tests; no keys in CI env)
+[ ] P1 XS  `podlet run` default agent id "default" is not in the seeded agents
+              (assistant, coder, orchestrator, reviewer) -- alias to assistant, seed a
+              default, or validate with a 400 + list                             cli/run.ts
+
+
+=========================================================================
+2. TODO  --  still present in the code at v1.0.0
+=========================================================================
+SECURITY
+P0  XS   HIL: gate apply_diff + stage_files (keyword heuristic in
+           isEditingTool() misses both)                                   hil-manager.ts
+
+CONTEXT ECONOMY
+P0  M    context compaction: drop oldest turns when over budget
+           (not implemented in chat-loop; only generation-runner mentions compact)
+P1  M    token/usage accounting per msg + per run + per subagent
+           -- TODO (owner: user, will redo himself). Reference impl on
+              feat/llm-switcher-migration: db_usage_client.ts, drizzle 0005,
+              GET /history/:runid/usage. On dev capture from litellm usage chunks.
+P2  S    read_file offset/limit + truncation notice (only `paths` arg today) core_tools.ts
+P2  XS   delete response cache from core.py (litellm Cache LOCAL ttl=600 and
+           caching=True are still on)                                     core.py
+P2  S    solutions memory (distilled fixes per agent)
+           -- OPEN DECISION: scope per-agent vs per-run vs per-user vs global.
+
+CRASH / CORRECTNESS
+P0  XS   guard eventManager[runId] (direct .push sites remain)            orchestrator.ts
+P0  XS   null-check mcps[id] in startserver                               mcp/client.ts:112
+P0  M    run supervisor: callLLM catch emits RUN_ERROR + FAILED; verify the
+           whole-loop wrapper never throws past the orchestrator          chat-loop.ts
+P1  XS   SSE decoder: decoder.decode(chunk) without {stream:true}         agent_client.ts:123
+P1  XS   detectnewleaf: error leaf handled; status "running" still throws
+           "Unexpected state"                                             orchestrator.ts:13
+P1  XS   frame delete race during execute (leaf deleted while loop runs)  orchestrator.ts:326
+P1  S    restartLeaves: still recursive; worklist loop not applied        orchestrator.ts:308
+P1  XS   sqlite WAL + busy_timeout absent                                 db.ts
+P1  XS   DEFAULT_MAX_ITERATIONS is still 1000                             types.ts:454
+P2  XS   buildMessage: verify tool calls without id are dropped           agent_client.ts
+P2  XS   sanitizeErrorMessage: verify it never rewrites file content      core_tools.ts
+
+STREAMING / LONG RUNS
+P1  M    subagent: close parent stream, suspend, resume -- suspension frame exists;
+           async child agents still open (see FEATURES)
+
+CLEANUP / THINNING
+P2  XS   delete agent-events.log writer (stream_handler still has logFilePath) stream_handler.ts
+P2  S    getContextTree(): move prompt prose out of the class             sandbox.ts:1068
+P2  S    knip dead-code sweep (not configured)
+P3  M    generic CRUD route factory (11 files in api-routes today)        api-routes
+P3  S    trim redundant comments                                          gateway
+
+DOCS / OPS
+P2  S    DOCKER: retired from dev (Dockerfile, compose.yml, entrypoint,     removed
+           .dockerignore, agent_core_py/Dockerfile, PODLET_DOCKER). Rework properly
+           later and re-land then.
+P2  XS   lazy run-dir creation (empty chat = no dir), GC as backstop      sandbox.ts
+
+FEATURES / FOLLOW-UPS
+P1  M    MCP over HTTPS (Streamable HTTP transport) -- only StdioClientTransport today  mcp/client.ts
+P1  S    capabilities discovery endpoint (/api/capabilities + per-model) -- per-model
+           flags exist but are user-set only; nothing is discovered from providers
+P1  S    multimodal input/output gating by capabilities: flags + generation agents
+           (image/video/speech) exist; native audio/video chat input not confirmed
+P2  M    CLI: --detach + `runs tail` (podlet run / sessions / runs / agents / skills shipped)
+P2  S    MCP-server exposure of Podlet agents (transport-agnostic)        new
+P2  S    scout subagent for deep tree exploration                         new
+P3  L    async child agents                                               gateway
+           - DECISION: bounded tree vs no tree injection
+P3  M    prebuilt binaries (.exe / dmg / AppImage) via bun build --compile -- needs
+           Python bundling; separate round
+
+
+=========================================================================
+3. DONE SINCE LAST REVIEW  (CLI / v1.0.0 cycle, all verified in code)
+=========================================================================
+CLI / API
+[x] CLI package apps/cli (bin `podlet`): serve [--ui] / --start-ui / run /
+      sessions list|show|export|prune / runs list|show|attach / agents list /
+      skills list|add, --output-format text|json|stream-json, --session/--resume/
+      --continue, --timeout, --remote, gateway discovery + auto-spawn, exit codes 0-5/130
+[x] /v1 REST: runs (Idempotency-Key replay + 409), decision, interrupt,
+      sessions list/export, SSE events?since=N                                 cli/routes.ts
+[x] durable runs table + run_events event log (monotonic seq, replay cursor)  drizzle 0005/0006
+[x] approvals setting features.approvals (auto-all default | ask | deny-all),
+      GET/PATCH /api/config, Settings page (3 options)
+[x] `podlet serve` starts the Python agent core and reuses one already listening
+[x] `--start-ui` opens the browser when listening (--no-open)
+[x] skills add one-liner from dir/file/repo + skills list, CLI + gateway skills CRUD
+
+INFRA / DOCS
+[x] OS-agnostic sandbox: landlock.ts / jail_launcher.ts / verify-jail.ts REMOVED;
+      shell runs natively (cmd.exe on Windows), guard hardened for win paths/traversal
+[x] one-command install per OS: scripts/install.sh + scripts/install.ps1 +
+      scripts/setup.ts (auto Python via uv), opens the UI at the end
+[x] versions unified to 1.0.0; --version reads package.json; CHANGELOG.md;
+      installers/README one-liners target main
+[x] README + READMEFR rewrite (one command per OS, plain-language approvals,
+      config screenshots, demo GIF from the real app, sandboxing, no Docker quick start)
+[x] workspaces: @podlet/types shared CLI contracts (RunState/CliEvent/CliResultRecord)
+
+FILES / UI (landed in 20e8740, verified earlier as in-progress)
+[x] every-file attachments (raw bytes, only empty / >200MB rejected), binary deny-list removed
+[x] ?override=1 machinery removed; workspace dirs 0755, agent tools read-only
+[x] drawer: workspace + artifacts two labelled sections; lazy load; show-ignored toggle
+[x] tree: NOISE/HEAVY policy + gitignore-aware; adaptive context for big repos
+[x] agents page: chips, pickers, create-and-assign dialogs; Library navigation
+[x] model/MCP/skill editors on the shared panel; system prompt page; agent prompt section
+
+MODELS / CAPABILITIES
+[x] generation models as agents (image, video, speech); audio input for generators
+[x] known providers need only provider/model/api key; per-model request_body
+[x] user-set per-model capability flags (image/video/audio/file)
+[x] voice input via local faster-whisper (transcribe route)
+[x] LLM retries: transient-error retry policy + longer backoff           core.py
+[x] default bind 0.0.0.0 (LAN) with pairing token; loopback needs no token packages/config
+[x] TLS listener on port+1, self-signed cert (SAN = hostname + LAN IPs) apps/gateway/tls.ts
+[x] conversation label never rewritten (renames persist)                db_history_client.ts
+[x] SSE heartbeat/keepalive on the wire                                 stream_handler.ts
+[x] web: stream per run with reconnect/backoff (supersedes EventSource Map design)
+[x] shell: artifacts/ is the only writable and scratch directory; VFS cleanups
+[x] MCP: virtual path translation in tool args; server instructions + annotations passed
+[x] skills identified by SKILL.md name, not directory name
+[x] python core: CORS removed entirely (CORSMiddleware deleted, CoreSecretMiddleware
+      shared-secret header added, uvicorn bound to 127.0.0.1; gateway is the only client)
+                                                                        agent_core_py/main.py
+
+
+NETWORK / ACCESS
+[x] pairing URL + terminal QR (http and https), PhonePanel in the web UI apps/cli/pairing.ts
+[x] per-user service install/status/uninstall (systemd user unit + linger,
+      LaunchAgent, Windows Startup .cmd); survives logout and reboot    apps/cli/src/service.ts
+[x] server.publicUrl for DHCP/homeserver installs (advertised URL + cert SAN)
+[x] `bun run start` delegates to the serve --ui path (dev server out of the
+      default start path)                                               scripts/start.ts
+
+
+=========================================================================
+4. DONE (history, pre-v1.0.0)
+=========================================================================
+NOTE: jail / landlock lines below are historical -- the jail was removed in v1.0.0.
+
+VFS / FILES
+[x] P1 XS  containment: resolveWithin + 3 roots (workspace/artifacts/skills) sandbox.ts
+[x] P1 S   per-run roots <podletDir>/runs/<runId>, workspace/ per run        sandbox.ts
+[x] P1 S   relative paths only, scheme:// dropped, run-root cwd              sandbox.ts core_tools.ts
+[x] P1 S   files-routes + frontend speak plain relative paths                files-routes.ts file.api.ts
+[x] P1 S   jail fail-closed: execute_shell writes confined, EACCES elsewhere  landlock.ts jail_launcher.ts
+[x] P1 XS  shell guard: no env dump / credential reads                       shell_guard.ts
+[x] P1 XS  streaming downloads (Range, Content-Disposition), no blob buffer   files-routes.ts file.api.ts
+[x] P1 S   backend file limits: one table, served from /api/files/limits     file-limits.ts
+[x] P1 XS  human workspace override (?override=1) threaded through           files-routes.ts
+[x] P1 S   tests: ../, absolute, symlink, round-trip, per-run isolation      vfs.test.ts
+
+VISION
+[x] P2 M   prepareImage: dual constraint (1568 edge + 1568 visual tokens)    vision.ts
+[x] P2 M   prepared-image cache, sha-keyed LRU                               vision-cache.ts
+[x] P2 XS  per-request byte cap removed, compaction supersedes it            vision-hydrate.ts
+
+AGENTS / LOOP
+[x] P1 XS  agent-level thinking selection (per-agent, not global)            ThinkingSelector.tsx
+[x] P1 XS  tool calls execute on finish_reason=stop (GLM-style proxies)      chat-loop.ts
+[x] P1 XS  subagent final text verbatim, not JSON.stringify                  agents-as-tools.ts
+[x] P1 S   web: append-only tool timeline, text routed by instance           chat.store.ts ActivityPanel.tsx
+[x] P1 XS  single CoreToolsManager, one containment helper                   agent_client.ts gateway
+
+CLEANUP (landed)
+[x] P2 XS  delete dead web routes/files: Agenthud, writing-chat, data-vault,
+           inventory/, file-utils.ts, file.store.ts                          web
+[x] P2 XS  delete dead db/manager methods, PROCESSING_RESPONSE, HILConfig     gateway
+[x] XS     tsconfig downlevelIteration (TS5101); skills-routes named import   tsconfig.json
+[x] P2 XS  orphaned cwd plumbing (schema -> VFS, ignored)                     gateway
+
+
+=========================================================================
+5. NO LONGER RELEVANT  (dropped / superseded -- do NOT pick these up)
+=========================================================================
+- litellm `fallbacks` + `num_retries` in acompletion: superseded by our own
+  retry policy in core.py (624fd95, 249bb29). `omit api_key when unset` is in place
+  (core.py: missing/empty key raises instead of passing an empty string).
+- provider builtin-tool toggles / web search toggle: provider tools and web search
+  were removed (8fa27a5, 36e0bd3). agents.ts deletes legacy builtin_tools/web_search.
+- Landlock / jail fail-closed / jail verification: removed in v1.0.0. The boundary is
+  the shell guard + per-run root + approvals (deny-list model, documented as such).
+- "DOCKER: fail-closed jail may refuse execute_shell under seccomp": moot without jail;
+  Docker images and compose removed from dev — to be reworked (see TODO).
+- "CLI: podlet run / --detach / runs tail (parked by owner)": podlet run + sessions +
+  runs + agents + skills shipped; --detach and runs tail remain (see FEATURES).
+- "binary deny-list removed", "?override=1 machinery removed", attachments every file
+  type, dual-root drawer, tree policy: all landed in 20e8740 (were marked [ ] then).
+- "provider tools discovery-prefilled to true": feature deleted, nothing to prefill.
+- skills symlink design note "copy-vs-symlink undecided": decided -> symlink per run
+  (junction on Windows). Open part remains only live-edit of skills during a run.
+
+
+=========================================================================
+6. DESIGN NOTES  (still valid)
+=========================================================================
+- Skills linking: per-run symlink (junction on Windows), skips if target missing,
+  never errors the run. Live-edit (user adds/removes skills mid-run) still open;
+  skills watcher handles add/delete on disk.
+- Growth (owner's task): zero-key Ollama quickstart, show HN / r/LocalLLaMA / r/selfhosted
+  posts. (jail demo GIF obsolete -- jail removed; UI/CLI demo GIFs now in README.)
+- Declined: Olas integration (FSM rewrite + signing wallet). Later optional layers:
+  x402 payment middleware, Agentverse wrapper.
+- Approvals are user-facing simple by design: 3 modes, default auto-all. Do not
+  re-introduce risk-tier machinery without a product reason (auto-safe dropped 3bbbbb9).
+
+
+=========================================================================
+7. DEFERRED (rejected)
+=========================================================================
+- nested docker / DinD per run             (socket = host root, second image)
+- per-request image byte caps and manual crop/edge knobs
+                                           (dual-constraint resize + compaction supersede)
+- tree-sitter / symbol index for context   (Claude Code-style agentic retrieval chosen instead)
+- sandbox syscall jails (Landlock etc.)    (OS-agnostic guard chosen; see NO LONGER RELEVANT)

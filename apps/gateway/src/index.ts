@@ -1,5 +1,6 @@
-import { createServer } from './server';
+import type { createServer } from './server'
 
-const tempApp = createServer({} as any)
-export type App = typeof tempApp
-
+// The App type is derived from createServer's signature alone. Importing this
+// module must have no side effects: calling createServer binds a port and needs
+// a live AppContainer, so the type is read from the factory, never from a call.
+export type App = Awaited<ReturnType<typeof createServer>>

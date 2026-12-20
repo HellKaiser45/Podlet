@@ -7,6 +7,85 @@ import { LiteLLMMessage, MCPConfig, MCPInstance } from "../../types";
 import { join } from "path";
 import { SerialQueue } from "../../utils/serial-queue";
 
+/** The hint subset of a tool's annotations we surface to the model. */
+type ToolHints = {
+  readOnlyHint?: boolean
+  destructiveHint?: boolean
+  idempotentHint?: boolean
+  openWorldHint?: boolean
+}
+
+const HINT_LABELS: Array<[keyof ToolHints, string]> = [
+  ['readOnlyHint', 'read-only'],
+  ['destructiveHint', 'destructive'],
+  ['idempotentHint', 'idempotent'],
+  ['openWorldHint', 'open-world'],
+]
+
+/**
+ * A virtual-root path token (`artifacts/...` or `workspace/...`) embedded in a
+ * larger string, e.g. inside a command line ("screenshot --path artifacts/x.jpg").
+ * The token must start at the string start or right after whitespace, a quote,
+ * `=`, `:`, `(`, `,` or `[`; those boundary characters are captured and kept
+ * verbatim. `/` is deliberately NOT a boundary, otherwise an already-absolute
+ * host path ("<runRoot>/artifacts/x.jpg") would be rewritten a second time, and
+ * neither is a path continuation (letters, digits, `_`, `-`, `.`), so
+ * "notartifacts/x" is left alone. An optional leading `./` is dropped.
+ */
+const VIRTUAL_PATH_TOKEN = /(^|[\s"'=:(,\[])(?:\.\/)?((?:artifacts|workspace)\/[^\s"'`()\[\],]*)/g
+
+/**
+ * MCP servers are child processes started with the gateway's cwd, not the run
+ * root, so a relative virtual path ("artifacts/x.png") would point outside the
+ * run. Rewrite every virtual-root token to an absolute host path before the
+ * call, keeping the surrounding text and boundary character untouched. This is
+ * idempotent: the rewritten host path is no longer preceded by a boundary, so a
+ * second pass leaves it unchanged.
+ */
+export function toHostPaths(value: unknown, runRoot: string): unknown {
+  if (typeof value === "string") {
+    return value.replace(
+      VIRTUAL_PATH_TOKEN,
+      (_match, boundary: string, virtualPath: string) => boundary + join(runRoot, virtualPath),
+    )
+  }
+  if (Array.isArray(value)) {
+    return value.map(item => toHostPaths(item, runRoot));
+  }
+  if (value !== null && typeof value === "object") {
+    const out: Record<string, unknown> = {};
+    for (const [key, item] of Object.entries(value as Record<string, unknown>)) {
+      out[key] = toHostPaths(item, runRoot);
+    }
+    return out;
+  }
+  return value;
+}
+
+/**
+ * MCP results come back with host paths, because the server resolved them from
+ * the absolute paths we sent. The model must never see host paths, so map them
+ * back to the virtual roots. Longer prefixes first, the bare run root last, so
+ * no absolute run path can survive in the output.
+ */
+export function toVirtualPaths(text: string, runRoot: string): string {
+  return text
+    .split(join(runRoot, "artifacts")).join("artifacts")
+    .split(join(runRoot, "workspace")).join("workspace")
+    .split(runRoot).join(".")
+}
+
+/** Appends only the hints the server explicitly set to `true`; nothing is invented. */
+function withHintSuffix(description: string | undefined, annotations: ToolHints | undefined): string | undefined {
+  if (!annotations) return description
+  const hints = HINT_LABELS
+    .filter(([key]) => annotations[key] === true)
+    .map(([, label]) => label)
+  if (hints.length === 0) return description
+  const suffix = `[${hints.join(', ')}]`
+  return description ? `${description} ${suffix}` : suffix
+}
+
 
 export default class MCPManager {
   private filepath: string;
@@ -20,7 +99,12 @@ export default class MCPManager {
   }
 
   async init() {
-    const { default: allmymcps } = await import(this.filepath)
+    const file = Bun.file(this.filepath);
+    if (!(await file.exists())) {
+      this.mcps = {};
+      return;
+    }
+    const allmymcps = await file.json();
     this.mcps = allmymcps.mcpServers
   }
 
@@ -48,18 +132,20 @@ export default class MCPManager {
 
       await client.connect(transport);
 
+      const instructions = client.getInstructions()?.trim() || undefined
+
       const toolsResult = await client.listTools()
 
       const tools: ChatCompletionTool[] = toolsResult.tools.map((tool) => ({
         type: "function",
         function: {
           name: `${mcpId}_${tool.name}`,
-          description: tool.description,
+          description: withHintSuffix(tool.description, tool.annotations),
           parameters: tool.inputSchema,
         },
       }));
 
-      this.runningInstances[mcpId] = { client, tools }
+      this.runningInstances[mcpId] = { client, tools, instructions }
     } finally {
       this.starting.delete(mcpId);
     }
@@ -73,11 +159,20 @@ export default class MCPManager {
     await Promise.all(servertostart)
   }
 
-  async call(toolname: string, toolCallId: string, args: Record<string, unknown>): Promise<LiteLLMMessage> {
+  async call(
+    toolname: string,
+    toolCallId: string,
+    args: Record<string, unknown>,
+    signal: AbortSignal | undefined,
+    runRoot: string,
+  ): Promise<LiteLLMMessage> {
     let mcpId: string | null = null;
     let actualToolName: string | null = null;
     for (const [id, instance] of Object.entries(this.runningInstances)) {
-      const found = instance.tools.find(t => t.type === 'function' && t.function.name === toolname);
+      const found = instance.tools.find(
+        (t): t is Extract<ChatCompletionTool, { type: 'function' }> =>
+          t.type === 'function' && t.function.name === toolname,
+      );
       if (found) {
         mcpId = id;
         actualToolName = found.function.name.slice(id.length + 1);
@@ -87,11 +182,17 @@ export default class MCPManager {
     if (!mcpId || actualToolName === null) {
       throw new Error(`No running MCP instance found for tool: ${toolname}`);
     }
-    const result = await this.runningInstances[mcpId].client.callTool({ name: actualToolName, arguments: args })
+    // The signal rides on the SDK's per-request options, so a user Stop cancels
+    // the in-flight MCP request rather than abandoning it mid-call.
+    const result = await this.runningInstances[mcpId].client.callTool(
+      { name: actualToolName, arguments: toHostPaths(args, runRoot) as Record<string, unknown> },
+      undefined,
+      { signal },
+    )
     return {
       role: "tool",
       tool_call_id: toolCallId,
-      content: JSON.stringify(result.content)
+      content: toVirtualPaths(JSON.stringify(result.content), runRoot)
     }
   }
 
@@ -115,6 +216,19 @@ export default class MCPManager {
       tools.push(...this.runningInstances[mcpid].tools)
     }
     return tools
+  }
+
+  getInstructions(mcpIds: string[]): Array<{ id: string; instructions: string }> {
+    const seen = new Set<string>()
+    const result: Array<{ id: string; instructions: string }> = []
+    for (const mcpId of mcpIds) {
+      if (seen.has(mcpId)) continue
+      seen.add(mcpId)
+      const instructions = this.runningInstances[mcpId]?.instructions?.trim()
+      if (!instructions) continue
+      result.push({ id: mcpId, instructions })
+    }
+    return result
   }
 
   isRunning(toolName: string): boolean {

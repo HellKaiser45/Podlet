@@ -4,7 +4,7 @@ import PodletIcon from "../ui/icons/PodletIcon";
 const steps = [
   { num: "01", text: "SELECT an agent from the roster" },
   { num: "02", text: "CONFIGURE model, skills, and directives" },
-  { num: "03", text: "INITIATE to deploy to chat" },
+  { num: "03", text: "START CHAT to deploy to chat" },
 ];
 
 const EmptyDetailState: Component = () => (
@@ -20,7 +20,7 @@ const EmptyDetailState: Component = () => (
 
       <div class="flex flex-col items-start gap-1.5">
         {steps.map((s) => (
-          <div class="text-[11px] font-mono text-base-content/40">
+          <div class="text-[11px] font-mono text-base-content/65">
             <span class="text-primary">{s.num}</span> // {s.text}
           </div>
         ))}

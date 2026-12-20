@@ -1,20 +1,32 @@
 import { PendingApproval } from "../types";
 import { ChatCompletionMessageToolCall } from "openai/resources/index";
+import { decideApproval, type ApprovalMode } from "../cli/approval-policy";
 
+export interface HilCheckOptions {
+  /** True when the caller cannot answer an approval card (non-interactive client). */
+  headless?: boolean;
+  /** Per-run override; falls back to the configured mode on the manager. */
+  approvalMode?: ApprovalMode;
+  /** Whether a client is attached to answer. Defaults to !headless. */
+  canClientAnswer?: boolean;
+}
 
 export class HilManager {
-  private safemode: boolean;
+  private approvalMode: ApprovalMode;
 
-  constructor(safe: boolean) {
-    this.safemode = safe;
+  constructor(approvalMode: ApprovalMode = 'auto-all') {
+    this.approvalMode = approvalMode;
   }
 
   /**
    * Check if tool calls require approval
    * @returns Array of pending approvals (empty if none needed)
    */
-  hilCheck(toolCalls: ChatCompletionMessageToolCall[]): PendingApproval[] {
-    if (!this.safemode) return [];
+  hilCheck(toolCalls: ChatCompletionMessageToolCall[], options?: HilCheckOptions): PendingApproval[] {
+    const mode = options?.approvalMode ?? this.approvalMode;
+
+    // auto-all: tools run directly, no approval cards.
+    if (mode === 'auto-all') return [];
 
     const approvals: PendingApproval[] = [];
 
@@ -22,11 +34,33 @@ export class HilManager {
       if (call.type !== "function" || !call.function) continue;
 
       if (this.requiresApproval(call.function.name)) {
+        const description = `Calling ${call.function.name} with ${call.function.arguments}`;
+
+        // deny-all and headless ask never create a card: resolve through the
+        // policy and turn a denial into a rejected approval the loop handles as
+        // a tool error.
+        if (mode === 'deny-all' || options?.headless) {
+          const { reason } = decideApproval({
+            canClientAnswer: options?.canClientAnswer ?? options?.headless !== true,
+            mode,
+          });
+          approvals.push({
+            tool_call: call,
+            requires_approval: true,
+            approval_status: {
+              approval: "rejected",
+              feedback: `Denied by approval policy (${reason})`,
+            },
+            description,
+          });
+          continue;
+        }
+
         approvals.push({
           tool_call: call,
           requires_approval: true,
           approval_status: { approval: "pending" },
-          description: `Calling ${call.function.name} with ${call.function.arguments}`
+          description
         });
       }
     }

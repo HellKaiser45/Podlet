@@ -1,27 +1,26 @@
 {
   "name": "podlet-monorepo",
-  "version": "0.1.0",
+  "version": "1.0.0",
   "private": true,
   "workspaces": [
     "apps/*",
     "packages/*"
   ],
   "scripts": {
-    "init": "bun run scripts/init.ts",
+    "setup": "bun run scripts/setup.ts",
+    "init": "bun run scripts/setup.ts",
     "start": "bun run scripts/start.ts",
     "dev:gateway": "bun --filter @podlet/gateway dev",
-    "dev:web": "bun --filter @podlet/web dev"
+    "dev:web": "bun --filter @podlet/web dev",
+    "typecheck": "cd apps/gateway && bunx tsc --noEmit ; cd ../web && bunx tsc --noEmit",
+    "build": "bun --filter @podlet/web build"
   },
   "dependencies": {
-    "@elysiajs/openapi": "^1.4.14",
-    "officeparser": "^6.0.7",
-    "podlet-monorepo": ".",
-    "pptxgenjs": "^4.0.1"
+    "@elysiajs/openapi": "^1.4.14"
   },
   "devDependencies": {
     "typescript": "^6.0.3",
     "@types/bun": "latest"
   },
-  "module": "index.ts",
   "type": "module"
 }

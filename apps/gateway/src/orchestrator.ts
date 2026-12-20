@@ -4,6 +4,10 @@ import AppContainer from "./runtime";
 import { AgentStackFrame, RunAgentInput, UserDecision, ExecutionContext, AgentState, LiteLLMMessage, DEFAULT_MAX_ITERATIONS } from "./types";
 import { randomUUIDv7 } from "bun";
 import { VirtualFileSystem } from "./system/sandbox";
+import { modelCapabilities } from "./system/capabilities";
+import type { CliResultRecord, RunStatus } from "@podlet/types";
+import { isTerminalRunState } from "./cli/runs-store";
+import { safeAppendEvent } from "./cli/event-store";
 
 
 function detectnewleaf(input: AgentStackFrame): boolean {
@@ -15,6 +19,12 @@ function detectnewleaf(input: AgentStackFrame): boolean {
   }
   else if (input.status === "completed") {
     return false
+  }
+  // A run cancelled while it was resuming from an approval comes back as an
+  // error leaf. It is still the newest leaf of the stack, so it is returned
+  // instead of thrown away: EndingEventHandler then persists the partial turn.
+  else if (input.status === "error") {
+    return true
   }
   else {
     throw new Error(`Unexpected state: ${input.status}`)
@@ -49,24 +59,36 @@ export class AgentOrchestrator {
     }
   }
 
-  async EndingEventHandler(input: RunAgentInput, res: AgentStackFrame) {
+  async EndingEventHandler(input: RunAgentInput, res: AgentStackFrame, runId?: string | null) {
+    const cancelled = this.appContainer.eventManager[input.runId]?.signal.aborted === true;
     const conversationHistory = res.history.filter(m => {
       if (m.role === 'user') return true
       if (m.role === 'assistant' && !('tool_calls' in m && (m as any).tool_calls?.length)) return true
       return false
     })
-    if (res.status === 'error' || res.status === 'running') {
-      console.error(`[Orchestrator] Run ${input.runId} ended with status: ${res.status}`);
-      // The loop already emitted a descriptive RUN_ERROR for 'error' status
-      // Only emit our own for unexpected 'running' status
-      if (res.status === 'running') {
-        this.appContainer.eventManager[input.runId].push({
-          AgentId: input.agentId,
-          type: EventType.RUN_ERROR,
-          message: `Agent ended unexpectedly with status: running. This indicates a bug in the agent loop.`,
-          threadId: input.threadId,
-          runId: input.runId,
-        })
+    if (res.status === 'running') {
+      console.error(`[Orchestrator] Run ${input.runId} ended with status: running`);
+      // The loop emits its own descriptive RUN_ERROR for 'error'; a 'running'
+      // leaf is a bug in the loop, so this is the only event for it.
+      this.appContainer.eventManager[input.runId].push({
+        AgentId: input.agentId,
+        type: EventType.RUN_ERROR,
+        message: `Agent ended unexpectedly with status: running. This indicates a bug in the agent loop.`,
+        threadId: input.threadId,
+        runId: input.runId,
+      })
+      return
+    }
+
+    if (res.status === 'error') {
+      // A failed or user-cancelled run still owns the user's turn and whatever
+      // the assistant already produced: dropping it loses the user's message.
+      // A user stop is logged separately, so the error line below is reserved
+      // for real failures.
+      if (cancelled) {
+        console.info(`[Orchestrator] Run ${input.runId} cancelled by the user`);
+      } else {
+        console.error(`[Orchestrator] Run ${input.runId} ended with status: error`);
       }
     }
     else {
@@ -77,11 +99,142 @@ export class AgentOrchestrator {
         runId: input.runId,
         result: res,
       })
-      await this.appContainer.historyManager.update(input.runId, conversationHistory)
+    }
+
+    // Persist on every terminal status, including 'suspended'. update() replaces
+    // the whole history, so the suspended turn (the user message) must be made
+    // durable here: it has to survive a gateway restart, and a browser that
+    // reloads while the run awaits approval must find it in history. The
+    // resumed turn replaces the history with the complete one when it ends.
+    await this.appContainer.historyManager.update(input.runId, conversationHistory)
+
+    await this.recordRunOutcome(input, res, runId, cancelled)
+  }
+
+  /** Persist the run's state transition after a turn settles. */
+  private async recordRunOutcome(
+    input: RunAgentInput,
+    res: AgentStackFrame,
+    runId: string | null | undefined,
+    cancelled: boolean,
+  ): Promise<void> {
+    const store = this.appContainer.runsStore
+    if (!store) return
+    const record = runId ? await store.getRun(runId) : await store.latestRunForSession(input.runId)
+    if (!record || isTerminalRunState(record.state)) return
+
+    if (res.status === 'suspended') {
+      if (record.state !== 'blocked') {
+        await store.transitionRun(record.runId, 'blocked', { waitingFor: 'permission' })
+        for (const approval of res.pending_approvals.filter(ap => ap.approval_status.approval === 'pending')) {
+          await safeAppendEvent(this.appContainer.eventStore, record.runId, 'approval_requested', {
+            toolCallId: approval.tool_call.id,
+            toolName: (approval.tool_call as { function?: { name?: string } }).function?.name,
+            description: approval.description,
+          })
+        }
+      }
+      return
+    }
+
+    const terminalState = cancelled ? 'stopped' : res.status === 'completed' ? 'done' : 'failed'
+    const result = this.buildResultRecord(res, terminalState)
+    if (terminalState === 'failed') {
+      await safeAppendEvent(this.appContainer.eventStore, record.runId, 'error', {
+        message: result.result ?? 'Run failed',
+        code: result.subtype,
+      })
+    }
+    await store.transitionRun(record.runId, terminalState, { result, numTurns: result.numTurns })
+
+    const status: RunStatus = terminalState === 'done'
+      ? { state: 'done', result }
+      : terminalState === 'stopped'
+        ? { state: 'stopped', result }
+        : { state: 'failed', error: result.result ?? undefined, result }
+    await safeAppendEvent(this.appContainer.eventStore, record.runId, 'run_finished', { status, result })
+  }
+
+  /** The result record written when a run reaches a terminal state. */
+  private buildResultRecord(
+    res: AgentStackFrame,
+    state: 'done' | 'failed' | 'stopped',
+  ): CliResultRecord {
+    const assistantMessages = res.history.filter((m) => m.role === 'assistant')
+    const lastAssistant = assistantMessages[assistantMessages.length - 1]
+    let resultText: string | null = null
+    if (lastAssistant) {
+      const content = (lastAssistant as { content?: unknown }).content
+      if (typeof content === 'string') {
+        resultText = content
+      } else if (Array.isArray(content)) {
+        const text = content
+          .filter((part): part is { type: string; text?: string } =>
+            !!part && typeof part === 'object' && (part as { type?: unknown }).type === 'text')
+          .map((part) => part.text ?? '')
+          .filter((value) => value.length > 0)
+          .join('\n')
+        resultText = text.length > 0 ? text : null
+      }
+    }
+
+    return {
+      subtype: state === 'done' ? 'success' : state === 'stopped' ? 'error_cancelled' : 'error_during_execution',
+      isError: state === 'failed',
+      result: resultText,
+      stopReason: state === 'done' ? 'end_turn' : state === 'stopped' ? 'cancelled' : 'error',
+      numTurns: assistantMessages.length,
+      usage: {},
     }
   }
+
+  /** Emit run_started for a freshly created run record. */
+  private async emitRunStarted(input: RunAgentInput, runId: string, sessionId: string): Promise<void> {
+    await safeAppendEvent(this.appContainer.eventStore, runId, 'run_started', {
+      agentId: input.agentId,
+      sessionId,
+    })
+  }
+
+  /** Create the run row for a fresh execution, or resume the blocked one. */
+  private async ensureRunRecord(input: RunAgentInput): Promise<string | null> {
+    const store = this.appContainer.runsStore
+    if (!store) return null
+
+    // A caller that already created the row (POST /v1/runs) hands us its id:
+    // use it as-is and announce the run.
+    if (input.runRecordId) {
+      const existing = await store.getRun(input.runRecordId)
+      if (existing) {
+        await this.emitRunStarted(input, existing.runId, existing.sessionId)
+        return existing.runId
+      }
+    }
+
+    // Existing history is keyed by the conversation id, which is the runId the
+    // UI sends on every turn; each execution gets its own `runs` row.
+    const sessionId = input.runId
+    const latest = await store.latestRunForSession(sessionId)
+    if (latest && latest.state === 'blocked') {
+      await store.transitionRun(latest.runId, 'working')
+      return latest.runId
+    }
+
+    const runId = randomUUIDv7()
+    await store.createRun({
+      runId,
+      sessionId,
+      agentId: input.agentId,
+      source: input.source ?? (input.headless ? 'cli' : 'ui'),
+    })
+    await this.emitRunStarted(input, runId, sessionId)
+    return runId
+  }
+
   /** Main entry point to sort and route depending if we are resuming or not */
   async executeAgent(input: RunAgentInput) {
+    const runId = await this.ensureRunRecord(input)
+    if (runId) input.runRecordId = runId
 
     this.appContainer.eventManager[input.runId].push({
       AgentId: input.agentId,
@@ -99,15 +252,21 @@ export class AgentOrchestrator {
     } else {
       output_frame = await this.startNewExecution(input)
     }
-    await this.EndingEventHandler(input, output_frame)
+    await this.EndingEventHandler(input, output_frame, runId)
     return output_frame
   }
 
   /** Start a new execution for the agent */
   private async startNewExecution(input: RunAgentInput) {
     if (!input.message) { throw new Error('We are trying to start a new execution but a message is missing from the input') }
-    const start = new VirtualFileSystem(this.appContainer.initConfig.podletDir, input.runId, input.cwd)
-    const blocks = await start.generateContentBlock(input.attachmentIds ?? [], input.message)
+    const start = new VirtualFileSystem(this.appContainer.initConfig.podletDir, input.runId)
+    // Attachment rendering depends on what the agent's model can actually take
+    // in, so the model is resolved to its capabilities before the first turn.
+    const caps = modelCapabilities(
+      this.appContainer,
+      this.appContainer.agentManager.agents[input.agentId]?.model,
+    )
+    const blocks = await start.generateContentBlock(input.attachmentIds ?? [], input.message, caps)
 
     const frame = await this.initFrame(input.agentId, blocks, input.runId)
     const context: ExecutionContext = {
@@ -130,10 +289,17 @@ export class AgentOrchestrator {
 
     const getPausedFrames = await this.appContainer.frameCRUD.getByStatus(input.runId, "suspended");
     for (const frame of getPausedFrames) {
-      this.applyDecisionToFrame(frame, input.decision);
+      const resolved = this.applyDecisionToFrame(frame, input.decision);
       await this.appContainer.frameCRUD.update(frame.frame_id, {
         pending_approvals: frame.pending_approvals
       });
+      for (const entry of resolved) {
+        await safeAppendEvent(this.appContainer.eventStore, input.runRecordId, 'approval_resolved', {
+          toolCallId: entry.toolCallId,
+          decision: entry.decision,
+          source: 'ui',
+        });
+      }
     }
     const res = await this.restartLeaves(input);
     return res
@@ -191,10 +357,11 @@ export class AgentOrchestrator {
   private applyDecisionToFrame(
     frame: AgentStackFrame,
     decisions: Record<string, UserDecision>
-  ) {
+  ): { toolCallId: string; decision: 'approved' | 'rejected' }[] {
     /** No reference to the parameters of the class but we mutate directly the object
       * provided in parameter 
     */
+    const resolved: { toolCallId: string; decision: 'approved' | 'rejected' }[] = [];
     for (const approval of frame.pending_approvals) {
       const decision = decisions[approval.tool_call.id]
       if (decision) {
@@ -202,10 +369,12 @@ export class AgentOrchestrator {
         if (approval.approval_status.approval === 'rejected') {
           approval.approval_status.feedback = decision.feedback;
         }
-
-        if (approval.tool_call.type === "function") {
-        }
+        resolved.push({
+          toolCallId: approval.tool_call.id,
+          decision: approval.approval_status.approval,
+        });
       }
     }
+    return resolved;
   }
 }

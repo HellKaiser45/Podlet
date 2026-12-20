@@ -8,7 +8,7 @@ const AgentListHeader: Component = () => {
         AGENT_ROSTER
       </span>
       <div class="badge badge-ghost badge-xs font-bold">
-        {Object.keys(agents()).length} UNITS
+        {Object.keys(agents()).length} AGENTS
       </div>
     </div>
   );

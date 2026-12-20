@@ -7,6 +7,40 @@ import IconWrapper from "../ui/iconWrapper";
 import MiniPodletIcon from "../ui/icons/miniPodlet";
 import ApprovalPanel from "./ApprovalPanel";
 
+/** Chat loading skeleton: bubble-shaped blocks matching the final geometry. */
+function ChatSkeleton() {
+  return (
+    <div
+      class="flex-1 flex flex-col gap-4 p-4 animate-pulse"
+      aria-busy="true"
+      aria-label="Loading conversation"
+    >
+      <div class="w-full max-w-3xl mx-auto flex flex-col gap-4">
+        <div class="flex flex-col gap-2 items-start">
+          <div class="h-3 w-24 bg-base-300/60 rounded" />
+          <div class="rounded-lg bg-base-300/60 p-4 w-[70%] space-y-2">
+            <div class="h-3 bg-base-300 rounded w-[85%]" />
+            <div class="h-3 bg-base-300 rounded w-[60%]" />
+          </div>
+        </div>
+        <div class="flex justify-end">
+          <div class="rounded-lg bg-base-300/60 p-4 w-[50%] space-y-2">
+            <div class="h-3 bg-base-200 rounded w-[90%]" />
+            <div class="h-3 bg-base-200 rounded w-[50%]" />
+          </div>
+        </div>
+        <div class="flex flex-col gap-2 items-start">
+          <div class="h-3 w-24 bg-base-300/60 rounded" />
+          <div class="rounded-lg bg-base-300/60 p-4 w-[65%] space-y-2">
+            <div class="h-3 bg-base-300 rounded w-[80%]" />
+            <div class="h-3 bg-base-300 rounded w-[45%]" />
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
 
 
 export default function Chat() {
@@ -27,7 +61,10 @@ export default function Chat() {
     const len = msgs.length;
     if (len === 0 || !scrollRef) return;
 
-    const lastContent = msgs[len - 1].content;
+    // Reading the streaming content is the point: it subscribes this effect to
+    // every text delta, so the chat follows a reply while it arrives instead of
+    // only when a message is appended.
+    void msgs[len - 1].content;
 
     setTimeout(() => {
       scrollRef!.scrollTop = scrollRef!.scrollHeight;
@@ -36,7 +73,8 @@ export default function Chat() {
 
   return (
     <div class="flex-1 flex flex-col min-h-0 w-full bg-base-100 relative overflow-hidden">
-      <Show when={state.status !== 'loading'} fallback={<div>Loading...</div>}>
+      <h1 class="sr-only">Chat</h1>
+      <Show when={state.status !== 'loading'} fallback={<ChatSkeleton />}>
 
         <Show when={state.messages.length === 0}>
           <div class="flex-1 flex flex-col items-center justify-center gap-6 p-8">
@@ -44,8 +82,8 @@ export default function Chat() {
               <IconWrapper class="size-96">
                 <MiniPodletIcon />
               </IconWrapper>
-              <h1 class="text-2xl font-semibold text-base-content">How can I help you?</h1>
-              <p class="text-base-content/50 text-sm">Start a conversation below</p>
+              <h2 class="text-2xl font-semibold text-base-content">How can I help you?</h2>
+              <p class="text-base-content/70 text-sm">Start a conversation below</p>
             </div>
             <div class="w-full max-w-3xl">
               <ChatInputs />

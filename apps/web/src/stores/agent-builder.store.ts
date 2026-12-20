@@ -1,6 +1,25 @@
 import { createSignal } from "solid-js";
+import { loadMcps, loadPrompts, loadSkills } from "./resources.store";
+import { loadModels } from "./models.store";
+import { api } from "../utils/api/share.api";
+import { edenErrorText, failureOf } from "../utils/api/http";
 
 // ─── Types ───────────────────────────────────────────────────────────────────
+
+export type AgentThinking = 'default' | 'none' | 'low' | 'medium' | 'high';
+
+/** What a model produces. Absent means a chat model. */
+export type ModelKind = 'image' | 'video' | 'speech';
+
+/** Optional generation options on an agent bound to a generator model. */
+export interface AgentGeneration {
+  size?: string;
+  /** Clip length in whole seconds. */
+  seconds?: number;
+  /** Images rendered per message (image agents only). */
+  count?: number;
+  voice?: string;
+}
 
 export interface Agent {
   agentId: string;
@@ -10,13 +29,29 @@ export interface Agent {
   mcps: string[];
   skills: string[];
   subAgents: string[];
+  thinking?: AgentThinking;
+  /** `null` clears the stored object on update. */
+  generation?: AgentGeneration | null;
+}
+
+export interface ModelCapabilities {
+  image: boolean;
+  video: boolean;
+  audio: boolean;
+  file: boolean;
 }
 
 export interface ModelConfig {
   provider: string;
   model: string;
-  baseURL?: string;
-  apiKeyEnvVar: string;
+  api_key_name?: string;
+  temperature?: number;
+  base_url?: string;
+  capabilities?: ModelCapabilities;
+  /** Extra JSON merged into every request body for this model. */
+  request_body?: Record<string, unknown>;
+  /** Present only for generator models; absent means a chat model. */
+  kind?: ModelKind;
 }
 
 export interface MCPServerConfig {
@@ -30,69 +65,53 @@ export interface SkillInfo {
   description: string;
 }
 
-// ─── Base URL ─────────────────────────────────────────────────────────────────
-
-const BASE = (import.meta.env.VITE_API_URL ?? "http://localhost:3000") + "/api";
-
 // ─── API Functions ────────────────────────────────────────────────────────────
+
+const AGENT_STRING_FIELDS = ["agentId", "model", "system_prompt"] as const;
+const AGENT_LIST_FIELDS = ["mcps", "skills", "subAgents"] as const;
+
+/**
+ * Eden types the body as whatever the route declares, so the map is only
+ * trusted once every entry carries the fields the store reads off it.
+ */
+function isAgentMap(value: unknown): value is Record<string, Agent> {
+  if (value === null || typeof value !== "object" || Array.isArray(value)) {
+    return false;
+  }
+  return Object.values(value).every((entry) => {
+    if (entry === null || typeof entry !== "object") return false;
+    const candidate = entry as Record<keyof Agent, unknown>;
+    return (
+      AGENT_STRING_FIELDS.every((key) => typeof candidate[key] === "string") &&
+      AGENT_LIST_FIELDS.every((key) => Array.isArray(candidate[key]))
+    );
+  });
+}
 
 async function fetchAgents(): Promise<Record<string, Agent>> {
   try {
-    const res = await fetch(BASE + "/agents/all");
-    return await res.json();
+    const { data, error } = await api.agents.all.get();
+    if (error) return {};
+    return isAgentMap(data) ? data : {};
   } catch {
     return {};
-  }
-}
-
-async function fetchModels(): Promise<Record<string, ModelConfig>> {
-  try {
-    const res = await fetch(BASE + "/models/all");
-    return await res.json();
-  } catch {
-    return {};
-  }
-}
-
-async function fetchMcps(): Promise<Record<string, MCPServerConfig>> {
-  try {
-    const res = await fetch(BASE + "/mcps/all");
-    return await res.json();
-  } catch {
-    return {};
-  }
-}
-
-async function fetchSkills(): Promise<SkillInfo[]> {
-  try {
-    const res = await fetch(BASE + "/skills/all");
-    const data = await res.json();
-    // Backend may return a Record<string, SkillInfo> or SkillInfo[]
-    if (Array.isArray(data)) return data;
-    if (data && typeof data === "object") return Object.values(data) as SkillInfo[];
-    return [];
-  } catch {
-    return [];
-  }
-}
-
-async function fetchPrompts(): Promise<string[]> {
-  try {
-    const res = await fetch(BASE + "/prompts/all");
-    return await res.json();
-  } catch {
-    return [];
   }
 }
 
 async function _createAgentApi(agent: Agent): Promise<boolean> {
   try {
-    const res = await fetch(BASE + "/agents", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(agent),
+    const { error } = await api.agents.post({
+      agentId: agent.agentId,
+      agentDescription: agent.agentDescription,
+      model: agent.model,
+      system_prompt: agent.system_prompt,
+      mcps: agent.mcps,
+      skills: agent.skills,
+      subAgents: agent.subAgents,
+      // `generation` is not accepted on create (the schema is not nullable there).
+      ...(agent.thinking ? { thinking: agent.thinking } : {}),
     });
-    return res.ok;
+    return !error;
   } catch {
     return false;
   }
@@ -103,94 +122,38 @@ async function updateAgent(
   patch: Partial<Agent>
 ): Promise<boolean> {
   try {
-    const res = await fetch(BASE + "/agents/" + encodeURIComponent(agentId), {
-      method: "PUT",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(patch),
-    });
-    return res.ok;
+    const { error } = await api.agents({ agentId }).put(patch);
+    return !error;
   } catch {
     return false;
   }
 }
 
-async function deleteAgent(agentId: string): Promise<boolean> {
+async function deleteAgent(
+  agentId: string
+): Promise<{ ok: boolean; message?: string }> {
   try {
-    const res = await fetch(BASE + "/agents/" + encodeURIComponent(agentId), {
-      method: "DELETE",
-    });
-    return res.ok;
-  } catch {
-    return false;
-  }
-}
-
-async function fetchPromptContent(name: string): Promise<string> {
-  try {
-    const res = await fetch(BASE + "/prompts/" + encodeURIComponent(name));
-    const json = await res.json();
-    return json.content;
-  } catch {
-    return "";
-  }
-}
-
-async function createPromptApi(name: string, content: string): Promise<boolean> {
-  try {
-    const res = await fetch(BASE + "/prompts", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ name, content }),
-    });
-    return res.ok;
-  } catch {
-    return false;
-  }
-}
-
-async function updatePromptApi(name: string, content: string): Promise<boolean> {
-  try {
-    const res = await fetch(BASE + "/prompts/" + encodeURIComponent(name), {
-      method: "PUT",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ content }),
-    });
-    return res.ok;
-  } catch {
-    return false;
-  }
-}
-
-async function deletePromptApi(name: string): Promise<boolean> {
-  try {
-    const res = await fetch(BASE + "/prompts/" + encodeURIComponent(name), {
-      method: "DELETE",
-    });
-    return res.ok;
-  } catch {
-    return false;
+    const { error } = await api.agents({ agentId }).delete();
+    const failure = failureOf(error);
+    if (!failure) return { ok: true };
+    return {
+      ok: false,
+      message: edenErrorText(failure.value, `Delete failed (HTTP ${failure.status})`),
+    };
+  } catch (err) {
+    return { ok: false, message: err instanceof Error ? err.message : String(err) };
   }
 }
 
 // ─── Signals ─────────────────────────────────────────────────────────────────
 
 const [agents, setAgents] = createSignal<Record<string, Agent>>({});
-const [models, setModels] = createSignal<Record<string, ModelConfig>>({});
-const [mcps, setMcps] = createSignal<Record<string, MCPServerConfig>>({});
-const [skills, setSkills] = createSignal<SkillInfo[]>([]);
-const [prompts, setPrompts] = createSignal<string[]>([]);
 const [selectedAgentId, setSelectedAgentId] = createSignal<string | null>(null);
 const [pendingDelete, setPendingDelete] = createSignal(false);
+const [deleteError, setDeleteError] = createSignal<string | null>(null);
 const [saveStatus, setSaveStatus] = createSignal<
   "IDLE" | "SAVING" | "SAVED" | "ERROR"
 >("IDLE");
-
-const [promptContent, setPromptContent] = createSignal<string>("");
-const [promptLoading, setPromptLoading] = createSignal<boolean>(false);
-const [promptMode, setPromptMode] = createSignal<
-  "closed" | "viewing" | "editing" | "creating"
->("closed");
-const [promptSaving, setPromptSaving] = createSignal<boolean>(false);
 
 // ─── Derived Signals ─────────────────────────────────────────────────────────
 
@@ -207,24 +170,26 @@ export function otherAgents(): Agent[] {
 
 let debounceTimer: ReturnType<typeof setTimeout> | null = null;
 
-export async function loadAll(): Promise<void> {
-  const [a, m, c, s, p] = await Promise.all([
-    fetchAgents(),
-    fetchModels(),
-    fetchMcps(),
-    fetchSkills(),
-    fetchPrompts(),
-  ]);
+/** Reloads only the agents; the resource stores are left untouched. */
+export async function loadAgents(): Promise<void> {
+  const a = await fetchAgents();
   setAgents(a);
-  setModels(m);
-  setMcps(c);
-  setSkills(s);
-  setPrompts(p);
+}
+
+/**
+ * Agents, plus the resources the agent editor reads (models, MCPs, skills and
+ * system prompts). The resources themselves live in the resources and models
+ * stores.
+ */
+export async function loadAll(): Promise<void> {
+  await loadAgents();
+  await Promise.all([loadModels(), loadMcps(), loadSkills(), loadPrompts()]);
 }
 
 export function selectAgent(id: string | null): void {
   setSelectedAgentId(id);
   setPendingDelete(false);
+  setDeleteError(null);
 }
 
 export async function createNewAgent(): Promise<Agent | null> {
@@ -343,13 +308,15 @@ export function confirmDelete(): void {
 
 export function cancelDelete(): void {
   setPendingDelete(false);
+  setDeleteError(null);
 }
 
 export async function executeDelete(): Promise<void> {
   const id = selectedAgentId();
   if (!id) return;
-  const ok = await deleteAgent(id);
-  if (ok) {
+  const result = await deleteAgent(id);
+  if (result.ok) {
+    setDeleteError(null);
     setAgents((prev) => {
       const next = { ...prev };
       delete next[id];
@@ -357,6 +324,8 @@ export async function executeDelete(): Promise<void> {
     });
     setSelectedAgentId(null);
     setPendingDelete(false);
+  } else {
+    setDeleteError(result.message ?? "Delete failed");
   }
 }
 
@@ -365,83 +334,13 @@ export async function initiateChat(agentId: string): Promise<void> {
   setSelectedAgent(agentId);
 }
 
-export async function viewPrompt(name: string): Promise<void> {
-  setPromptLoading(true);
-  setPromptMode("viewing");
-  const content = await fetchPromptContent(name);
-  setPromptContent(content);
-  setPromptLoading(false);
-}
-
-export function editPrompt(): void {
-  setPromptMode("editing");
-}
-
-export async function savePromptContent(
-  name: string,
-  content: string
-): Promise<void> {
-  setPromptSaving(true);
-  await updatePromptApi(name, content);
-  setPromptContent(content);
-  setPromptMode("viewing");
-  setPromptSaving(false);
-}
-
-export async function createNewPrompt(
-  name: string,
-  content: string
-): Promise<void> {
-  setPromptSaving(true);
-  const filename = name.endsWith(".md") ? name : name + ".md";
-  await createPromptApi(filename, content);
-  const refreshed = await fetchPrompts();
-  setPrompts(refreshed);
-  await updateAgentField({ system_prompt: filename });
-  setPromptContent(content);
-  setPromptMode("viewing");
-  setPromptSaving(false);
-}
-
-export async function deletePromptAndClear(name: string): Promise<void> {
-  await deletePromptApi(name);
-  const agent = selectedAgent();
-  if (agent && agent.system_prompt === name) {
-    await updateAgentField({ system_prompt: "" });
-  }
-  const refreshed = await fetchPrompts();
-  setPrompts(refreshed);
-  setPromptMode("closed");
-  setPromptContent("");
-}
-
-export function equipPrompt(name: string): void {
-  updateAgentField({ system_prompt: name });
-}
-
-export function closePrompt(): void {
-  setPromptMode("closed");
-  setPromptContent("");
-}
-
-export function startCreatePrompt(): void {
-  setPromptMode("creating");
-  setPromptContent("");
-}
-
 // ─── Exported Signal Getters ─────────────────────────────────────────────────
 
 export {
   agents,
-  models,
-  mcps,
-  skills,
-  prompts,
   selectedAgentId,
   pendingDelete,
+  deleteError,
   saveStatus,
-  promptContent,
-  promptLoading,
-  promptMode,
-  promptSaving,
+  setSaveStatus,
 };

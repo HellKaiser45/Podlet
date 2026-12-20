@@ -1,15 +1,13 @@
 {
   "server": {
     "port": 3000,
-    "host": "127.0.0.1",
+    "host": "0.0.0.0",
+    "https": true,
     "pythonPort": 8000,
     "webPort": 3002
   },
   "database": {
     "path": "podlet.db"
   },
-  "features": {
-    "safemode": false,
-    "vision": { "enabled": true, "max_live_images": 4, "max_bytes_per_request": 10485760, "max_edge": 1568, "max_images_per_call": 4 }
-  }
+  "features": {}
 }

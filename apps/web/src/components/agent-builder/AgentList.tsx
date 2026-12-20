@@ -2,6 +2,7 @@ import { type Component, For, createMemo } from "solid-js";
 import { agents, createNewAgent } from "../../stores/agent-builder.store";
 import AgentListHeader from "./AgentListHeader";
 import AgentRow from "./AgentRow";
+import { PlusIcon } from "../ui/icons/resource-icons";
 
 const AgentList: Component = () => {
   const sortedEntries = createMemo(() =>
@@ -17,7 +18,7 @@ const AgentList: Component = () => {
           class="btn btn-xs w-full uppercase tracking-[0.15em] font-bold btn-ghost border border-dashed border-base-content/20 hover:border-primary hover:text-primary hover:bg-primary/5 transition-all gap-1"
           onClick={() => createNewAgent()}
         >
-          <span class="material-symbols-outlined text-sm">add</span>
+          <PlusIcon class="size-3.5" aria-hidden="true" />
           NEW_AGENT
         </button>
       </div>

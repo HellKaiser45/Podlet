@@ -1,9 +1,10 @@
 import { ChatCompletionMessageParam } from "@podlet/types";
 import { createSignal, For, Show } from "solid-js";
 import ChatBubble from "./chat-bubbles";
+import ArtifactCard from "./artifact-card";
+import { messageArtifacts } from "../../types/artifacts";
 import ActivityPanel from "./ActivityPanel";
 import { state } from "../../stores/chat.store";
-
 export default function Conversation(props: { messages: ChatCompletionMessageParam[] }) {
   return (
     <div class="flex flex-col gap-4">
@@ -46,10 +47,20 @@ export function SubagentBlocks() {
                 <Show when={open()}>
                   <div class="mt-2 text-sm prose prose-sm prose-invert max-w-none">
                     <For each={msgs()}>
-                      {(msg) => <p>{typeof msg.content === 'string' ? msg.content : ''}</p>}
+                      {(msg) => (
+                        <>
+                          <Show when={messageArtifacts(msg).length > 0}>
+                            <div class="flex flex-col gap-2 mb-2 not-prose">
+                              <For each={messageArtifacts(msg)}>
+                                {(artifact) => <ArtifactCard artifact={artifact} />}
+                              </For>
+                            </div>
+                          </Show>
+                          <p>{typeof msg.content === 'string' ? msg.content : ''}</p>
+                        </>
+                      )}
                     </For>
-                  </div>
-                </Show>
+                  </div>                </Show>
               </div>
             </div>
           );

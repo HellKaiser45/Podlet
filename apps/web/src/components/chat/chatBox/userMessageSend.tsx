@@ -1,28 +1,67 @@
 import AgentDropdown from "./agentDropdown";
 import IconWrapper from "../../ui/iconWrapper";
-import { createSignal, Show } from "solid-js";
+import { createEffect, onMount, Show } from "solid-js";
 import { callstreamandhandleevents, state, stopStream, uploading } from "../../../stores/chat.store";
 import { selectedAgent } from "../../../stores/chatInput.store";
 import { setAttachments, attachments } from "../../../stores/attachements.store";
+import { focusRequest, draftText, setDraftText } from "../../../stores/composer.store";
+import { agents, loadAgents } from "../../../stores/agent-builder.store";
+import { loadModels, modelKind, models } from "../../../stores/models.store";
 
 export default function UserMessageSend() {
-  const [textmessage, setTextmessage] = createSignal("");
   let textareaRef: HTMLTextAreaElement | undefined;
+
+  // What the selected agent's model produces decides the placeholder: a
+  // generator agent is asked for a prompt (or a line to speak), not for chat.
+  const kind = () => {
+    const agentId = selectedAgent();
+    const agent = agentId ? agents()[agentId] : undefined;
+    return modelKind(models()[agent?.model ?? ""]);
+  };
+
+  const placeholder = () => {
+    if (uploading()) return "Uploading attachments...";
+    switch (kind()) {
+      case "image": return "DESCRIBE THE IMAGE ...";
+      case "video": return "DESCRIBE THE MOTION ...";
+      case "speech": return "TYPE THE TEXT TO SPEAK ...";
+      default: return "START TALKING TO PODLET ...";
+    }
+  };
+
+  onMount(() => {
+    void loadModels();
+    if (Object.keys(agents()).length === 0) void loadAgents();
+  });
+
+  // The artifact card's ANIMATE flow prefills the composer and asks for the
+  // caret; the element lives here, so the request is served here.
+  createEffect(() => {
+    focusRequest();
+    if (textareaRef) textareaRef.focus();
+  });
 
   function autoResize(el: HTMLTextAreaElement) {
     el.style.height = "auto";
     el.style.height = `${el.scrollHeight}px`;
   }
 
+  // The draft lives in the composer store, so voice input can append to it while
+  // this component owns the textarea: resizing has to follow outside writes too.
+  createEffect(() => {
+    draftText();
+    if (textareaRef) autoResize(textareaRef);
+  });
+
   async function send() {
     if (state.status === "running") return;
     const agentId = selectedAgent();
     if (!agentId) throw new Error("No agent selected");
-    const text = textmessage().trim();
+    const text = draftText().trim();
     if (!text && attachments().length === 0) return;
-    callstreamandhandleevents(textmessage());
+    callstreamandhandleevents(draftText());
     setAttachments([]);
-    setTextmessage("");
+    setDraftText("");
     if (textareaRef) {
       textareaRef.style.height = "auto";
     }
@@ -44,14 +83,14 @@ export default function UserMessageSend() {
         <textarea
           ref={textareaRef}
           onInput={(e) => {
-            setTextmessage(e.currentTarget.value);
+            setDraftText(e.currentTarget.value);
             autoResize(e.currentTarget);
           }}
           onKeyDown={handleKeyDown}
-          value={textmessage()}
+          value={draftText()}
           class="textarea textarea-ghost w-full resize-none p-0 min-h-8 max-h-32 overflow-y-auto leading-relaxed focus:outline-none"
           rows="1"
-          placeholder={uploading() ? "Uploading attachments..." : "START TALKING TO PODLET ..."}
+          placeholder={placeholder()}
         />
       </fieldset>
       <Show
@@ -73,16 +112,19 @@ export default function UserMessageSend() {
       >
         <button
           onClick={stopStream}
-          class="btn btn-error flex flex-col items-center justify-center h-14 w-10 bg-error/20 border border-error/40 shadow-md active:shadow-inner active:scale-95 transition-transform shrink-0"
+          class="btn btn-error flex flex-col items-center justify-center h-14 w-10 bg-error text-error-content border border-error shadow-md active:shadow-inner active:scale-95 transition-transform shrink-0"
         >
           <IconWrapper class="size-5 mb-0.5">
             <svg viewBox="0 0 24 24" fill="none" xmlns="http://www.w3.org/2000/svg">
               <rect x="6" y="6" width="12" height="12" rx="2" fill="currentColor" />
             </svg>
           </IconWrapper>
-          <span class="text-[10px] leading-none opacity-60">STOP</span>
+          <span class="text-[10px] leading-none">STOP</span>
         </button>
       </Show>
+      <span aria-live="polite" class="sr-only">
+        {state.status === "running" ? "Generating…" : ""}
+      </span>
     </>
   );
 }

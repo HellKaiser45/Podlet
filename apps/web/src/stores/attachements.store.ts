@@ -1,72 +1,144 @@
 import { createSignal } from "solid-js";
 import type { Attachment } from "../types/files";
+import { api } from "../utils/api/share.api";
 
+// ─── Limits ─────────────────────────────────────────────────────────────────
+//
+// The gateway owns these numbers (/api/files/limits, derived from what its
+// parsing branches actually accept). The web app keeps no copy of its own: it
+// fetches them once and validates against whatever the gateway reports.
 
+/** The gateway's own shape, straight off the Eden route: no local copy to drift. */
+export type FileLimits = NonNullable<
+  Awaited<ReturnType<typeof api.files.limits.get>>["data"]
+>;
 
-export const ALLOWED_MIME_TYPES = {
-  image: ["image/png", "image/jpeg", "image/gif", "image/webp"],
-  text: [
-    "text/plain", "text/markdown", "text/csv", "text/html",
-    "text/css", "text/javascript", "text/typescript",
-    "application/json", "application/xml",
-    "application/javascript", "application/typescript",
-  ],
-};
+const [fileLimits, setFileLimits] = createSignal<FileLimits | null>(null);
+const [attachmentError, setAttachmentError] = createSignal<string | null>(null);
 
-export const ALLOWED_EXTENSIONS = new Set([
-  "js", "jsx", "ts", "tsx", "html", "css", "scss", "sass", "less",
-  "py", "rb", "php", "go", "rs", "java", "kt", "swift", "cs",
-  "lua", "sh", "bash", "zsh", "fish", "ps1",
-  "json", "yaml", "yml", "toml", "env", "ini", "cfg",
-  "xml", "csv", "sql",
-  "md", "mdx", "txt", "rst", "pdf",
-  "c", "cpp", "h", "hpp", "zig", "ex", "exs", "erl",
-  "r", "jl", "dart", "scala", "clj",
-]);
+let limitsRequest: Promise<FileLimits> | null = null;
 
-export const MAX_FILE_SIZE = 10 * 1024 * 1024;
+async function fetchFileLimits(): Promise<FileLimits> {
+  const { data, error } = await api.files.limits.get();
+  if (error || !data) {
+    const status = error && typeof error.status === "number" ? error.status : 0;
+    throw new Error(`Could not load upload limits from the gateway (HTTP ${status})`);
+  }
+  return data;
+}
+
+/**
+ * The gateway's limits, fetched once. A failure is thrown, never swallowed:
+ * without them there is no correct way to validate an upload.
+ */
+export async function loadFileLimits(): Promise<FileLimits> {
+  const cached = fileLimits();
+  if (cached) return cached;
+
+  if (limitsRequest === null) {
+    limitsRequest = fetchFileLimits().then(
+      (limits) => {
+        setFileLimits(limits);
+        limitsRequest = null;
+        return limits;
+      },
+      (err) => {
+        limitsRequest = null;
+        throw err;
+      },
+    );
+  }
+  return limitsRequest;
+}
+
+// Store init, same as the other stores loading their config on import.
+loadFileLimits().catch((err) => {
+  setAttachmentError(err instanceof Error ? err.message : String(err));
+});
+
+// ─── Validation ─────────────────────────────────────────────────────────────
+
+type Category = "text" | "image" | "audio" | "video";
+
+/**
+ * The label decides which native part the bubble renders and which streams the
+ * gateway may forward natively; it never gates the upload — unrecognised mimes
+ * fall through to "text" and the gateway routes them to the workspace.
+ */
+function categoryOf(file: File): Category {
+  if (file.type.startsWith("image/")) return "image";
+  if (file.type.startsWith("audio/")) return "audio";
+  if (file.type.startsWith("video/")) return "video";
+  return "text";
+}
+
+/**
+ * Throws with a human-readable reason when the file may not be uploaded.
+ *
+ * Every file type is accepted; the only rejection is size over the gateway's
+ * single enforced cap.
+ */
+function assertWithinLimits(file: File, limits: FileLimits): void {
+  if (file.size > limits.maxBytes) {
+    throw new Error(
+      `"${file.name}" is ${(file.size / 1024 / 1024).toFixed(1)}MB — over the ` +
+      `${(limits.maxBytes / 1024 / 1024).toFixed(0)}MB limit`,
+    );
+  }
+}
+
+// ─── Attachments ────────────────────────────────────────────────────────────
 
 export const [attachments, setAttachments] = createSignal<Attachment[]>([]);
 
+export { attachmentError, setAttachmentError };
 
-export function processFile(files: File[]) {
+function uniqueName(name: string): string {
+  if (!attachments().some(a => a.name === name)) return name;
+
+  const dot = name.lastIndexOf(".");
+  const ext = dot > 0 ? name.slice(dot) : "";
+  const base = name.slice(0, name.length - ext.length);
+
+  let candidate = name;
+  let counter = 1;
+  while (attachments().some(a => a.name === candidate)) {
+    candidate = `${base} (${counter})${ext}`;
+    counter++;
+  }
+  return candidate;
+}
+
+/**
+ * Validate and attach the picked files. Files that fail validation are not
+ * substituted or silently dropped — they are reported through
+ * `attachmentError`; a failure to load the limits throws.
+ */
+export async function processFile(files: File[]) {
+  setAttachmentError(null);
+  const limits = await loadFileLimits();
+
+  const rejected: string[] = [];
 
   for (const file of files) {
-    if (file.size > MAX_FILE_SIZE) {
-      console.warn(`File ${file.name} exceeds 10MB limit (${(file.size / 1024 / 1024).toFixed(1)}MB)`);
+    try {
+      assertWithinLimits(file, limits);
+    } catch (err) {
+      rejected.push(err instanceof Error ? err.message : String(err));
       continue;
     }
 
-    let filetype: "text" | "image" = "text"
-    if (file.type.startsWith("image/")) filetype = "image"
-
     const newFile: Attachment = {
-      name: file.name,
-      type: filetype,
-      file: file
-    }
+      name: uniqueName(file.name),
+      type: categoryOf(file),
+      file,
+    };
 
-    if (attachments().some(a => a.name === file.name)) {
-      const ext = file.name.includes('.') ? '.' + file.name.split('.').pop() : '';
-      const base = file.name.replace(ext, '');
-      let newName = file.name;
-      let counter = 1;
-      while (attachments().some(a => a.name === newName)) {
-        newName = `${base} (${counter})${ext}`;
-        counter++;
-      }
-      const renamedFile: Attachment = {
-        name: newName,
-        type: filetype,
-        file: file,
-      };
-      setAttachments(prev => [...prev, renamedFile]);
-    } else {
-      setAttachments(prev => [...prev, newFile]);
-    }
+    setAttachments(prev => [...prev, newFile]);
   }
+
+  if (rejected.length > 0) setAttachmentError(rejected.join(" · "));
 }
 
 export const removeAttachment = (name: string) =>
   setAttachments(prev => prev.filter(a => a.name !== name));
-

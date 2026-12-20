@@ -10,6 +10,7 @@ export default function AgentBuilder() {
 
   return (
     <div class="flex h-full min-h-0 overflow-hidden">
+      <h1 class="sr-only">Agent roster</h1>
       {/* Left: Agent List */}
       <div
         class={`border-r border-base-content/10 flex flex-col bg-base-100 overflow-hidden
@@ -27,11 +28,24 @@ export default function AgentBuilder() {
         <Show when={selectedAgentId()}>
           <div class="md:hidden border-b border-base-content/10 px-3 py-2">
             <button
-              class="btn btn-ghost btn-sm gap-1 text-xs uppercase tracking-wider text-base-content/50 hover:text-primary"
+              class="btn btn-ghost btn-sm gap-1 text-xs tracking-wider text-base-content/70 hover:text-primary"
               onClick={() => selectAgent(null)}
             >
-              <span class="material-symbols-outlined text-sm">arrow_back</span>
-              BACK_TO_ROSTER
+              <svg
+                class="size-3.5"
+                viewBox="0 0 24 24"
+                width="1em"
+                height="1em"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="1.5"
+                stroke-linecap="round"
+                stroke-linejoin="round"
+                aria-hidden="true"
+              >
+                <path d="M15 19l-7-7 7-7" />
+              </svg>
+              Back to agents
             </button>
           </div>
         </Show>

@@ -1,9 +1,9 @@
 import { type Component, createMemo } from "solid-js";
 import {
-  models,
   selectedAgentId,
   selectAgent,
 } from "../../stores/agent-builder.store";
+import { models, modelKind, modelGlyph } from "../../stores/models.store";
 import type { Agent } from "../../stores/agent-builder.store";
 
 interface AgentRowProps {
@@ -35,19 +35,26 @@ const AgentRow: Component<AgentRowProps> = (props) => {
     return parts.join(" · ");
   });
 
+  /** IMG/VID/TTS for generator models, blank (but still sized) for chat. */
+  const glyph = createMemo(() =>
+    modelGlyph(modelKind(models()[props.agent.model]))
+  );
+
   const modelDisplay = createMemo(() => {
     const modelKey = props.agent.model;
-    if (!modelKey) return { label: "NO_MODEL", color: "text-base-content/30" };
+    if (!modelKey) return { label: "NO_MODEL", color: "text-base-content/60" };
     const cfg = models()[modelKey];
     const label = cfg?.model ?? modelKey;
     const provider = cfg?.provider?.toLowerCase() ?? "";
-    const color = providerColor[provider] ?? "text-base-content/50";
+    const color = providerColor[provider] ?? "text-base-content/70";
     return { label, color };
   });
 
   return (
-    <div
-      class={`cursor-pointer px-3 py-2 transition-colors ${
+    <button
+      type="button"
+      aria-current={isSelected() ? "true" : undefined}
+      class={`w-full text-left cursor-pointer px-3 py-2 transition-colors ${
         isSelected()
           ? "border-l-2 border-primary bg-primary/5"
           : "border-l-2 border-transparent hover:bg-base-200"
@@ -60,6 +67,9 @@ const AgentRow: Component<AgentRowProps> = (props) => {
             isSelected() ? "bg-primary" : "bg-base-content/25"
           }`}
         />
+        <span class="w-7 shrink-0 text-[9px] font-bold uppercase tracking-wider text-base-content/65">
+          {glyph()}
+        </span>
         <span class="text-sm font-bold truncate flex-1 min-w-0">
           {props.agent.agentId}
         </span>
@@ -69,10 +79,10 @@ const AgentRow: Component<AgentRowProps> = (props) => {
           {modelDisplay().label}
         </span>
       </div>
-      <div class="text-[10px] text-base-content/50 pl-[18px]">
+      <div class="text-[10px] text-base-content/70 pl-[18px]">
         {summaryLine()}
       </div>
-    </div>
+    </button>
   );
 };
 
