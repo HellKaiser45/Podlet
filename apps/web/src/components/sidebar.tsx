@@ -185,11 +185,8 @@ export default function Sidebar(props: { children: any }) {
                 <span class="is-drawer-close:hidden">Settings</span>
               </button>
             </li>
+            <PhonePanel showTooltip={showTooltip} hideTooltip={hideTooltip} />
           </ul>
-
-          <div class="px-2 mb-2">
-            <PhonePanel />
-          </div>
 
           <div class="is-drawer-close:hidden px-4 py-1">
             <span class="text-xs opacity-50 uppercase tracking-widest">History</span>
