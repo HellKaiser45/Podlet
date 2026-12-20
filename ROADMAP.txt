@@ -32,10 +32,6 @@ Sections: 1 RELEASE GATE | 2 TODO (still in code) | 3 DONE since last review
 =========================================================================
 2. TODO  --  still present in the code at v1.0.0
 =========================================================================
-SECURITY
-P0  XS   HIL: gate apply_diff + stage_files (keyword heuristic in
-           isEditingTool() misses both)                                   hil-manager.ts
-
 CONTEXT ECONOMY
 P0  M    context compaction: drop oldest turns when over budget
            (not implemented in chat-loop; only generation-runner mentions compact)
@@ -107,6 +103,11 @@ CLI / API
 [x] /v1 REST: runs (Idempotency-Key replay + 409), decision, interrupt,
       sessions list/export, SSE events?since=N                                 cli/routes.ts
 [x] durable runs table + run_events event log (monotonic seq, replay cursor)  drizzle 0005/0006
+[x] P0 XS  HIL: gate apply_diff + stage_files -- the core tool set is now an
+      explicit list (CORE_GATED_TOOLS / CORE_READ_ONLY_TOOLS) instead of the
+      isEditingTool() keyword heuristic, which missed both; a table-driven test
+      fails if a core tool is ever added without a gated/not-gated decision
+                                                                     hil-manager.ts
 [x] approvals setting features.approvals (auto-all default | ask | deny-all),
       GET/PATCH /api/config, Settings page (3 options)
 [x] `podlet serve` starts the Python agent core and reuses one already listening
