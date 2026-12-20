@@ -5,6 +5,8 @@ import type {
 } from 'openai/resources/chat/completions';
 import { LiteLLMMessage, MCPConfig, MCPInstance } from "../../types";
 import { join } from "path";
+import { existsSync } from "node:fs";
+import { homedir } from "node:os";
 import { SerialQueue } from "../../utils/serial-queue";
 
 /** The hint subset of a tool's annotations we surface to the model. */
@@ -60,6 +62,62 @@ export function toHostPaths(value: unknown, runRoot: string): unknown {
     return out;
   }
   return value;
+}
+
+/**
+ * User-local tool dirs the installer puts uv / bun / node into. The gateway may
+ * be running under systemd with a minimal PATH, so those dirs are appended when
+ * looking a command up — otherwise a tool that is installed looks missing.
+ */
+export function userLocalToolDirs(home: string = homedir()): string[] {
+  if (process.platform === 'win32') {
+    const localAppData = process.env.LOCALAPPDATA ?? join(home, 'AppData', 'Local');
+    return [join(localAppData, 'node'), join(home, '.bun', 'bin'), join(home, '.local', 'bin')];
+  }
+  return [join(home, '.local', 'bin'), join(home, '.bun', 'bin'), join(home, '.local', 'node', 'bin')];
+}
+
+/** process.env.PATH with the user-local tool dirs appended when absent. */
+export function mcpSearchPath(currentPath: string = process.env.PATH ?? '', home: string = homedir()): string {
+  const sep = process.platform === 'win32' ? ';' : ':';
+  const existing = currentPath.split(sep).filter(p => p.length > 0);
+  const extra = userLocalToolDirs(home).filter(dir => !existing.includes(dir));
+  return [...existing, ...extra].join(sep);
+}
+
+/** What to tell the user when a tool is missing, in plain language. */
+type MissingToolHint = { install: string; url: string }
+
+const MISSING_TOOL_HINTS: Record<string, MissingToolHint> = {
+  uvx: { install: 'uv', url: 'https://astral.sh/uv' },
+  uv: { install: 'uv', url: 'https://astral.sh/uv' },
+  bunx: { install: 'Bun', url: 'https://bun.sh' },
+  bun: { install: 'Bun', url: 'https://bun.sh' },
+  npx: { install: 'Node.js', url: 'https://nodejs.org' },
+  node: { install: 'Node.js', url: 'https://nodejs.org' },
+}
+
+/**
+ * Finds the executable for an MCP server's `command`. An absolute path is
+ * checked on disk; anything else is looked up on PATH (augmented with the
+ * user-local tool dirs). Returns the resolved path, or throws a user-facing
+ * error naming the missing command and the installer to run.
+ */
+export function resolveMcpCommand(mcpId: string, command: string): string {
+  const isAbsolutePath = command.startsWith('/') || /^[A-Za-z]:[\\/]/.test(command) || command.startsWith('\\\\');
+  if (isAbsolutePath) {
+    if (existsSync(command)) return command;
+  } else {
+    const found = Bun.which(command, { PATH: mcpSearchPath() });
+    if (found) return found;
+  }
+
+  const base = command.split(/[\\/]/).pop() ?? command;
+  const hint = MISSING_TOOL_HINTS[base.toLowerCase()];
+  const fix = hint
+    ? `Install ${hint.install} from ${hint.url} and restart Podlet.`
+    : 'Install it and restart Podlet.';
+  throw new Error(`MCP server "${mcpId}" needs the "${base}" command, which is not installed. ${fix}`);
 }
 
 /**
@@ -119,8 +177,9 @@ export default class MCPManager {
 
     this.starting.add(mcpId);
     try {
+      const command = resolveMcpCommand(mcpId, mcp.command);
       const transport = new StdioClientTransport({
-        command: mcp.command,
+        command,
         args: mcp.args,
         env: mcp.env,
       });

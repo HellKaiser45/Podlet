@@ -8,9 +8,11 @@
 #   2. gets the Podlet source into ${PODLET_DIR:-$HOME/Podlet}:
 #        - with git: clones the branch, or pulls an existing checkout
 #        - without git: downloads the branch tarball from codeload.github.com
-#   3. runs `bun run setup --open-ui` — JS deps, Python agent core venv (Python is
-#      fetched automatically via uv when missing), ~/.podlet seed, `podlet` on
-#      PATH, web UI build — then opens the UI in your browser
+#   3. runs `bun run setup --open-ui` — also installs `uv`/`uvx` (from astral.sh)
+#      and Node.js `npm`/`npx` (user-local, no root) so the CLI tools MCP
+#      servers spawn are on PATH; then JS deps, Python agent core venv (Python
+#      is fetched automatically via uv when missing), ~/.podlet seed, `podlet`
+#      on PATH, web UI build — then opens the UI in your browser
 #
 # Source handling without git (tarball):
 #   - if $PODLET_DIR does not exist, the extracted tree is moved there
