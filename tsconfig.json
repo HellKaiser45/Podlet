@@ -11,6 +11,14 @@
     "allowSyntheticDefaultImports": true,
     "forceConsistentCasingInFileNames": true,
     "allowJs": true,
-    "types": ["bun"]
+    "types": ["bun"],
+    "paths": {
+      "@podlet/config": ["./packages/config/src/index.ts"],
+      "@podlet/types": ["./packages/types/src/index.ts"],
+      "@podlet/api-client": ["./packages/api-client/src/index.ts"],
+      "@podlet/cli": ["./apps/cli/src/index.ts"],
+      "@podlet/gateway": ["./apps/gateway/src/index.ts"],
+      "@podlet/web": ["./apps/web/src/index.tsx"]
+    }
   }
 }
