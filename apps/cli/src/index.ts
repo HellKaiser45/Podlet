@@ -1,9 +1,10 @@
 #!/usr/bin/env bun
 import { boolFlag, parseArgv, stringFlag, type FlagSpecs, type ParsedArgs } from './args.ts';
-import { AGENTS_HELP, helpFor, MAIN_HELP, RUN_HELP, RUNS_HELP, SESSIONS_HELP, SERVE_HELP, SKILLS_HELP } from './help.ts';
+import { AGENTS_HELP, helpFor, MAIN_HELP, RUN_HELP, RUNS_HELP, SESSIONS_HELP, SERVE_HELP, SERVICE_HELP, SKILLS_HELP } from './help.ts';
 import { isOutputFormat } from './output.ts';
 import { isInteractiveTTY } from './interactive.ts';
 import { serveCommand } from './serve.ts';
+import { serviceCommand } from './service.ts';
 import { resolveApprovalMode, runCommand } from './commands/run.ts';
 import { sessionsCommand } from './commands/sessions.ts';
 import { runsCommand } from './commands/runs.ts';
@@ -76,6 +77,8 @@ export async function main(argv: string[]): Promise<number> {
       return runAgents(argv.slice(1));
     case 'skills':
       return runSkills(argv.slice(1));
+    case 'service':
+      return runService(argv.slice(1));
     default:
       if (first.startsWith('-')) return usageError(`Unknown option: ${first}`);
       return usageError(`Unknown command: ${first}`);
@@ -87,6 +90,7 @@ async function runServe(argv: string[]): Promise<number> {
     ...commonSpecs,
     ui: { type: 'boolean' },
     port: { type: 'string' },
+    https: { type: 'boolean' },
     'no-core': { type: 'boolean' },
     'no-open': { type: 'boolean' },
   };
@@ -108,6 +112,9 @@ async function runServe(argv: string[]): Promise<number> {
     }
   }
   const ui = boolFlag(parsed, 'ui');
+  // The gateway reads PODLET_HTTPS; setting it here keeps the flag wiring in
+  // one place and lets the config field (server.https) still win.
+  if (boolFlag(parsed, 'https')) process.env.PODLET_HTTPS = '1';
   await serveCommand({
     ui,
     port,
@@ -115,6 +122,25 @@ async function runServe(argv: string[]): Promise<number> {
     open: ui && !boolFlag(parsed, 'no-open'),
   });
   return EXIT_OK;
+}
+
+async function runService(argv: string[]): Promise<number> {
+  const sub = argv[0];
+  if (!sub || sub === '--help' || sub === '-h') {
+    stdout(SERVICE_HELP);
+    return sub ? EXIT_OK : EXIT_USAGE;
+  }
+  const specs: FlagSpecs = { ...commonSpecs, https: { type: 'boolean' } };
+  const parsed = parseOrUsage(argv.slice(1), specs);
+  if (typeof parsed === 'number') return parsed;
+  if (boolFlag(parsed, 'help')) {
+    stdout(SERVICE_HELP);
+    return EXIT_OK;
+  }
+  if (parsed.positionals.length > 0) {
+    return usageError(`Unexpected argument: ${parsed.positionals[0]}`);
+  }
+  return serviceCommand(sub, { https: boolFlag(parsed, 'https') });
 }
 
 async function runRun(argv: string[]): Promise<number> {

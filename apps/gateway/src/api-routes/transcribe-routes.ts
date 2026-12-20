@@ -1,5 +1,6 @@
 import { Elysia, t } from 'elysia';
 import AppContainer from '../runtime';
+import { coreHeaders } from '../auth';
 
 /**
  * Browser audio -> Python /transcribe. The gateway is a pass-through here: the
@@ -38,7 +39,11 @@ export default function transcribeRoutes(container: AppContainer) {
 
       let res: Response;
       try {
-        res = await fetch(`${baseUrl}/transcribe`, { method: 'POST', body: form });
+        res = await fetch(`${baseUrl}/transcribe`, {
+          method: 'POST',
+          headers: container.initConfig.coreSecret ? coreHeaders(container.initConfig.coreSecret) : undefined,
+          body: form,
+        });
       } catch (e: any) {
         set.status = 502;
         return { error: `Could not reach the transcription service: ${e?.message ?? String(e)}` };

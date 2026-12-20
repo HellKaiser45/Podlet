@@ -14,13 +14,17 @@ import { skillsRoutes } from "./api-routes/skills-routes";
 import promptsRoutes from './api-routes/prompts-routes';
 import resourcesRoutes from './api-routes/resources-routes';
 import configRoutes from './api-routes/config-routes';
+import networkRoutes from './api-routes/network-routes';
 import cors from '@elysiajs/cors';
 import { VirtualFileSystem } from './system/sandbox';
 import { cliRoutes } from './cli/routes';
 import { safeAppendEvent } from './cli/event-store';
 import { mkdir } from 'node:fs/promises';
 import { join, resolve } from 'path';
-
+import { hostname } from 'node:os';
+import { getNetworkInfo, loadOrCreateSecrets } from '@podlet/config';
+import { createAuthGuard } from './auth';
+import { loadOrCreateCert } from './tls';
 /**
  * Transport idle timeout (seconds) for the HTTP server. Bun caps this at 255
  * and 0 disables it. The SSE heartbeat writes every 5s, so 255s cannot fire
@@ -387,6 +391,25 @@ export function chatRoutes(container: AppContainer) {
 export async function createServer(container: AppContainer, options: { serveUi?: boolean } = {}) {
   const corsOrigin = container.initConfig.corsOrigin;
 
+  // Secrets live in <podletDir>/gateway.json (0600). Loaded once here; the core
+  // secret is attached to the container so every Python-bound fetch can send it.
+  const { token, coreSecret } = await loadOrCreateSecrets(container.initConfig.podletDir);
+  container.initConfig.coreSecret = coreSecret;
+  // The switch comes from `server.https` in the config file (resolved by
+  // @podlet/config); `PODLET_HTTPS=1` — set by `podlet serve --https` — is the
+  // override.
+  container.initConfig.https = container.initConfig.https === true || process.env.PODLET_HTTPS === '1';
+  const net = getNetworkInfo(container.initConfig.port);
+  const authGuard = createAuthGuard({
+    token,
+    hostname: hostname(),
+    lanIps: net.lanUrls,
+    publicUrl: container.initConfig.publicUrl,
+  });
+  // onRequest runs before route lookup, so it covers /* static, /api/*, /v1/*
+  // and the SPA fallback alike. A returned Response short-circuits the request.
+  const authPlugin = new Elysia().onRequest((ctx: any) => authGuard(ctx));
+
   // Existing container layout is /app/frontend/dist. The monorepo build lives
   // at apps/web/dist and is only mounted when the caller opts in (podlet --ui).
   let staticDir: string | null = null;
@@ -426,42 +449,61 @@ export async function createServer(container: AppContainer, options: { serveUi?:
     .use(filesLimitsRoutes())
     .use(skillsRoutes(container))
     .use(configRoutes(container))
+    .use(networkRoutes(container))
     .use(transcribeRoutes(container));
 
   const v1 = cliRoutes(container);
 
+  const app = new Elysia().use(authPlugin).use(api).use(v1);
+
   if (staticFrontend) {
-    return new Elysia()
-      .use(api)
-      .use(v1)
-      .get('/*', async ({ params }) => {
-        const path = params['*'];
-        // Serve real static assets (files with extensions)
-        if (path && path.includes('.')) {
-          const file = Bun.file(`${staticDir}/${path}`);
-          if (await file.exists()) return file;
-        }
-        // SPA fallback: serve index.html for all routes
-        return new Response(Bun.file(`${staticDir}/index.html`), {
-          headers: { 'Content-Type': 'text/html' }
-        });
-      })
-      .listen({
-        port: container.initConfig.port,
-        hostname: container.initConfig.host,
-        idleTimeout: STREAM_IDLE_TIMEOUT_S,
+    app.get('/*', async ({ params }) => {
+      const path = params['*'];
+      // Serve real static assets (files with extensions)
+      if (path && path.includes('.')) {
+        const file = Bun.file(`${staticDir}/${path}`);
+        if (await file.exists()) return file;
+      }
+      // SPA fallback: serve index.html for all routes
+      return new Response(Bun.file(`${staticDir}/index.html`), {
+        headers: { 'Content-Type': 'text/html' }
       });
+    });
   }
 
-  return new Elysia()
-    .use(api)
-    .use(v1)
-    .listen({
-      port: container.initConfig.port,
+  // The TLS listener must be a second .listen() on this same instance (not a
+  // Bun.serve({ fetch: app.fetch })), because Elysia only populates
+  // ctx.server inside its own listen(): the auth guard needs ctx.server.
+  // requestIP to tell a loopback caller from a LAN one.
+  app.listen({
+    port: container.initConfig.port,
+    hostname: container.initConfig.host,
+    // Keep long-lived SSE streams from being cut by Bun's ~10s default.
+    idleTimeout: STREAM_IDLE_TIMEOUT_S,
+  });
+
+  if (container.initConfig.https) {
+    const tlsHosts = net.hostname ? [net.hostname] : [];
+    const tlsIps = net.lanUrls
+      .map((url) => {
+        try {
+          return new URL(url).hostname;
+        } catch {
+          return url;
+        }
+      })
+      // Only real addresses belong in an IP SAN; a name goes in the DNS list.
+      .filter((host) => /^[0-9.]+$/.test(host) || host.includes(':'));
+    const tls = await loadOrCreateCert(container.initConfig.podletDir, tlsHosts, tlsIps);
+    app.listen({
+      port: container.initConfig.port + 1,
       hostname: container.initConfig.host,
-      // Keep long-lived SSE streams from being cut by Bun's ~10s default.
       idleTimeout: STREAM_IDLE_TIMEOUT_S,
+      tls: { key: tls.key, cert: tls.cert },
     });
+  }
+
+  return app;
 }
 
 export async function cleanup(container: AppContainer) {

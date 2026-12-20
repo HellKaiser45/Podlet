@@ -14,6 +14,7 @@ import {
   ModelKind,
 } from '../types';
 import type { VirtualFileSystem } from '../system/sandbox';
+import { coreHeaders } from '../auth';
 
 /**
  * The slice of AppContainer the runner needs. Kept structural so a unit test can
@@ -21,7 +22,7 @@ import type { VirtualFileSystem } from '../system/sandbox';
  */
 export interface GenerationContainer {
   modelManager: { load(name: string): ModelConfig | undefined };
-  initConfig: { podletDir: string; llmApiUrl: string };
+  initConfig: { podletDir: string; llmApiUrl: string; coreSecret?: string };
   eventManager: Record<string, { signal?: AbortSignal } | undefined>;
 }
 
@@ -597,6 +598,7 @@ export async function runGeneration(options: GenerationRunnerOptions): Promise<v
       headers: {
         'Content-Type': 'application/json',
         'Accept': 'text/event-stream',
+        ...(container.initConfig.coreSecret ? coreHeaders(container.initConfig.coreSecret) : {}),
       },
       body: JSON.stringify(requestBody),
       signal: controller.signal,

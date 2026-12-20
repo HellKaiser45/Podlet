@@ -1,8 +1,10 @@
 import asyncio
+import hmac
 import json
+import os
+import sys
 from fastapi import FastAPI
-from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import StreamingResponse
+from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel
 from typing import Literal, Optional, List, Union
 
@@ -22,19 +24,58 @@ from openai.types.chat import ChatCompletionFunctionTool
 # is emitted when nothing else goes out for this long.
 KEEPALIVE_SECONDS = 15
 
+CORE_SECRET_ENV = "PODLET_CORE_SECRET"
+CORE_SECRET_HEADER = "X-Podlet-Core-Secret"
+
+_core_secret = os.environ.get(CORE_SECRET_ENV, "")
+
+if not _core_secret:
+    print(
+        "[podlet-core] WARNING: PODLET_CORE_SECRET is not set - running "
+        "WITHOUT a shared secret, so any local process can call this core. "
+        "Only acceptable for standalone development.",
+        file=sys.stderr,
+    )
+
+
+class CoreSecretMiddleware:
+    """Gateway-authenticated guard. Pure ASGI middleware so streaming
+    responses pass through untouched."""
+
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http" or not _core_secret:
+            await self.app(scope, receive, send)
+            return
+
+        presented = ""
+        for name, value in scope.get("headers", ()):
+            if name.lower() == CORE_SECRET_HEADER.lower().encode("latin-1"):
+                presented = value.decode("latin-1")
+                break
+
+        if not hmac.compare_digest(
+            presented.encode("utf-8"), _core_secret.encode("utf-8")
+        ):
+            # Never log the presented value or the secret itself.
+            response = JSONResponse({"detail": "unauthorized"}, status_code=401)
+            await response(scope, receive, send)
+            return
+
+        await self.app(scope, receive, send)
+
+
 app = FastAPI()
+
+# The core is loopback-only (127.0.0.1) and its only client is the gateway,
+# which proxies every browser request. CORS therefore does not apply here.
+app.add_middleware(CoreSecretMiddleware)
 
 app.include_router(transcription_router)
 app.include_router(model_info_router)
 app.include_router(generation_router)
-
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=["*"],
-    allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
-)
 
 
 # Flattened request for the API endpoint

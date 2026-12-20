@@ -53,8 +53,52 @@ export interface RunStatusView {
   error?: string;
 }
 
+/**
+ * True when `url`'s host is loopback (localhost, *.localhost, 127.x, [::1]).
+ * Loopback targets stay tokenless; everything else needs the bearer token.
+ */
+export function isLoopbackTarget(url: string): boolean {
+  let host: string;
+  try {
+    host = new URL(url).hostname.toLowerCase();
+  } catch {
+    return false;
+  }
+  if (host === 'localhost' || host.endsWith('.localhost')) return true;
+  if (host === '[::1]' || host === '::1') return true;
+  return /^127\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(host);
+}
+
+/** The gateway token from ~/.podlet/gateway.json, or null when unavailable. */
+export async function readStoredToken(): Promise<string | null> {
+  try {
+    const file = Bun.file(discoveryPath());
+    if (!(await file.exists())) return null;
+    const data = (await file.json()) as { token?: unknown };
+    return typeof data?.token === 'string' && data.token.length > 0 ? data.token : null;
+  } catch {
+    return null;
+  }
+}
+
 export class GatewayClient {
-  constructor(public readonly baseUrl: string) {}
+  private token: string | null;
+
+  constructor(public readonly baseUrl: string, token: string | null = null) {
+    this.token = token;
+  }
+
+  /** Attach the bearer token (used after an async lookup in ensureGateway). */
+  setToken(token: string | null): void {
+    this.token = token;
+  }
+
+  private authHeaders(): Record<string, string> {
+    if (this.token && !isLoopbackTarget(this.baseUrl)) {
+      return { Authorization: `Bearer ${this.token}` };
+    }
+    return {};
+  }
 
   private async request<T>(
     method: string,
@@ -67,6 +111,7 @@ export class GatewayClient {
         method,
         headers: {
           ...(options.body !== undefined ? { 'content-type': 'application/json' } : {}),
+          ...this.authHeaders(),
           ...(options.headers ?? {}),
         },
         body: options.body !== undefined ? JSON.stringify(options.body) : undefined,
@@ -147,9 +192,12 @@ export function normalizeBaseUrl(url: string): string {
   return /^https?:\/\//i.test(trimmed) ? trimmed : `http://${trimmed}`;
 }
 
-export async function healthCheck(url: string, timeoutMs = 1000): Promise<boolean> {
+export async function healthCheck(url: string, timeoutMs = 1000, token?: string | null): Promise<boolean> {
   try {
+    const headers: Record<string, string> = {};
+    if (token && !isLoopbackTarget(url)) headers.Authorization = `Bearer ${token}`;
     const res = await fetch(`${url.replace(/\/+$/, '')}/v1/sessions`, {
+      headers,
       signal: AbortSignal.timeout(timeoutMs),
     });
     return res.ok;
@@ -172,22 +220,38 @@ export interface EnsureGatewayOptions {
 const SPAWN_TIMEOUT_MS = 20_000;
 const SPAWN_POLL_MS = 200;
 
+const NON_LOOPBACK_NO_TOKEN =
+  'No gateway token found at ~/.podlet/gateway.json for this non-loopback ' +
+  'gateway. Open the pairing URL printed by the host (it contains ' +
+  '?pair=<token>), or copy the `token` from the host\'s ' +
+  '~/.podlet/gateway.json into your own.';
+
 /**
  * Resolve a live gateway: explicit --remote, else a healthy discovery file,
  * else spawn a detached headless gateway and wait (bounded) for it to answer.
+ * Non-loopback targets are sent `Authorization: Bearer <token>` from
+ * ~/.podlet/gateway.json; loopback targets stay tokenless.
  */
 export async function ensureGateway(options: EnsureGatewayOptions = {}): Promise<GatewayHandle> {
   if (options.remote) {
     const url = normalizeBaseUrl(options.remote);
-    if (!(await healthCheck(url))) {
+    const loopback = isLoopbackTarget(url);
+    const token = loopback ? null : await readStoredToken();
+    if (!loopback && !token) {
+      throw new GatewayError(0, NON_LOOPBACK_NO_TOKEN);
+    }
+    if (!(await healthCheck(url, 1000, token))) {
       throw new GatewayError(0, `Gateway not reachable at ${url}`);
     }
-    return { url, client: new GatewayClient(url), spawned: false };
+    return { url, client: new GatewayClient(url, token), spawned: false };
   }
 
   const discovered = await readDiscovery();
-  if (discovered && (await healthCheck(discovered.url))) {
-    return { url: discovered.url, client: new GatewayClient(discovered.url), spawned: false };
+  if (discovered) {
+    const token = isLoopbackTarget(discovered.url) ? null : await readStoredToken();
+    if (await healthCheck(discovered.url, 1000, token)) {
+      return { url: discovered.url, client: new GatewayClient(discovered.url, token), spawned: false };
+    }
   }
 
   const spawned = await spawnGateway();
@@ -200,8 +264,11 @@ export async function ensureGateway(options: EnsureGatewayOptions = {}): Promise
   while (Date.now() < deadline) {
     const info = await readDiscovery();
     const candidateUrl = info?.url ?? spawned.url;
-    if (candidateUrl && (await healthCheck(candidateUrl))) {
-      return { url: candidateUrl, client: new GatewayClient(candidateUrl), spawned: true };
+    if (candidateUrl) {
+      const token = isLoopbackTarget(candidateUrl) ? null : await readStoredToken();
+      if (await healthCheck(candidateUrl, 1000, token)) {
+        return { url: candidateUrl, client: new GatewayClient(candidateUrl, token), spawned: true };
+      }
     }
     await Bun.sleep(SPAWN_POLL_MS);
   }

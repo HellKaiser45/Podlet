@@ -2,6 +2,7 @@ import { Elysia, t } from 'elysia';
 import AppContainer from '../runtime';
 import { isModelKind, validateRequestBody } from '../system/models';
 import { isCascade, referencedBy } from '../system/usage';
+import { coreHeaders } from '../auth';
 
 const modelKindSchema = t.Union([
   t.Literal('image'),
@@ -29,7 +30,10 @@ export default function modelsRoutes(container: AppContainer) {
       try {
         const res = await fetch(`${baseUrl}/model_info`, {
           method: 'POST',
-          headers: { 'content-type': 'application/json' },
+          headers: {
+            'content-type': 'application/json',
+            ...(container.initConfig.coreSecret ? coreHeaders(container.initConfig.coreSecret) : {}),
+          },
           body: JSON.stringify({
             provider: body.provider,
             model: body.model,
