@@ -8,6 +8,7 @@ import {
   logPath,
   serviceFileContent,
   serviceFilePath,
+  servicePathEnv,
   type ServiceSpec,
 } from './service.ts';
 
@@ -109,6 +110,45 @@ describe('service unit https env', () => {
   test('windows Startup .cmd carries PODLET_HTTPS when https is on, absent otherwise', () => {
     expect(serviceFileContent(httpsSpec('win32', 'C:/Users/u'))).toContain('set "PODLET_HTTPS=1"');
     expect(serviceFileContent(spec('win32', 'C:/Users/u'))).not.toContain('PODLET_HTTPS');
+  });
+});
+
+describe('service unit PATH env', () => {
+  test('linux systemd unit carries a PATH with the user-local tool dirs', () => {
+    const s = spec('linux', '/home/u');
+    s.env = { ...s.env, PATH: servicePathEnv('linux', '/home/u', '/usr/bin:/bin') };
+    const content = serviceFileContent(s);
+    expect(content).toContain('Environment="PATH=');
+    expect(content).toContain('/home/u/.local/bin');
+    expect(content).toContain('/home/u/.bun/bin');
+    expect(content).toContain('/home/u/.local/node/bin');
+    expect(content).toContain('Environment="PATH=/home/u/.local/bin:/home/u/.bun/bin:/home/u/.local/node/bin:/usr/bin:/bin"');
+  });
+
+  test('servicePathEnv prepends only the dirs that are not already present', () => {
+    const path = servicePathEnv('linux', '/home/u', '/home/u/.local/bin:/usr/bin');
+    expect(path).toBe('/home/u/.bun/bin:/home/u/.local/node/bin:/home/u/.local/bin:/usr/bin');
+    expect(servicePathEnv('linux', '/home/u', '/home/u/.local/bin:/home/u/.bun/bin:/home/u/.local/node/bin:/usr/bin')).toBe(
+      '/home/u/.local/bin:/home/u/.bun/bin:/home/u/.local/node/bin:/usr/bin',
+    );
+  });
+
+  test('macOS plist carries a PATH containing the user-local tool dirs', () => {
+    const s = spec('darwin', '/Users/u');
+    s.env = { ...s.env, PATH: servicePathEnv('darwin', '/Users/u', '/usr/bin:/bin') };
+    const content = serviceFileContent(s);
+    expect(content).toContain('<key>PATH</key>');
+    expect(content).toContain('/Users/u/.local/bin');
+    expect(content).toContain('/Users/u/.bun/bin');
+  });
+
+  test('windows .cmd carries a PATH containing the node and bun dirs', () => {
+    const s = spec('win32', 'C:/Users/u');
+    s.env = { ...s.env, PATH: 'C:/Users/u/AppData/Local/node;C:/Users/u/.bun/bin;C:/Windows' };
+    const content = serviceFileContent(s);
+    expect(content).toContain('set "PATH=');
+    expect(content).toContain('AppData/Local/node');
+    expect(content).toContain('.bun/bin');
   });
 });
 

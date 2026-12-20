@@ -51,6 +51,31 @@ UI does goes through the same gateway, and the same `/v1` HTTP API the CLI uses.
 
 ### One command
 
+**Never used a terminal?** It is just a window where you type (or paste) a
+command. Pick your system:
+
+**Windows**
+
+1. Press the Windows key on your keyboard and type `PowerShell`.
+2. Open **Windows PowerShell** (not *Windows PowerShell ISE*).
+3. Click inside the window, copy the command below, right-click to paste it, then press Enter.
+4. If a blue "Administrator" banner appears, close it — a normal window works fine.
+
+**macOS**
+
+1. Open Launchpad, then the **Other** folder (or Applications → Utilities).
+2. Open **Terminal**.
+3. Copy the command below, paste it, press Enter.
+
+**Linux**
+
+1. Open **Terminal** (often Ctrl+Alt+T).
+2. Copy the command below, paste it, press Enter.
+
+It runs for a few minutes and prints `[podlet] ...` lines while it works. When
+it has worked, a browser window opens on Podlet, and the terminal shows a QR
+code and a link for your phone.
+
 **Windows (PowerShell):**
 
 ```powershell
@@ -62,6 +87,11 @@ irm https://raw.githubusercontent.com/HellKaiser45/Podlet/main/scripts/install.p
 ```bash
 curl -fsSL https://raw.githubusercontent.com/HellKaiser45/Podlet/main/scripts/install.sh | bash
 ```
+
+- **Already installed Podlet before?** Run the same command again — it updates
+  Podlet in place.
+- The installer also sets up the small helper tools MCP servers need (uv/uvx
+  and Node/npx) automatically when they are missing — there is no manual step.
 
 That's the whole install. The installer downloads everything it needs — Bun,
 Python, and Podlet itself — sets up `~/.podlet`, builds the web UI, and opens

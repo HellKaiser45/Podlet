@@ -67,6 +67,16 @@ function systemdQuote(arg: string): string {
   return `"${arg.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`;
 }
 
+/**
+ * A systemd `Environment="KEY=value"` line. The whole assignment is quoted, so
+ * a PATH full of colons needs no extra escaping; the only characters that must
+ * be escaped inside the quotes are backslash and double quote.
+ */
+function systemdEnvLine(key: string, value: string): string {
+  const assignment = `${key}=${value}`.replace(/\\/g, '\\\\').replace(/"/g, '\\"');
+  return `Environment="${assignment}"`;
+}
+
 function xmlEscape(value: string): string {
   return value
     .replace(/&/g, '&amp;')
@@ -133,7 +143,7 @@ ${envs}
   }
 
   // Linux (and other systemd user installs).
-  const envLines = envEntries.map(([k, v]) => `Environment="${k}=${v}"`).join('\n');
+  const envLines = envEntries.map(([k, v]) => systemdEnvLine(k, v)).join('\n');
   return `[Unit]
 Description=Podlet gateway
 After=network-online.target
@@ -153,6 +163,37 @@ WantedBy=default.target
 `;
 }
 
+/**
+ * Directories where the installer puts user-local tools (uv, bun, node). The
+ * gateway spawns MCP servers as child processes, so these must be on the
+ * service's PATH or `uvx` / `bunx` / `npx` are unresolvable under systemd (its
+ * default PATH is minimal). Windows has no `~`, so LOCALAPPDATA stands in for
+ * the Node dir.
+ */
+export function userLocalToolDirs(platform: string, home: string): string[] {
+  if (platform === 'win32') {
+    const localAppData = process.env.LOCALAPPDATA ?? join(home, 'AppData', 'Local');
+    return [join(localAppData, 'node'), join(home, '.bun', 'bin'), join(home, '.local', 'bin')];
+  }
+  return [join(home, '.local', 'bin'), join(home, '.bun', 'bin'), join(home, '.local', 'node', 'bin')];
+}
+
+/**
+ * The PATH written into the service file: the current PATH with the user-local
+ * tool dirs prepended, skipping any that are already there. `home` is expanded
+ * into the dirs because systemd does not expand `~` in Environment=.
+ */
+export function servicePathEnv(
+  platform: string,
+  home: string,
+  currentPath: string = process.env.PATH ?? '',
+): string {
+  const sep = platform === 'win32' ? ';' : ':';
+  const existing = currentPath.split(sep).filter((p) => p.length > 0);
+  const missing = userLocalToolDirs(platform, home).filter((dir) => !existing.includes(dir));
+  return [...missing, ...existing].join(sep);
+}
+
 export interface ServiceOptions {
   home?: string;
   /** Command override (tests). Defaults to the podlet CLI serve command. */
@@ -163,6 +204,8 @@ export interface ServiceOptions {
   coreSecret?: string;
   /** Install the unit with the HTTPS listener on (default false). */
   https?: boolean;
+  /** PATH override (tests). Defaults to process.env.PATH. */
+  path?: string;
 }
 
 async function buildSpec(options: ServiceOptions = {}): Promise<ServiceSpec> {
@@ -177,6 +220,7 @@ async function buildSpec(options: ServiceOptions = {}): Promise<ServiceSpec> {
   const https = options.https === true;
   const env: Record<string, string> = { PODLET_CORE_SECRET: secrets.coreSecret };
   if (https) env.PODLET_HTTPS = '1';
+  env.PATH = servicePathEnv(platform, home, options.path ?? process.env.PATH ?? '');
   return {
     platform,
     home,

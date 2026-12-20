@@ -53,6 +53,31 @@ le CLI.
 
 ### Une commande
 
+**Jamais utilisé de terminal ?** C'est simplement une fenêtre où l'on tape (ou
+colle) une commande. Choisissez votre système :
+
+**Windows**
+
+1. Appuyez sur la touche Windows du clavier et tapez `PowerShell`.
+2. Ouvrez **Windows PowerShell** (pas *Windows PowerShell ISE*).
+3. Cliquez dans la fenêtre, copiez la commande ci-dessous, faites un clic droit pour la coller, puis appuyez sur Entrée.
+4. Si un bandeau bleu « Administrateur » apparaît, fermez-le — une fenêtre normale suffit.
+
+**macOS**
+
+1. Ouvrez Launchpad, puis le dossier **Autres** (ou Applications → Utilitaires).
+2. Ouvrez **Terminal**.
+3. Copiez la commande ci-dessous, collez-la, appuyez sur Entrée.
+
+**Linux**
+
+1. Ouvrez **Terminal** (souvent Ctrl+Alt+T).
+2. Copiez la commande ci-dessous, collez-la, appuyez sur Entrée.
+
+Ça tourne quelques minutes et affiche des lignes `[podlet] ...` pendant le
+travail. Quand c'est terminé, une fenêtre de navigateur s'ouvre sur Podlet, et
+le terminal affiche un QR code et un lien pour votre téléphone.
+
 **Windows (PowerShell) :**
 
 ```powershell
@@ -64,6 +89,11 @@ irm https://raw.githubusercontent.com/HellKaiser45/Podlet/main/scripts/install.p
 ```bash
 curl -fsSL https://raw.githubusercontent.com/HellKaiser45/Podlet/main/scripts/install.sh | bash
 ```
+
+- **Podlet déjà installé ?** Relancez la même commande — elle met Podlet à jour
+  sur place.
+- L'installeur installe aussi tout seul les petits outils dont les serveurs MCP
+  ont besoin (uv/uvx et Node/npx) quand ils manquent — aucune étape manuelle.
 
 C'est tout l'install. L'installeur télécharge tout ce qu'il faut — Bun, Python
 et Podlet lui-même — prépare `~/.podlet`, compile l'interface web et ouvre
