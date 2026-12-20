@@ -2,6 +2,33 @@ import { PendingApproval } from "../types";
 import { ChatCompletionMessageToolCall } from "openai/resources/index";
 import { decideApproval, type ApprovalMode } from "../cli/approval-policy";
 
+// Core tools are a closed, known set, so they are listed explicitly rather than
+// keyword-matched. Keyword matching silently missed `apply_diff` and
+// `stage_files` (neither contains an "editing" keyword) even though they have
+// the same capability as `write_file`. Listing them means a new core tool has to
+// be classified here (read-only or gated) instead of inheriting a guess.
+// Keep in sync with CORE_TOOL_NAMES in ../tools/core/core_tools.ts.
+
+/** Core tools that only read: never gated. */
+export const CORE_READ_ONLY_TOOLS: ReadonlySet<string> = new Set([
+  'read_file',
+  'see_image',
+]);
+
+/** Core tools that mutate state or run code: always gated. */
+export const CORE_GATED_TOOLS: ReadonlySet<string> = new Set([
+  'execute_shell',
+  'write_file',
+  'apply_diff',
+  'stage_files',
+]);
+
+/** The full core tool set (read-only + gated). */
+export const CORE_TOOL_NAMES: ReadonlySet<string> = new Set([
+  ...CORE_READ_ONLY_TOOLS,
+  ...CORE_GATED_TOOLS,
+]);
+
 export interface HilCheckOptions {
   /** True when the caller cannot answer an approval card (non-interactive client). */
   headless?: boolean;
@@ -69,9 +96,13 @@ export class HilManager {
   }
 
   private requiresApproval(toolName: string): boolean {
+    // Core tools: explicit list, no guessing.
+    if (CORE_GATED_TOOLS.has(toolName)) return true;
+    if (CORE_READ_ONLY_TOOLS.has(toolName)) return false;
 
+    // Everything else (MCP tools, agent-as-tool) has no closed set, so fall back
+    // to the keyword heuristic.
     return this.isEditingTool(toolName);
-
   }
 
   private isEditingTool(toolName: string): boolean {
