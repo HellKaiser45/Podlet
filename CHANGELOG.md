@@ -72,6 +72,11 @@ First stable release.
 ### Fixed
 
 - `--version` no longer reports a hardcoded version string.
+- Fixed the fresh-install crash where `bun run setup` (and the one-command
+  installers) died with `Cannot find module '@podlet/config'` on a clean clone
+  before `bun install` had created the workspace symlinks. The root
+  `tsconfig.json` now maps every `@podlet/*` workspace package to its source
+  through `paths`, and a regression test guards those mappings.
 
 ### Security
 
