@@ -8,9 +8,12 @@
 #        - with git: clones the branch, or pulls an existing checkout
 #        - without git: downloads the branch zip from GitHub and extracts it
 #          (extracted OVER an existing non-git $PodletDir, overwriting files)
-#   3. runs `bun run setup --open-ui` — JS deps, Python agent core venv (Python
-#      is fetched automatically via uv when missing), ~/.podlet seed, `podlet`
-#      on PATH, web UI build — then opens the UI in your browser
+#   3. runs `bun run setup --open-ui` — also installs `uv`/`uvx` (from astral.sh)
+#      and Node.js `npm`/`npx` (user-local under %LOCALAPPDATA%\node, no Admin)
+#      so the CLI tools MCP servers spawn are on PATH; then JS deps, Python
+#      agent core venv (Python is fetched automatically via uv when missing),
+#      ~/.podlet seed, `podlet` on PATH, web UI build — then opens the UI in
+#      your browser
 #
 # Parameters (only when run as a saved script, e.g. .\install.ps1 -Branch main):
 #   -PodletDir  where to install the source (default: $HOME\Podlet)
