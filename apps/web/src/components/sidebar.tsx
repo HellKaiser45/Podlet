@@ -3,6 +3,7 @@ import { api } from "../utils/api/share.api";
 import uuidv4 from "../utils/uuid";
 import { createEffect, createMemo, createSignal, For, onCleanup, onMount, Show } from "solid-js";
 import { Portal } from "solid-js/web";
+import PhonePanel from "./PhonePanel";
 import {
   liveRunStatus,
   setKnownRunIds,
@@ -185,6 +186,10 @@ export default function Sidebar(props: { children: any }) {
               </button>
             </li>
           </ul>
+
+          <div class="px-2 mb-2">
+            <PhonePanel />
+          </div>
 
           <div class="is-drawer-close:hidden px-4 py-1">
             <span class="text-xs opacity-50 uppercase tracking-widest">History</span>

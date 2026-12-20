@@ -27,6 +27,10 @@ import { $ } from 'bun';
 import { existsSync, cpSync, rmSync, renameSync } from 'node:fs';
 import * as path from 'node:path';
 import * as os from 'node:os';
+import { loadOrCreateSecrets, pairingUrl, prodConfig, resolvePublicUrl } from '../packages/config/src/index.ts';
+import { serviceCommand, isHeadless } from '../apps/cli/src/service.ts';
+import { printPairingBlock } from '../apps/cli/src/pairing.ts';
+import { openBrowser } from '../apps/cli/src/open-browser.ts';
 
 const repoRoot = path.resolve(import.meta.dir, '..');
 const podletDir = path.join(os.homedir(), '.podlet');
@@ -210,17 +214,29 @@ async function main(): Promise<void> {
     step('Skipping web UI build (--no-build)');
   }
 
-  // ── 7. Launch the UI (opt-in) ─────────────────────────
+  // ── 7. Install + start the service, then open or print (opt-in) ──
   if (openUi) {
-    step('Opening the Podlet UI in your browser');
-    const cliEntry = path.join(repoRoot, 'apps', 'cli', 'src', 'index.ts');
-    const child = Bun.spawn([process.execPath, 'run', cliEntry, '--start-ui'], {
-      cwd: repoRoot,
-      stdio: ['ignore', 'ignore', 'ignore'],
-      detached: true,
-    });
-    child.unref();
-    ok('UI starting at http://localhost:3000');
+    step('Installing Podlet as a background service');
+    // The unit definition runs `podlet serve --ui --no-open`; the core secret
+    // is written into it by serviceCommand (from ~/.podlet/gateway.json).
+    const installed = await serviceCommand('install');
+    if (installed !== 0) {
+      warn('service install failed — start it manually with: podlet serve --ui');
+    } else {
+      ok('service installed and started');
+    }
+
+    step('Opening the Podlet UI');
+    const secrets = await loadOrCreateSecrets(podletDir);
+    const publicUrl = resolvePublicUrl(prodConfig);
+    if (isHeadless()) {
+      // No display: the printed pairing URL + QR is the output.
+      console.log(`    URL:  ${publicUrl}`);
+      await printPairingBlock(pairingUrl(publicUrl, secrets.token), (t) => process.stdout.write(t));
+    } else {
+      openBrowser(publicUrl);
+      ok(`UI at ${publicUrl}`);
+    }
   }
 
   // ── Done ──────────────────────────────────────────────

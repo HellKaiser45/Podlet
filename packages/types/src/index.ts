@@ -38,6 +38,10 @@ export interface ConfigFile {
     host?: string;
     pythonPort?: number;
     webPort?: number;
+    /** Advertised public base URL, e.g. `http://podlet.local:3000`. Overrides the advertised host. */
+    publicUrl?: string;
+    /** Also serve TLS on port + 1 with a self-signed cert (phone mic needs a secure context). Defaults to true. */
+    https?: boolean;
   };
   database?: {
     path?: string;
@@ -85,6 +89,9 @@ export interface AppConfig {
   dbPath: string;
   corsOrigin: string;
   approvals: ApprovalMode;
+  publicUrl?: string;
+  /** TLS listener on port + 1 with a self-signed cert. Defaults to true. */
+  https?: boolean;
 }
 
 //==============================

@@ -69,7 +69,14 @@ export default function VoiceInput() {
   async function startRecording() {
     setAttachmentError(null);
 
-    if (typeof MediaRecorder === "undefined" || !navigator.mediaDevices?.getUserMedia) {
+    if (window.isSecureContext === false || !navigator.mediaDevices) {
+      setAttachmentError(
+        "Voice input needs a secure (HTTPS) connection. On the computer running Podlet open the \"Use on your phone\" panel and scan the HTTPS link instead — accept the browser warning once.",
+      );
+      return;
+    }
+
+    if (typeof MediaRecorder === "undefined" || !navigator.mediaDevices.getUserMedia) {
       setAttachmentError(
         "This browser cannot record audio: MediaRecorder/getUserMedia is unavailable",
       );

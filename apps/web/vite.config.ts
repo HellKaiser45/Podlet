@@ -21,14 +21,15 @@ export default defineConfig(({ command }) => ({
   ],
   server: {
     port: prodConfig.webPort,
-    // Bind all interfaces so the dev server is reachable on the LAN.
-    host: true,
+    // Follows config.server.host instead of binding all interfaces.
+    host: prodConfig.host,
     // Relay API calls to the gateway server-side (dev server only — the
     // `server` block is ignored by `vite build`).
     proxy: {
       '/api': {
         target: `http://127.0.0.1:${prodConfig.port}`,
         changeOrigin: true,
+        secure: false,
         // SSE streams can be silent between heartbeats; 0 disables the proxy's
         // incoming-socket and outgoing-request timeouts so it never cuts them.
         timeout: 0,

@@ -6,6 +6,7 @@ import { VirtualFileSystem } from './system/sandbox';
 import { hydrateVisionHistory } from './system/vision-hydrate';
 import { hydrateArtifactHistory } from './system/artifact-hydrate';
 import { modelCapabilities } from './system/capabilities';
+import { coreHeaders } from './auth';
 
 export class AgentClient {
   private readonly streamEndpoint = '/chat/stream'
@@ -96,6 +97,7 @@ export class AgentClient {
       headers: {
         "Content-Type": "application/json",
         "Accept": "text/event-stream",
+        ...(this.appContainer.initConfig.coreSecret ? coreHeaders(this.appContainer.initConfig.coreSecret) : {}),
       },
       body: JSON.stringify(request),
       timeout: 30 * 60_000,

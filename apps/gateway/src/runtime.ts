@@ -77,7 +77,11 @@ export default class AppContainer {
   hillManager: HilManager;
   agentManager: AgentsManager;
   promptManager: PromptsManager;
-  initConfig: AppConfig;
+  /**
+   * `coreSecret` is attached by createServer() so Python-bound calls can
+   * authenticate. `https` comes from the config (`server.https`).
+   */
+  initConfig: AppConfig & { coreSecret?: string };
   agentToolsManager: AgentToolManager;
   historyManager: HistoryCRUDClient;
   runsStore: RunsStore;

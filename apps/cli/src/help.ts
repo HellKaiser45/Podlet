@@ -1,8 +1,9 @@
 export const MAIN_HELP = `podlet — CLI for the Podlet gateway
 
 Usage:
-  podlet serve [--ui] [--port N] [--no-open]
+  podlet serve [--ui] [--port N] [--no-open] [--https]
                                       Boot the gateway + Python agent core
+                                      (--https also serves TLS on port+1, self-signed)
   podlet --start-ui [--no-open]       Alias for "serve --ui" (gateway + core + web UI;
                                       opens the browser unless --no-open)
   podlet run [prompt] [-p PROMPT]     Run one prompt to completion
@@ -17,6 +18,8 @@ Usage:
   podlet skills list [--json]         List installed skills (~/.podlet/skills)
   podlet skills add <source> [--skill NAME] [--list] [--force] [--json]
                                       Install skills from a local dir/file or GitHub
+  podlet service install|status|uninstall
+                                      Manage the per-user background gateway
   podlet help [command]               Show help
 
 Run options:
@@ -50,6 +53,8 @@ its port, so every run works without a second terminal.
   --port N   Override the configured gateway port
   --no-core  Do not start the Python agent core (it runs elsewhere)
   --no-open  Do not open the browser automatically
+  --https    Also serve over HTTPS on port+1 using a self-signed cert
+             (needed for phone microphone input; expect a browser warning)
 `;
 
 export const RUN_HELP = `Usage: podlet run [prompt] [-p PROMPT] [options]
@@ -102,6 +107,18 @@ Options:
   --json         Machine-readable output
 `;
 
+export const SERVICE_HELP = `Usage: podlet service <install|status|uninstall>
+
+Manage the per-user background gateway (never needs root / admin):
+  install    systemd user unit (Linux), LaunchAgent (macOS), or a Startup
+             .cmd (Windows) that runs "podlet serve --ui --no-open"
+  --https    Install with the HTTPS listener on (adds PODLET_HTTPS=1)
+  status     Print running/stopped, the URL, the pairing URL and the log path
+  uninstall  Stop and remove the unit
+
+Logs: ~/.podlet/logs/gateway.log
+`;
+
 export function helpFor(command: string | undefined): string {
   switch (command) {
     case 'serve':
@@ -116,6 +133,9 @@ export function helpFor(command: string | undefined): string {
       return AGENTS_HELP;
     case 'skills':
       return SKILLS_HELP;
+    case 'service':
+      return SERVICE_HELP;
+
     default:
       return MAIN_HELP;
   }
