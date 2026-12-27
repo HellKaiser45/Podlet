@@ -469,7 +469,6 @@ Agents are JSON files in `~/.podlet/agents/`, loaded at gateway start. The
 - **`system_prompt`** — the filename of a Markdown file (one prompt per file) in `~/.podlet/prompts/`. `"backend_architect.md"` resolves to `~/.podlet/prompts/backend_architect.md`.
 - **`mcps`** — follows the same convention as Claude Code: a list of server names declared in `mcp.json` that this agent should have access to. Leave empty for no MCP access.
 - **`subAgents`** — a list of `agentId`s this agent may delegate to. Each id becomes an `agent_<id>` tool callable from within that agent's context, subject to the same naming rule as top-level agents.
-- **`web_search`** — `true` sends `web_search_options: {}` on this agent's LiteLLM call, which turns on provider-side search (OpenAI's `web_search`, for example). Leave it out (or `false`) and the parameter is not sent at all.
 
 Select an agent from the CLI with `podlet run "…" --agent <agentId>`, or list what's configured with `podlet agents list`.
 

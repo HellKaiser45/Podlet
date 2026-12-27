@@ -500,8 +500,7 @@ export class AgentChatLoop {
             args,
             this.context.frame.frame_id,
             this.context.input.runId,
-            this.context.input.threadId,
-            (this.context.iteration || 0)
+            this.context.input.threadId
           );
         } else if (this.appContainer.mcpManager.isRunning(call.function.name)) {
           toolPromise = this.appContainer.mcpManager.call(call.function.name, call.id, args, this.runSignal(), this.vfs.runRoot);

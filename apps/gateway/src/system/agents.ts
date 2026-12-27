@@ -52,13 +52,6 @@ export default class AgentsManager {
         continue;
       }
       const filename = filePaths[i];
-      // Legacy migration: agents used to carry a provider-tool on/off map
-      // (`provider_tools`, or the older `builtin_tools`) and a `web_search`
-      // boolean. Web search is gone entirely, so all three obsolete keys are
-      // dropped on load, before validation, and the next save writes the new shape.
-      delete raw.provider_tools;
-      delete raw.builtin_tools;
-      delete raw.web_search;
       const agent = raw as Agent;
 
       this.agents[agent.agentId] = agent;

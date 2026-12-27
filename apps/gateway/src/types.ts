@@ -445,7 +445,6 @@ export interface ExecutionContext {
   input: RunAgentInput;
   frame: AgentStackFrame;
   currentState: AgentState;
-  iteration: number;
   maxIterations: number;
 
   error?: string;
@@ -462,7 +461,6 @@ export function createContext(
     input,
     frame,
     currentState: AgentState.INITIALIZING,
-    iteration: 0,
     maxIterations: maxIterations ?? DEFAULT_MAX_ITERATIONS,
   }
 }

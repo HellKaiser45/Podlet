@@ -273,7 +273,6 @@ export class AgentOrchestrator {
       input: { ...input, message: blocks },
       frame: frame,
       currentState: AgentState.INITIALIZING,
-      iteration: 0,
       maxIterations: DEFAULT_MAX_ITERATIONS,
     }
     const loop = new AgentChatLoop(context, this.appContainer, input.agentId)
@@ -318,7 +317,6 @@ export class AgentOrchestrator {
         input: input,
         frame: leaf,
         currentState: AgentState.INITIALIZING,
-        iteration: 0,
         maxIterations: DEFAULT_MAX_ITERATIONS,
       };
       const loop = new AgentChatLoop(context, this.appContainer, leaf.agent_id);

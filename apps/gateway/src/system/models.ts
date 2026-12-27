@@ -101,10 +101,6 @@ export default class ModelsManager {
       if ("kind" in raw && raw.kind !== undefined && !isModelKind(raw.kind)) {
         delete raw.kind;
       }
-      // Legacy: provider-run tool names used to live on the model entry. Nothing
-      // in the request path reads them any more, so an old entry loads with the
-      // key ignored (and it is dropped the next time the entry is saved).
-      delete raw.provider_tools;
       if ("request_body" in raw && validateRequestBody(raw.request_body) !== null) {
         delete raw.request_body;
       }

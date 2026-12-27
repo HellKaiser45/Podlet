@@ -205,7 +205,7 @@ CLEANUP (landed)
   retry policy in core.py (624fd95, 249bb29). `omit api_key when unset` is in place
   (core.py: missing/empty key raises instead of passing an empty string).
 - provider builtin-tool toggles / web search toggle: provider tools and web search
-  were removed (8fa27a5, 36e0bd3). agents.ts deletes legacy builtin_tools/web_search.
+  were removed (8fa27a5, 36e0bd3).
 - Landlock / jail fail-closed / jail verification: removed in v1.0.0. The boundary is
   the shell guard + per-run root + approvals (deny-list model, documented as such).
 - "DOCKER: fail-closed jail may refuse execute_shell under seccomp": moot without jail;
