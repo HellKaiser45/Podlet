@@ -32,12 +32,25 @@
  * unless you pass --reset.
  */
 import { $ } from 'bun';
-import { existsSync, cpSync, rmSync, renameSync, mkdtempSync, writeFileSync } from 'node:fs';
+import {
+  existsSync,
+  cpSync,
+  rmSync,
+  renameSync,
+  mkdtempSync,
+  writeFileSync,
+  lstatSync,
+  readlinkSync,
+  symlinkSync,
+} from 'node:fs';
 import * as path from 'node:path';
 import * as os from 'node:os';
 import {
   bunBinCandidates,
   classifyCliLink,
+  describeCliLink,
+  directCliEntry,
+  manualShimCommand,
   type CliLinkStatus,
   looksLikeArchive,
   NODE_LTS_VERSION,
@@ -129,6 +142,124 @@ function printFishFallback(repoRoot: string): void {
 }
 
 /**
+ * What is actually sitting at `<dir>/<shimName>`.
+ *
+ * `existsSync` alone cannot tell "no entry at all" from "stale symlink whose
+ * target is gone" — both read as false — and those need different advice. So
+ * lstat the entry and, for a symlink, readlink + check the target separately.
+ */
+type ShimProbe =
+  | { found: 'none' }
+  | { found: 'entry'; target: string | null; targetExists: boolean };
+
+function probeShim(dir: string, shimName: string): ShimProbe {
+  const p = path.join(dir, shimName);
+  let st;
+  try {
+    st = lstatSync(p);
+  } catch {
+    return { found: 'none' };
+  }
+  if (!st.isSymbolicLink()) return { found: 'entry', target: null, targetExists: true };
+  let target: string | null = null;
+  try {
+    target = readlinkSync(p);
+  } catch {
+    // unreadable link — treat as dangling, the manual command fixes it
+  }
+  return { found: 'entry', target, targetExists: existsSync(p) };
+}
+
+/**
+ * Write the `podlet` shim ourselves, in the first candidate dir that lets us.
+ *
+ * `bun link` prints "Success! Registered @podlet/cli" for the package store and
+ * is supposed to drop the bin shim next to it; when it does not (or left one
+ * pointing nowhere), depending on it further is a dead end. A plain symlink to
+ * `apps/cli/src/index.ts` is exactly what bun's own shim resolves to, so this
+ * produces an equivalent command. Returns the dir it landed in, or null.
+ */
+function writeOwnShim(candidates: string[], shimName: string, entry: string): string | null {
+  for (const dir of candidates) {
+    if (!existsSync(dir)) continue;
+    const dest = path.join(dir, shimName);
+    try {
+      // rmSync removes a dangling symlink (and a stale file) without following it.
+      rmSync(dest, { force: true });
+      symlinkSync(entry, dest, isWin ? 'file' : undefined);
+      return dir;
+    } catch {
+      // EACCES / EPERM (or Windows without symlink privileges) — try the next dir
+    }
+  }
+  return null;
+}
+
+/**
+ * Probe the candidate dirs, create the shim ourselves when nothing usable is
+ * there, then classify. Exported so a test can drive it against a temp dir
+ * instead of running the whole installer.
+ */
+export function resolveCliLink(opts: {
+  candidates: string[];
+  shimName: string;
+  entry: string;
+  currentPath?: string;
+  delimiter?: string;
+  caseInsensitive?: boolean;
+}): {
+  status: CliLinkStatus;
+  dir: string;
+  danglingTarget: string | null;
+  wroteOwnShim: string | null;
+} {
+  const { candidates, shimName, entry } = opts;
+  const currentPath = opts.currentPath ?? process.env.PATH ?? '';
+  const delimiter = opts.delimiter ?? path.delimiter;
+  const caseInsensitive = opts.caseInsensitive ?? isWin;
+
+  // lstat, not existsSync: a dangling symlink must be distinguishable from
+  // "no shim at all".
+  const probeAll = () => {
+    let resolvedDir: string | null = null;
+    let danglingDir: string | null = null;
+    let danglingTarget: string | null = null;
+    for (const dir of candidates) {
+      const probe = probeShim(dir, shimName);
+      if (probe.found === 'none') continue;
+      if (probe.targetExists) resolvedDir = resolvedDir ?? dir;
+      else if (danglingDir === null) {
+        danglingDir = dir;
+        danglingTarget = probe.target;
+      }
+    }
+    return { resolvedDir, danglingDir, danglingTarget };
+  };
+
+  let { resolvedDir, danglingDir, danglingTarget } = probeAll();
+
+  // `bun link` can exit 0 and register the package while writing no shim (or
+  // a stale one). Do not depend on bun to fix it: write the symlink ourselves,
+  // then re-probe so the verdict reflects the real filesystem.
+  let wroteOwnShim: string | null = null;
+  if (resolvedDir === null) {
+    wroteOwnShim = writeOwnShim(candidates, shimName, entry);
+    if (wroteOwnShim) ({ resolvedDir, danglingDir, danglingTarget } = probeAll());
+  }
+
+  const { status, dir } = classifyCliLink({
+    candidates,
+    shimDir: resolvedDir,
+    danglingDir,
+    currentPath,
+    delimiter,
+    caseInsensitive,
+  });
+
+  return { status, dir, danglingTarget, wroteOwnShim };
+}
+
+/**
  * The ONE place that decides and prints the CLI link status — step 5 calls it
  * and nothing else reports link trouble.
  *
@@ -139,39 +270,49 @@ function printFishFallback(repoRoot: string): void {
  *
  * `resolved` is Bun.which('podlet'); it only enriches the ok message, it never
  * overrides the verdict, which comes from the filesystem + classifyCliLink.
+ *
+ * PATH guidance is printed ONLY for 'not-on-path'. For a missing/dangling shim
+ * the shim's directory is usually already on PATH (bun lives there), so
+ * suggesting `fish_add_path` sent users to fix something that was not broken.
  */
 function reportCliLink(
   status: CliLinkStatus,
   dir: string,
-  details: { candidates: string[]; repoRoot: string; resolved: string | null },
+  details: {
+    candidates: string[];
+    repoRoot: string;
+    resolved: string | null;
+    danglingTarget?: string | null;
+  },
 ): void {
   if (status === 'linked') {
     ok(`podlet linked (${dir})${details.resolved ? ` — resolves to ${details.resolved}` : ''}`);
     return;
   }
 
-  if (status === 'no-shim') {
-    warn(
-      'bun link registered @podlet/cli, but no `podlet` shim was written to any of the ' +
-        'directories bun could have used:',
-    );
-    if (details.candidates.length === 0) {
-      console.log('      (none — no global bin directory could be derived)');
-    } else {
-      for (const candidate of details.candidates) console.log(`      - ${candidate}`);
-    }
-  } else {
-    warn(`the \`podlet\` shim exists at ${dir}, but that directory is not on your PATH.`);
-  }
+  const lines = describeCliLink({
+    status,
+    dir,
+    candidates: details.candidates,
+    danglingTarget: details.danglingTarget ?? null,
+  });
+  warn(lines[0] ?? '');
+  for (const line of lines.slice(1)) console.log(`      ${line.trim()}`);
 
-  if (!dir) {
-    // Degenerate case: there is not even a directory we could suggest adding.
-    console.log(`    link it manually:  cd ${path.join(details.repoRoot, 'apps', 'cli')} && bun link`);
+  if (status === 'not-on-path') {
+    printPathGuidance(dir);
+    if (hasFishConfig()) printFishFallback(details.repoRoot);
     return;
   }
 
-  printPathGuidance(dir);
-  // The fish fallback only makes sense for fish, and only when the link broke.
+  // Missing or dangling shim: the fix is creating the entry, not touching PATH.
+  const entry = directCliEntry(details.repoRoot, isWin ? 'win32' : 'unix');
+  if (dir) {
+    console.log(
+      `    create it yourself:  ${manualShimCommand(dir, isWin ? 'podlet.exe' : 'podlet', entry, isWin ? 'win32' : 'unix')}`,
+    );
+  }
+  console.log(`    or re-link:          cd ${path.join(details.repoRoot, 'apps', 'cli')} && bun link`);
   if (hasFishConfig()) printFishFallback(details.repoRoot);
 }
 
@@ -457,14 +598,16 @@ async function main(): Promise<void> {
       // `fish: Unknown command: podlet`. So look for the real shim first.
       const candidates = bunBinCandidates(process.env, process.execPath, os.homedir());
       const shimName = isWin ? 'podlet.exe' : 'podlet';
-      const shimDir = candidates.find((dir) => existsSync(path.join(dir, shimName))) ?? null;
-      const { status, dir } = classifyCliLink({
+
+      const { status, dir, danglingTarget, wroteOwnShim } = resolveCliLink({
         candidates,
-        shimDir,
-        currentPath: process.env.PATH ?? '',
-        delimiter: path.delimiter,
-        caseInsensitive: isWin,
+        shimName,
+        entry: directCliEntry(repoRoot, isWin ? 'win32' : 'unix'),
       });
+      if (wroteOwnShim) {
+        ok(`bun link left no usable \`podlet\` shim — setup wrote one at ${wroteOwnShim}`);
+      }
+
 
       // Self-heal for the rest of THIS process: a later --open-ui launch shells
       // out to `podlet serve --ui`, which would fail exactly like the user's
@@ -474,7 +617,12 @@ async function main(): Promise<void> {
 
       // Secondary confirmation only, never allowed to override the verdict —
       // hence it is passed as detail, not as the decision.
-      reportCliLink(status, dir, { candidates, repoRoot, resolved: Bun.which('podlet') });
+      reportCliLink(status, dir, {
+        candidates,
+        repoRoot,
+        resolved: Bun.which('podlet'),
+        danglingTarget,
+      });
     } catch (err: any) {
       warn(`bun link failed: ${err?.message ?? err} — you can still run: bun run apps/cli/src/index.ts`);
     }
@@ -537,7 +685,9 @@ async function main(): Promise<void> {
   }
 }
 
-main().catch((err) => {
-  console.error('\n  Setup failed:', err?.message ?? err);
-  process.exit(1);
-});
+if (import.meta.main) {
+  main().catch((err) => {
+    console.error('\n  Setup failed:', err?.message ?? err);
+    process.exit(1);
+  });
+}

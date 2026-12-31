@@ -2,8 +2,11 @@ import { describe, expect, test } from 'bun:test';
 import {
   bunBinCandidates,
   classifyCliLink,
+  describeCliLink,
+  directCliEntry,
   isOnPath,
   looksLikeArchive,
+  manualShimCommand,
   NODE_LTS_VERSION,
   nodeArchive,
   nodeBinDir,
@@ -308,5 +311,109 @@ describe('CLI link classification', () => {
         caseInsensitive: true,
       }).status,
     ).toBe('not-on-path');
+  });
+});
+
+describe('classifyCliLink — dangling shims', () => {
+  test('a stale symlink is reported as dangling-shim, not as no-shim', () => {
+    // existsSync() is false for both, which is exactly why the two must be told
+    // apart by lstat in setup.ts and by this extra branch here.
+    expect(
+      classifyCliLink({
+        candidates: ['/home/u/.bun/bin'],
+        shimDir: null,
+        danglingDir: '/home/u/.bun/bin',
+        currentPath: '/usr/bin:/home/u/.bun/bin',
+      }),
+    ).toEqual({ status: 'dangling-shim', dir: '/home/u/.bun/bin' });
+  });
+
+  test('no shim and no dangling entry is still no-shim, pointing at the first candidate', () => {
+    expect(
+      classifyCliLink({
+        candidates: ['/home/u/.bun/bin', '/usr/local/bin'],
+        shimDir: null,
+        danglingDir: null,
+        currentPath: '/usr/bin',
+      }),
+    ).toEqual({ status: 'no-shim', dir: '/home/u/.bun/bin' });
+  });
+
+  test('a resolving shim always wins over a dangling one elsewhere', () => {
+    expect(
+      classifyCliLink({
+        candidates: ['/home/u/.bun/bin', '/usr/local/bin'],
+        shimDir: '/usr/local/bin',
+        danglingDir: '/home/u/.bun/bin',
+        currentPath: '/usr/bin:/usr/local/bin',
+      }),
+    ).toEqual({ status: 'linked', dir: '/usr/local/bin' });
+  });
+});
+
+describe('describeCliLink', () => {
+  test('no-shim lists every directory bun could have used', () => {
+    const lines = describeCliLink({
+      status: 'no-shim',
+      dir: '/home/u/.bun/bin',
+      candidates: ['/home/u/.bun/bin', '/usr/local/bin'],
+    });
+    expect(lines[0]).toContain('no `podlet` shim was written');
+    expect(lines).toContain('- /home/u/.bun/bin');
+    expect(lines).toContain('- /usr/local/bin');
+  });
+
+  test('no-shim says so when there is no candidate at all', () => {
+    const lines = describeCliLink({ status: 'no-shim', dir: '', candidates: [] });
+    expect(lines.join('\n')).toContain('no global bin directory could be derived');
+  });
+
+  test('a missing shim never gets PATH guidance — the directory is usually already on PATH', () => {
+    const text = describeCliLink({
+      status: 'no-shim',
+      dir: '/home/u/.bun/bin',
+      candidates: ['/home/u/.bun/bin'],
+    }).join('\n');
+    expect(text).not.toContain('fish_add_path');
+    expect(text).not.toContain('export PATH');
+  });
+
+  test('a dangling shim names the dead target', () => {
+    const lines = describeCliLink({
+      status: 'dangling-shim',
+      dir: '/home/u/.bun/bin',
+      candidates: ['/home/u/.bun/bin'],
+      danglingTarget: '../../install/global/node_modules/@podlet/cli/src/index.ts',
+    });
+    expect(lines[0]).toContain('no longer exists');
+    expect(lines[0]).toContain('@podlet/cli/src/index.ts');
+  });
+
+  test('only not-on-path mentions PATH', () => {
+    const lines = describeCliLink({
+      status: 'not-on-path',
+      dir: '/home/u/.bun/bin',
+      candidates: ['/home/u/.bun/bin'],
+    });
+    expect(lines[0]).toContain('not on your PATH');
+  });
+});
+
+describe('directCliEntry / manualShimCommand', () => {
+  test('the shim points at the repo CLI entry point', () => {
+    expect(directCliEntry('/repo', 'linux')).toBe('/repo/apps/cli/src/index.ts');
+    expect(directCliEntry('/repo', 'win32')).toBe('/repo\\apps\\cli\\src\\index.ts');
+  });
+
+  test('posix manual command is a copy-pasteable ln -sfn', () => {
+    expect(
+      manualShimCommand('/home/u/.bun/bin', 'podlet', '/repo/apps/cli/src/index.ts', 'linux'),
+    ).toBe('ln -sfn "/repo/apps/cli/src/index.ts" "/home/u/.bun/bin/podlet"');
+  });
+
+  test('windows manual command uses New-Item -ItemType SymbolicLink', () => {
+    const cmd = manualShimCommand('C:\\Users\\u\\.bun\\bin', 'podlet.exe', 'C:\\repo\\apps\\cli\\src\\index.ts', 'win32');
+    expect(cmd).toContain('New-Item -ItemType SymbolicLink');
+    expect(cmd).toContain('C:\\Users\\u\\.bun\\bin\\podlet.exe');
   });
 });

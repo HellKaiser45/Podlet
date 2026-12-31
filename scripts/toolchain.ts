@@ -142,7 +142,7 @@ function dirNameFor(p: string): string {
   return isWindowsStyle(p) ? path.win32.dirname(p) : path.posix.dirname(p);
 }
 
-export type CliLinkStatus = 'linked' | 'no-shim' | 'not-on-path';
+export type CliLinkStatus = 'linked' | 'dangling-shim' | 'no-shim' | 'not-on-path';
 
 /**
  * Ordered, de-duplicated list of directories that may hold the `podlet` shim
@@ -195,12 +195,17 @@ export function bunBinCandidates(
  *
  *   - no shim anywhere        -> 'no-shim'     (report the first candidate dir:
  *                                that is where bun should have written it)
+ *   - entry present, target gone -> 'dangling-shim' (a stale symlink from an
+ *                                earlier link: `existsSync` says "no shim" here,
+ *                                so the caller MUST use lstat to tell them apart)
  *   - shim present, dir on PATH  -> 'linked'
  *   - shim present, dir not on PATH -> 'not-on-path'
  */
 export function classifyCliLink(input: {
   candidates: string[];
   shimDir: string | null;
+  /** dir holding a `podlet` entry that exists but does not resolve */
+  danglingDir?: string | null;
   currentPath: string;
   delimiter?: string;
   caseInsensitive?: boolean;
@@ -208,16 +213,85 @@ export function classifyCliLink(input: {
   const {
     candidates,
     shimDir,
+    danglingDir = null,
     currentPath,
     delimiter = path.delimiter,
     caseInsensitive = false,
   } = input;
 
-  if (shimDir === null) return { status: 'no-shim', dir: candidates[0] ?? '' };
+  if (shimDir === null) {
+    if (danglingDir !== null) return { status: 'dangling-shim', dir: danglingDir };
+    return { status: 'no-shim', dir: candidates[0] ?? '' };
+  }
   if (isOnPath(currentPath, shimDir, delimiter, caseInsensitive)) {
     return { status: 'linked', dir: shimDir };
   }
   return { status: 'not-on-path', dir: shimDir };
+}
+
+/**
+ * The repo entry point a hand-made `podlet` shim should point at. Used when
+ * bun registered the package but wrote no shim, so setup creates it itself.
+ */
+export function directCliEntry(repoRoot: string, platform: string): string {
+  return join(platform, repoRoot, 'apps', 'cli', 'src', 'index.ts');
+}
+
+/** The exact copy-pasteable command that (re)creates the shim by hand. */
+export function manualShimCommand(
+  shimDir: string,
+  shimName: string,
+  entry: string,
+  platform: string,
+): string {
+  const dest = join(platform, shimDir, shimName);
+  if (platform === 'win32') {
+    return (
+      `powershell -NoProfile -Command "New-Item -ItemType SymbolicLink -Force ` +
+      `-Path '${dest}' -Target '${entry}'"`
+    );
+  }
+  return `ln -sfn "${entry}" "${dest}"`;
+}
+
+/**
+ * The lines describing a BROKEN link, without any PATH guidance.
+ *
+ * Kept separate from the PATH advice on purpose: "the shim was never written"
+ * and "the shim's directory is not on your PATH" are different problems, and
+ * printing `fish_add_path ~/.bun/bin` for the former sends the user to fix
+ * something that was never broken (the directory is usually already on PATH —
+ * bun itself lives there). Only the 'not-on-path' status gets PATH guidance.
+ */
+export function describeCliLink(input: {
+  status: Exclude<CliLinkStatus, 'linked'>;
+  dir: string;
+  candidates: string[];
+  danglingTarget?: string | null;
+}): string[] {
+  const { status, dir, candidates, danglingTarget = null } = input;
+
+  if (status === 'no-shim') {
+    const lines = [
+      'bun link registered @podlet/cli, but no `podlet` shim was written to any of the ' +
+        'directories bun could have used:',
+    ];
+    if (candidates.length === 0) {
+      lines.push('(none — no global bin directory could be derived)');
+    } else {
+      for (const candidate of candidates) lines.push(`- ${candidate}`);
+    }
+    return lines;
+  }
+
+  if (status === 'dangling-shim') {
+    return [
+      `the \`podlet\` entry in ${dir} is a symlink whose target no longer exists` +
+        (danglingTarget ? ` (${danglingTarget})` : ''),
+    ];
+  }
+
+  return [`the \`podlet\` shim exists at ${dir}, but that directory is not on your PATH.`];
 }
 
 /**
