@@ -1,0 +1,112 @@
+import { describe, expect, test, afterAll } from 'bun:test';
+import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { VirtualFileSystem } from './sandbox';
+import SkillsManager from './skills';
+import { getCoreToolDefinitions } from '../tools/core/core_tools';
+import { AgentClient, HISTORY_FORMAT_SECTION } from '../agent_client';
+import type AppContainer from '../runtime';
+
+const tempDirs: string[] = [];
+async function makePodletDir(): Promise<string> {
+  const dir = await mkdtemp(join(tmpdir(), 'podlet-prompt-'));
+  tempDirs.push(dir);
+  return dir;
+}
+
+afterAll(async () => {
+  for (const dir of tempDirs) await rm(dir, { recursive: true, force: true });
+});
+
+describe('filesystem context', () => {
+  test('does not repeat what the tool descriptions already say', async () => {
+    const dir = await makePodletDir();
+    const vfs = new VirtualFileSystem(dir, 'run-1');
+    await vfs.ensureRunRoot();
+    const context = await vfs.getContextTree();
+
+    // Removed as duplicates of the core tool descriptions.
+    expect(context).not.toContain('## Tool usage');
+    expect(context).not.toContain('cat, head, tail, grep, shell');
+    expect(context).not.toContain('## Path format');
+    expect(context).not.toContain('**Shell dialect:**');
+    // The one-line pointer that replaced the shell-dialect bullet.
+    expect(context).toContain('Bun Shell, not bash');
+  });
+});
+
+describe('skill protocol', () => {
+  test('no skills_status block and no hardcoded example skill names', async () => {
+    const dir = await makePodletDir();
+    const skillsRoot = join(dir, 'skills', 'my-skill');
+    await mkdir(skillsRoot, { recursive: true });
+    await writeFile(
+      join(skillsRoot, 'SKILL.md'),
+      '---\nname: my-skill\ndescription: "Does a thing. Use when a thing is needed."\n---\n\nBody.\n',
+    );
+
+    const manager = new SkillsManager(dir);
+    await manager.LoadSkillsDefs();
+
+    const vfs = new VirtualFileSystem(dir, 'run-1', { skillManager: manager, skills: ['my-skill'] });
+    const prompt = await manager.injectSkills(['my-skill', 'not-installed'], 'AGENT PROMPT', vfs);
+
+    expect(prompt).toContain('<available_skills>');
+    expect(prompt).toContain('<name>my-skill</name>');
+    // Deleted: drift between agent config and disk is reported by the console
+    // warning, not by a system-prompt block.
+    expect(prompt).not.toContain('skills_status');
+    // Deleted: examples must not name skills that may not be installed.
+    expect(prompt).not.toContain('pptx-generator');
+    expect(prompt).not.toContain('code-reviewer');
+  });
+});
+
+describe('execute_shell description', () => {
+  test('carries the Bun Shell facts the removed system-prompt bullet used to', () => {
+    const shell = getCoreToolDefinitions().find(t => (t as any).function?.name === 'execute_shell') as any;
+    expect(shell).toBeDefined();
+    const description = shell.function.description ?? '';
+
+    expect(description).toContain('BUN SHELL, NOT BASH');
+    expect(description).toContain('cd ls rm echo pwd bun cat touch mkdir');
+    expect(description).toContain('2>&1');
+    expect(description).toContain('[[ ... ]]');
+    expect(description).toContain('$(( ... ))');
+    expect(description).toContain('heredocs <<');
+    expect(description).toContain('cd and shell variables do NOT persist between calls');
+  });
+});
+
+describe('history format guard', () => {
+  test('is appended to every system prompt, after the filesystem context', async () => {
+    const container = {
+      agentManager: {
+        agents: { a1: { model: 'm1', skills: [], mcps: [], subAgents: [] } },
+        getAgentprompt: async () => 'AGENT PROMPT BODY',
+      },
+      modelManager: {
+        models: {
+          m1: { provider: 'openai', model: 'm', api_key_name: 'k' },
+        },
+        load: () => undefined,
+      },
+      mcpManager: { getTools: () => [], getInstructions: () => [] },
+      agentToolsManager: { getAgentAsToolDefinition: async () => [] },
+      skillManager: { injectSkills: async (_names: string[], prompt: string) => prompt },
+      initConfig: { podletDir: '/tmp/podlet-unused' },
+    } as unknown as AppContainer;
+
+    const vfs = { getContextTree: async () => 'FS TREE' } as unknown as VirtualFileSystem;
+    const client = new AgentClient(container);
+    const request = await (client as unknown as {
+      buildRequest(id: string, history: unknown[], vfs: VirtualFileSystem): Promise<{ system_prompt: string }>;
+    }).buildRequest('a1', [], vfs);
+
+    expect(request.system_prompt).toContain(HISTORY_FORMAT_SECTION);
+    expect(request.system_prompt).toContain('CONDENSED RECORDS');
+    expect(request.system_prompt.indexOf(HISTORY_FORMAT_SECTION))
+      .toBeGreaterThan(request.system_prompt.indexOf('FS TREE'));
+  });
+});

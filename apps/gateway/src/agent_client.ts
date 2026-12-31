@@ -8,6 +8,21 @@ import { hydrateArtifactHistory } from './system/artifact-hydrate';
 import { modelCapabilities } from './system/capabilities';
 import { coreHeaders } from './auth';
 
+/**
+ * Injected on every request, after the filesystem context. The persisted
+ * transcript is condensed: tool calls and tool results are dropped when a turn
+ * is saved, so past assistant messages read like prose-only answers. Without
+ * this block the model copies that shape and stops calling tools after a few
+ * turns. See orchestrator's EndingEventHandler for what is kept.
+ */
+export const HISTORY_FORMAT_SECTION = [
+  '## Conversation history format',
+  'Assistant messages in the transcript are CONDENSED RECORDS: tool calls and their results were removed when the turn was saved. A past assistant message with no tool call is therefore a compaction artifact, not a pattern to copy.',
+  '- Never conclude from history that a turn ends without tool calls.',
+  '- A reply with no tool call ends the run immediately. Nothing after it runs.',
+  '- Never report work as done unless a tool result in THIS turn confirms it.',
+].join('\n');
+
 export class AgentClient {
   private readonly streamEndpoint = '/chat/stream'
   private readonly appContainer: AppContainer
@@ -57,7 +72,7 @@ export class AgentClient {
         ? agent.thinking
         : undefined,
       base_url: model.base_url ?? undefined,
-      system_prompt: systemPrompt + (mcpSection.length > 0 ? `\n\n` + mcpSection : '') + `\n\n` + updatedSystemPrompt,
+      system_prompt: systemPrompt + (mcpSection.length > 0 ? `\n\n` + mcpSection : '') + `\n\n` + updatedSystemPrompt + `\n\n` + HISTORY_FORMAT_SECTION,
       history: withArtifacts as AgentRequest['history'],
       tools: cleanedTools.length > 0 ? cleanedTools : undefined,
       response_format: agent.response_format,
