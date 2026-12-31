@@ -1,7 +1,8 @@
 /**
  * Pure helpers behind scripts/setup.ts: where the uv and Node.js toolchains
  * live, which prebuilt Node archive matches the current platform, whether a
- * download really is an archive, and how a directory is prepended to PATH.
+ * download really is an archive, how a directory is prepended to PATH, and
+ * whether `bun link` really left a usable `podlet` command behind.
  *
  * Nothing here touches the filesystem or the network, so every rule below is
  * unit-tested in scripts/toolchain.test.ts.
@@ -115,6 +116,108 @@ export function prependPath(
 ): string | null {
   if (isOnPath(currentPath, dir, delimiter, caseInsensitive)) return null;
   return currentPath ? `${dir}${delimiter}${currentPath}` : dir;
+}
+
+/** True for `C:\a\b`, `C:/a/b` and `\\server\share` — a path written the Windows way. */
+function isWindowsStyle(p: string): boolean {
+  return /^[a-zA-Z]:[\\/]/.test(p) || p.startsWith('\\\\');
+}
+
+/** True for `/a/b`, `C:\a\b` and `\\server\share`, on any host. */
+function looksAbsolute(p: string): boolean {
+  return p.startsWith('/') || isWindowsStyle(p);
+}
+
+/**
+ * Join with the separator style of `base`, so a Windows path literal stays a
+ * Windows path even when this runs under a posix host (unit tests do exactly
+ * that) — a plain path.join would emit mixed separators.
+ */
+function joinFor(base: string, ...parts: string[]): string {
+  return isWindowsStyle(base) ? path.win32.join(base, ...parts) : path.join(base, ...parts);
+}
+
+/** dirname() for the style of path we were handed, not the style of the host. */
+function dirNameFor(p: string): string {
+  return isWindowsStyle(p) ? path.win32.dirname(p) : path.posix.dirname(p);
+}
+
+export type CliLinkStatus = 'linked' | 'no-shim' | 'not-on-path';
+
+/**
+ * Ordered, de-duplicated list of directories that may hold the `podlet` shim
+ * `bun link` writes. Order is significant: the caller takes the FIRST dir that
+ * actually contains a shim, so the list doubles as a priority order.
+ *
+ *   1. `$BUN_INSTALL/bin`  — an explicit BUN_INSTALL is a deliberate choice
+ *      (the user's or a package manager's), so it outranks the defaults.
+ *   2. `~/.bun/bin`        — bun's documented default global bin dir, used
+ *      whenever BUN_INSTALL is unset.
+ *   3. dirname(execPath)   — the running bun's own directory: a last-resort
+ *      safety net for installs that keep the global bin next to the binary
+ *      instead of under ~/.bun (some package-manager layouts).
+ *
+ * An empty/whitespace BUN_INSTALL counts as unset (`BUN_INSTALL=""` would
+ * otherwise yield the useless relative path `bin`), and a relative execPath
+ * contributes nothing because dirname("bun") is `.`.
+ */
+export function bunBinCandidates(
+  env: Record<string, string | undefined>,
+  execPath: string,
+  home: string,
+): string[] {
+  const raw: string[] = [];
+  const bunInstall = env.BUN_INSTALL?.trim();
+  if (bunInstall) raw.push(joinFor(bunInstall, 'bin'));
+  if (home) raw.push(joinFor(home, '.bun', 'bin'));
+  if (execPath && looksAbsolute(execPath)) raw.push(dirNameFor(execPath));
+
+  // De-dupe on the normalized form (separator + trailing-slash insensitive) so
+  // an explicit BUN_INSTALL pointing at ~/.bun is checked once, not twice. Case
+  // is preserved on purpose: on a posix host /Home/u and /home/u are two
+  // different directories and collapsing them would hide a real mismatch.
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const dir of raw) {
+    const key = normalizeEntry(dir, false);
+    if (!key || seen.has(key)) continue;
+    seen.add(key);
+    out.push(dir);
+  }
+  return out;
+}
+
+/**
+ * Turn "did we find a shim" + "is its directory on PATH" into the one verdict
+ * setup.ts prints. `bun link` exiting 0 only proves the package was registered,
+ * never that a `podlet` command is runnable, so the verdict is derived from the
+ * filesystem (shimDir) instead of from bun's exit code.
+ *
+ *   - no shim anywhere        -> 'no-shim'     (report the first candidate dir:
+ *                                that is where bun should have written it)
+ *   - shim present, dir on PATH  -> 'linked'
+ *   - shim present, dir not on PATH -> 'not-on-path'
+ */
+export function classifyCliLink(input: {
+  candidates: string[];
+  shimDir: string | null;
+  currentPath: string;
+  delimiter?: string;
+  caseInsensitive?: boolean;
+}): { status: CliLinkStatus; dir: string } {
+  const {
+    candidates,
+    shimDir,
+    currentPath,
+    delimiter = path.delimiter,
+    caseInsensitive = false,
+  } = input;
+
+  if (shimDir === null) return { status: 'no-shim', dir: candidates[0] ?? '' };
+  if (isOnPath(currentPath, shimDir, delimiter, caseInsensitive)) {
+    return { status: 'linked', dir: shimDir };
+  }
+  return { status: 'not-on-path', dir: shimDir };
 }
 
 /**

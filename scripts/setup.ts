@@ -36,6 +36,9 @@ import { existsSync, cpSync, rmSync, renameSync, mkdtempSync, writeFileSync } fr
 import * as path from 'node:path';
 import * as os from 'node:os';
 import {
+  bunBinCandidates,
+  classifyCliLink,
+  type CliLinkStatus,
   looksLikeArchive,
   NODE_LTS_VERSION,
   nodeArchive,
@@ -82,6 +85,94 @@ function addToPath(dir: string): boolean {
   if (next === null) return false;
   process.env.PATH = next;
   return true;
+}
+
+/** True when the user's shell is very likely fish: its config dir exists. */
+function hasFishConfig(): boolean {
+  return !isWin && existsSync(path.join(os.homedir(), '.config', 'fish'));
+}
+
+/**
+ * Print PATH instructions that actually work in the user's shell.
+ *
+ * The old code printed only `export PATH="...:$PATH"`, which is a syntax error
+ * in fish — a fish user therefore read "[ok] podlet linked", got told to run
+ * something their shell rejects, and then hit `fish: Unknown command: podlet`.
+ * bash/zsh is still always shown: it is the fallback for every other unix shell.
+ */
+function printPathGuidance(dir: string): void {
+  if (isWin) {
+    console.log(`    PowerShell:  $env:Path = "${dir};$env:Path"`);
+    console.log('    (or open a new terminal after reinstalling Bun)');
+    return;
+  }
+  if (hasFishConfig()) {
+    console.log(`    fish:        fish_add_path ${dir}`);
+    console.log(`                 (persistent alternative: set -Ux PATH ${dir} $PATH)`);
+  }
+  console.log(`    bash/zsh:    export PATH="${dir}:$PATH"`);
+}
+
+/**
+ * The copy-pasteable fish function for when PATH surgery still does not stick
+ * (fish_add_path only affects the shell you run it in until you persist it).
+ *
+ * PRINTED ONLY: setup never executes this and never writes outside the repo —
+ * the user copies the two lines if they want them.
+ */
+function printFishFallback(repoRoot: string): void {
+  console.log('    bulletproof fish fallback (copy-paste these two lines):');
+  console.log('      mkdir -p ~/.config/fish/functions');
+  console.log(
+    `      echo 'exec bun run ${repoRoot}/apps/cli/src/index.ts $argv' > ~/.config/fish/functions/podlet.fish`,
+  );
+}
+
+/**
+ * The ONE place that decides and prints the CLI link status — step 5 calls it
+ * and nothing else reports link trouble.
+ *
+ * Why a helper: the old code asserted `[ok] podlet linked` straight after
+ * `bun link` AND re-derived BUN_INSTALL/bin + re-tested PATH at the end of
+ * setup. `bun link` exiting 0 only proves the package was registered, so those
+ * two places could both stay quiet while no `podlet` shim existed at all.
+ *
+ * `resolved` is Bun.which('podlet'); it only enriches the ok message, it never
+ * overrides the verdict, which comes from the filesystem + classifyCliLink.
+ */
+function reportCliLink(
+  status: CliLinkStatus,
+  dir: string,
+  details: { candidates: string[]; repoRoot: string; resolved: string | null },
+): void {
+  if (status === 'linked') {
+    ok(`podlet linked (${dir})${details.resolved ? ` — resolves to ${details.resolved}` : ''}`);
+    return;
+  }
+
+  if (status === 'no-shim') {
+    warn(
+      'bun link registered @podlet/cli, but no `podlet` shim was written to any of the ' +
+        'directories bun could have used:',
+    );
+    if (details.candidates.length === 0) {
+      console.log('      (none — no global bin directory could be derived)');
+    } else {
+      for (const candidate of details.candidates) console.log(`      - ${candidate}`);
+    }
+  } else {
+    warn(`the \`podlet\` shim exists at ${dir}, but that directory is not on your PATH.`);
+  }
+
+  if (!dir) {
+    // Degenerate case: there is not even a directory we could suggest adding.
+    console.log(`    link it manually:  cd ${path.join(details.repoRoot, 'apps', 'cli')} && bun link`);
+    return;
+  }
+
+  printPathGuidance(dir);
+  // The fish fallback only makes sense for fish, and only when the link broke.
+  if (hasFishConfig()) printFishFallback(details.repoRoot);
 }
 
 /** First line of `<cmd> <args...>` output, or a placeholder when it cannot run. */
@@ -358,7 +449,32 @@ async function main(): Promise<void> {
     step('Linking the CLI (podlet on your PATH)');
     try {
       await $`bun link`.cwd(path.join(repoRoot, 'apps', 'cli'));
-      ok('podlet linked');
+
+      // `bun link` exiting 0 only means @podlet/cli was registered in bun's
+      // global store. It proves NOTHING about a `podlet` shim existing on disk
+      // or about its directory being on PATH — asserting success here is how a
+      // fish user was told "[ok] podlet linked" and then got
+      // `fish: Unknown command: podlet`. So look for the real shim first.
+      const candidates = bunBinCandidates(process.env, process.execPath, os.homedir());
+      const shimName = isWin ? 'podlet.exe' : 'podlet';
+      const shimDir = candidates.find((dir) => existsSync(path.join(dir, shimName))) ?? null;
+      const { status, dir } = classifyCliLink({
+        candidates,
+        shimDir,
+        currentPath: process.env.PATH ?? '',
+        delimiter: path.delimiter,
+        caseInsensitive: isWin,
+      });
+
+      // Self-heal for the rest of THIS process: a later --open-ui launch shells
+      // out to `podlet serve --ui`, which would fail exactly like the user's
+      // shell did. A directory that does not exist is skipped — putting it on
+      // PATH cannot make `podlet` resolve.
+      if (status !== 'linked' && dir && existsSync(dir)) addToPath(dir);
+
+      // Secondary confirmation only, never allowed to override the verdict —
+      // hence it is passed as detail, not as the decision.
+      reportCliLink(status, dir, { candidates, repoRoot, resolved: Bun.which('podlet') });
     } catch (err: any) {
       warn(`bun link failed: ${err?.message ?? err} — you can still run: bun run apps/cli/src/index.ts`);
     }
@@ -408,19 +524,16 @@ async function main(): Promise<void> {
   console.log('    2. Manual start:  podlet --start-ui');
   console.log('       Headless run:  podlet run "hello"');
   console.log('');
-  if (!skipLink) {
-    const bunBin = path.join(process.env.BUN_INSTALL ?? path.join(os.homedir(), '.bun'), 'bin');
-    const onPath = (process.env.PATH ?? '').split(path.delimiter).includes(bunBin);
-    if (!onPath) {
-      warn(`${bunBin} is not on your PATH, so the \`podlet\` command may not be found.`);
-      if (isWin) {
-        console.log('    PowerShell:  $env:Path = "' + bunBin + ';$env:Path"');
-        console.log('    (or open a new terminal after reinstalling Bun)');
-      } else {
-        console.log(`    bash/zsh:    export PATH="${bunBin}:$PATH"`);
-      }
-      console.log('');
-    }
+  // Link status was decided and printed once, in step 5 (reportCliLink). The
+  // block that used to live here re-derived BUN_INSTALL/bin and re-ran a
+  // hand-rolled `PATH.split(...).includes(...)` — it never looked for a shim, so
+  // it stayed silent exactly when `podlet` was missing, and it duplicated the
+  // warning step 5 now owns. All that is left to say is how to link later when
+  // step 5 was skipped on purpose.
+  if (skipLink) {
+    console.log('  To put `podlet` on your PATH later:');
+    console.log(`    cd ${path.join(repoRoot, 'apps', 'cli')} && bun link`);
+    console.log('');
   }
 }
 

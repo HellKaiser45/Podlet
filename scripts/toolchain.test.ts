@@ -1,5 +1,7 @@
 import { describe, expect, test } from 'bun:test';
 import {
+  bunBinCandidates,
+  classifyCliLink,
   isOnPath,
   looksLikeArchive,
   NODE_LTS_VERSION,
@@ -132,5 +134,179 @@ describe('PATH prepend', () => {
     expect(prependPath(fresh, uvBinDir('/home/u'), ':', false)).toBe(
       `/home/u/.local/bin:${fresh}`,
     );
+  });
+});
+
+describe('bun bin candidates', () => {
+  const home = '/home/u';
+  const bun = '/usr/local/bin/bun';
+
+  test('BUN_INSTALL first, ~/.bun/bin second, the running bun dir last', () => {
+    expect(bunBinCandidates({ BUN_INSTALL: '/opt/bun' }, bun, home)).toEqual([
+      '/opt/bun/bin',
+      '/home/u/.bun/bin',
+      '/usr/local/bin',
+    ]);
+  });
+
+  test('unset BUN_INSTALL falls back to bun default ~/.bun/bin', () => {
+    expect(bunBinCandidates({}, bun, home)).toEqual(['/home/u/.bun/bin', '/usr/local/bin']);
+  });
+
+  test('an empty or whitespace BUN_INSTALL counts as unset', () => {
+    // BUN_INSTALL="" would otherwise yield the useless relative path `bin`.
+    expect(bunBinCandidates({ BUN_INSTALL: '' }, bun, home)).toEqual([
+      '/home/u/.bun/bin',
+      '/usr/local/bin',
+    ]);
+    expect(bunBinCandidates({ BUN_INSTALL: '   ' }, bun, home)).toEqual([
+      '/home/u/.bun/bin',
+      '/usr/local/bin',
+    ]);
+  });
+
+  test('dedupes when BUN_INSTALL points at ~/.bun', () => {
+    expect(bunBinCandidates({ BUN_INSTALL: '/home/u/.bun' }, bun, home)).toEqual([
+      '/home/u/.bun/bin',
+      '/usr/local/bin',
+    ]);
+  });
+
+  test('dedupes a trailing slash and slash direction', () => {
+    expect(bunBinCandidates({ BUN_INSTALL: '/home/u/.bun/' }, bun, home)).toEqual([
+      '/home/u/.bun/bin',
+      '/usr/local/bin',
+    ]);
+  });
+
+  test('dedupes the running bun dir against an earlier candidate', () => {
+    expect(bunBinCandidates({ BUN_INSTALL: '/opt/bun' }, '/opt/bun/bin/bun', home)).toEqual([
+      '/opt/bun/bin',
+      '/home/u/.bun/bin',
+    ]);
+  });
+
+  test('an empty or relative execPath contributes nothing', () => {
+    expect(bunBinCandidates({}, '', home)).toEqual(['/home/u/.bun/bin']);
+    // dirname('bun') is '.', which would put the cwd on the candidate list
+    expect(bunBinCandidates({}, 'bun', home)).toEqual(['/home/u/.bun/bin']);
+  });
+
+  test('a windows-style path keeps its own separator', () => {
+    expect(
+      bunBinCandidates(
+        { BUN_INSTALL: 'C:\\Users\\u\\.bun' },
+        'C:\\Users\\u\\.bun\\bin\\bun.exe',
+        'C:\\Users\\u',
+      ),
+    ).toEqual(['C:\\Users\\u\\.bun\\bin']);
+  });
+});
+
+describe('CLI link classification', () => {
+  const shimDir = '/home/u/.bun/bin';
+  const candidates = [shimDir, '/opt/bun/bin'];
+
+  test('linked: the shim exists and its dir is on PATH', () => {
+    expect(
+      classifyCliLink({
+        candidates,
+        shimDir,
+        currentPath: `/usr/local/bin:${shimDir}`,
+        delimiter: ':',
+        caseInsensitive: false,
+      }),
+    ).toEqual({ status: 'linked', dir: shimDir });
+  });
+
+  test('not-on-path: the shim exists but its dir is missing from PATH', () => {
+    expect(
+      classifyCliLink({
+        candidates,
+        shimDir,
+        currentPath: '/usr/local/bin:/usr/bin',
+        delimiter: ':',
+        caseInsensitive: false,
+      }),
+    ).toEqual({ status: 'not-on-path', dir: shimDir });
+  });
+
+  test('no-shim: nothing found, so the first candidate is reported', () => {
+    expect(
+      classifyCliLink({
+        candidates,
+        shimDir: null,
+        currentPath: `/usr/local/bin:${shimDir}`,
+        delimiter: ':',
+      }),
+    ).toEqual({ status: 'no-shim', dir: shimDir });
+  });
+
+  test('no-shim with no candidates reports an empty dir, never undefined', () => {
+    expect(classifyCliLink({ candidates: [], shimDir: null, currentPath: '' })).toEqual({
+      status: 'no-shim',
+      dir: '',
+    });
+  });
+
+  test('a trailing slash on the PATH entry is the same directory', () => {
+    expect(
+      classifyCliLink({
+        candidates,
+        shimDir,
+        currentPath: `/usr/local/bin:${shimDir}/`,
+        delimiter: ':',
+      }).status,
+    ).toBe('linked');
+  });
+
+  test('delimiter and case-folding can be left to the host defaults', () => {
+    const hostDelimiter = process.platform === 'win32' ? ';' : ':';
+    expect(
+      classifyCliLink({
+        candidates,
+        shimDir,
+        currentPath: `/usr/local/bin${hostDelimiter}${shimDir}`,
+      }),
+    ).toEqual({ status: 'linked', dir: shimDir });
+  });
+
+  test('Windows: semicolon PATH, case-insensitive and slash-tolerant', () => {
+    const winShim = 'C:\\Users\\u\\.bun\\bin';
+    const winPath = 'C:\\Windows\\system32;c:/users/u/.bun/bin';
+    expect(
+      classifyCliLink({
+        candidates: [winShim],
+        shimDir: winShim,
+        currentPath: winPath,
+        delimiter: ';',
+        caseInsensitive: true,
+      }),
+    ).toEqual({ status: 'linked', dir: winShim });
+
+    // Without case folding the same entry is a mismatch — which is why setup.ts
+    // passes isWin through as caseInsensitive.
+    expect(
+      classifyCliLink({
+        candidates: [winShim],
+        shimDir: winShim,
+        currentPath: winPath,
+        delimiter: ';',
+        caseInsensitive: false,
+      }),
+    ).toEqual({ status: 'not-on-path', dir: winShim });
+  });
+
+  test('the delimiter matters: a ";"-joined PATH split on ":" finds nothing', () => {
+    const winShim = 'C:\\Users\\u\\.bun\\bin';
+    expect(
+      classifyCliLink({
+        candidates: [winShim],
+        shimDir: winShim,
+        currentPath: `C:\\Windows\\system32;${winShim}`,
+        delimiter: ':',
+        caseInsensitive: true,
+      }).status,
+    ).toBe('not-on-path');
   });
 });
