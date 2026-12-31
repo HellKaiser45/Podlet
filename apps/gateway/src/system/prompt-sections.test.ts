@@ -5,7 +5,8 @@ import { join } from 'node:path';
 import { VirtualFileSystem } from './sandbox';
 import SkillsManager from './skills';
 import { getCoreToolDefinitions } from '../tools/core/core_tools';
-import { AgentClient, HISTORY_FORMAT_SECTION } from '../agent_client';
+import { AgentClient, HISTORY_FORMAT_SECTION, currentTurnSection } from '../agent_client';
+import type { LiteLLMMessage } from '../types';
 import type AppContainer from '../runtime';
 
 const tempDirs: string[] = [];
@@ -105,8 +106,88 @@ describe('history format guard', () => {
     }).buildRequest('a1', [], vfs);
 
     expect(request.system_prompt).toContain(HISTORY_FORMAT_SECTION);
-    expect(request.system_prompt).toContain('CONDENSED RECORDS');
+    expect(request.system_prompt).toContain('STOP CHECK before any message that contains no tool call:');
+    // Paired with the live per-iteration section, which comes last.
+    const liveIndex = request.system_prompt.indexOf(currentTurnSection([]));
     expect(request.system_prompt.indexOf(HISTORY_FORMAT_SECTION))
       .toBeGreaterThan(request.system_prompt.indexOf('FS TREE'));
+    expect(liveIndex).toBeGreaterThan(request.system_prompt.indexOf(HISTORY_FORMAT_SECTION));
+    expect(request.system_prompt.endsWith(currentTurnSection([]))).toBe(true);
+  });
+});
+
+describe('current turn live section', () => {
+  test('a fresh turn reports zero calls and zero results, with the MUST line', () => {
+    const history: LiteLLMMessage[] = [{ role: 'user', content: 'read the config' }];
+    const section = currentTurnSection(history);
+
+    expect(section).toContain('## Current turn (live)');
+    expect(section).toContain('Tool calls so far this turn: 0');
+    expect(section).toContain('Tool results received so far this turn: 0');
+    expect(section).toContain(
+      'No tool has been used yet this turn. If the request needs any reading, writing, running or looking up, your next message MUST contain a tool call.',
+    );
+    expect(section).not.toContain('Tools used this turn:');
+  });
+
+  test('counts the calls and results of the turn in flight and names the tools', () => {
+    const history: LiteLLMMessage[] = [
+      { role: 'user', content: 'read two files then write one' },
+      {
+        role: 'assistant',
+        content: null,
+        tool_calls: [
+          { id: 'c1', type: 'function', function: { name: 'read_file', arguments: '{}' } },
+          { id: 'c2', type: 'function', function: { name: 'read_file', arguments: '{}' } },
+          { id: 'c3', type: 'function', function: { name: 'write_file', arguments: '{}' } },
+        ],
+      },
+      { role: 'tool', tool_call_id: 'c1', content: 'ok' },
+    ];
+    const section = currentTurnSection(history);
+
+    expect(section).toContain('Tool calls so far this turn: 3');
+    expect(section).toContain('Tool results received so far this turn: 1');
+    expect(section).toContain('Tools used this turn: read_file, read_file, write_file');
+    expect(section).toContain(
+      'Continue with tool calls until the work is verified, then answer. A message with no tool call ends the turn immediately.',
+    );
+    // The turn is live: the first-turn MUST line must not be there any more.
+    expect(section).not.toContain('No tool has been used yet this turn.');
+  });
+
+  test('a newer user message resets the count to the messages after it', () => {
+    const history: LiteLLMMessage[] = [
+      { role: 'user', content: 'first question' },
+      {
+        role: 'assistant',
+        content: null,
+        tool_calls: [{ id: 'c1', type: 'function', function: { name: 'read_file', arguments: '{}' } }],
+      },
+      { role: 'tool', tool_call_id: 'c1', content: 'ok' },
+      { role: 'assistant', content: 'Here is what I found.' },
+      { role: 'user', content: 'second question' },
+    ];
+    const section = currentTurnSection(history);
+
+    expect(section).toContain('Tool calls so far this turn: 0');
+    expect(section).toContain('Tool results received so far this turn: 0');
+    expect(section).not.toContain('Tools used this turn:');
+    expect(section).toContain('No tool has been used yet this turn.');
+  });
+
+  test('does not mutate the history it inspects', () => {
+    const history: LiteLLMMessage[] = [
+      { role: 'user', content: 'go' },
+      {
+        role: 'assistant',
+        content: null,
+        tool_calls: [{ id: 'c1', type: 'function', function: { name: 'read_file', arguments: '{}' } }],
+      },
+      { role: 'tool', tool_call_id: 'c1', content: 'ok' },
+    ];
+    const snapshot = JSON.stringify(history);
+    currentTurnSection(history);
+    expect(JSON.stringify(history)).toBe(snapshot);
   });
 });

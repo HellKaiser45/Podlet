@@ -1,4 +1,5 @@
 import type { ChatCompletionChunk, ChatCompletionMessage, ChatCompletionMessageToolCall } from 'openai/resources/chat/completions';
+import { isAssistantWithToolCalls } from './types';
 import type { AgentRequest, AgentStreamEvent, LiteLLMStreamedChunk, ThinkingAnthropic, LiteLLMDelta, LiteLLMMessage } from './types';
 import AppContainer from './runtime';
 import { getCoreToolDefinitions } from './tools/core/core_tools';
@@ -13,15 +14,68 @@ import { coreHeaders } from './auth';
  * transcript is condensed: tool calls and tool results are dropped when a turn
  * is saved, so past assistant messages read like prose-only answers. Without
  * this block the model copies that shape and stops calling tools after a few
- * turns. See orchestrator's EndingEventHandler for what is kept.
+ * turns. It is paired with the per-iteration live section
+ * (`currentTurnSection`), which reports what the current turn has actually
+ * done so far. See orchestrator's `condenseHistoryForPersistence` for what is
+ * kept.
  */
 export const HISTORY_FORMAT_SECTION = [
-  '## Conversation history format',
-  'Assistant messages in the transcript are CONDENSED RECORDS: tool calls and their results were removed when the turn was saved. A past assistant message with no tool call is therefore a compaction artifact, not a pattern to copy.',
-  '- Never conclude from history that a turn ends without tool calls.',
-  '- A reply with no tool call ends the run immediately. Nothing after it runs.',
-  '- Never report work as done unless a tool result in THIS turn confirms it.',
+  '## Conversation history format (read before replying)',
+  'The transcript above is COMPRESSED: when a turn is saved, its tool calls and tool results are deleted and only the assistant prose survives. An assistant message above with no tool call is therefore a compression artifact, never evidence that a turn can end without acting. Do not copy that shape.',
+  'STOP CHECK before any message that contains no tool call:',
+  '1. Does the user request need reading, writing, running or looking something up? Then you must emit a tool call now: prose is not an action.',
+  '2. Did you receive a tool result in THIS turn confirming the work is done? If not, do not say it is done and do not describe it in the past tense.',
+  '3. Are you about to narrate work you did? That is the compressed record talking. Make the call first, report afterwards.',
+  'A message with no tool call ends the run immediately: nothing after it executes, nothing is retried, and the user sees only that text.',
 ].join('\n');
+
+/**
+ * Live state of the turn in flight, appended last so it is the most recent
+ * thing the model reads. Counts only what happened after the last user message:
+ * earlier turns are already the compressed record. Pure: never mutates.
+ */
+export function currentTurnSection(history: LiteLLMMessage[]): string {
+  const messages = Array.isArray(history) ? history : [];
+
+  let lastUserIndex = -1;
+  for (let i = messages.length - 1; i >= 0; i--) {
+    if (messages[i]?.role === 'user') {
+      lastUserIndex = i;
+      break;
+    }
+  }
+  const slice = lastUserIndex === -1 ? messages : messages.slice(lastUserIndex + 1);
+
+  let callCount = 0;
+  let resultCount = 0;
+  const names: string[] = [];
+
+  for (const message of slice) {
+    if (!message) continue;
+    if (isAssistantWithToolCalls(message)) {
+      callCount += message.tool_calls.length;
+      for (const call of message.tool_calls) {
+        // ChatCompletionMessageToolCall is a union that also covers the custom
+        // (non-function) tool shape, so read the name off the function variant.
+        names.push((call as { function?: { name?: string } }).function?.name || 'unknown');
+      }
+      continue;
+    }
+    if (message.role === 'tool') resultCount += 1;
+  }
+
+  const lines = [
+    '## Current turn (live)',
+    `Tool calls so far this turn: ${callCount}`,
+    `Tool results received so far this turn: ${resultCount}`,
+    callCount === 0
+      ? 'No tool has been used yet this turn. If the request needs any reading, writing, running or looking up, your next message MUST contain a tool call.'
+      : 'Continue with tool calls until the work is verified, then answer. A message with no tool call ends the turn immediately.',
+  ];
+  if (callCount > 0) lines.push(`Tools used this turn: ${names.join(', ')}`);
+
+  return lines.join('\n');
+}
 
 export class AgentClient {
   private readonly streamEndpoint = '/chat/stream'
@@ -72,7 +126,7 @@ export class AgentClient {
         ? agent.thinking
         : undefined,
       base_url: model.base_url ?? undefined,
-      system_prompt: systemPrompt + (mcpSection.length > 0 ? `\n\n` + mcpSection : '') + `\n\n` + updatedSystemPrompt + `\n\n` + HISTORY_FORMAT_SECTION,
+      system_prompt: systemPrompt + (mcpSection.length > 0 ? `\n\n` + mcpSection : '') + `\n\n` + updatedSystemPrompt + '\n\n' + HISTORY_FORMAT_SECTION + '\n\n' + currentTurnSection(history),
       history: withArtifacts as AgentRequest['history'],
       tools: cleanedTools.length > 0 ? cleanedTools : undefined,
       response_format: agent.response_format,

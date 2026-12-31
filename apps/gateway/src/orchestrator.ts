@@ -1,7 +1,7 @@
 import { EventType } from "@ag-ui/core";
 import { AgentChatLoop } from "./agent-loop/chat-loop";
 import AppContainer from "./runtime";
-import { AgentStackFrame, RunAgentInput, UserDecision, ExecutionContext, AgentState, LiteLLMMessage, DEFAULT_MAX_ITERATIONS } from "./types";
+import { AgentStackFrame, RunAgentInput, UserDecision, ExecutionContext, AgentState, LiteLLMMessage, DEFAULT_MAX_ITERATIONS, isAssistantWithToolCalls } from "./types";
 import { randomUUIDv7 } from "bun";
 import { VirtualFileSystem } from "./system/sandbox";
 import { modelCapabilities } from "./system/capabilities";
@@ -29,6 +29,69 @@ function detectnewleaf(input: AgentStackFrame): boolean {
   else {
     throw new Error(`Unexpected state: ${input.status}`)
   }
+}
+
+/**
+ * The marker left behind where an assistant message's tool calls were removed.
+ * Names keep their order of appearance; consecutive duplicates collapse to
+ * `name xN` so a batch of parallel reads stays readable.
+ */
+function toolCallsOmittedMarker(toolCalls: Array<{ function?: { name?: string } }>): string {
+  const parts: string[] = [];
+  let current: string | null = null;
+  let count = 0;
+  const flush = () => {
+    if (current === null) return;
+    parts.push(count > 1 ? `${current} x${count}` : current);
+    current = null;
+    count = 0;
+  };
+  for (const call of toolCalls) {
+    const name = call?.function?.name || 'unknown';
+    if (name === current) {
+      count += 1;
+      continue;
+    }
+    flush();
+    current = name;
+    count = 1;
+  }
+  flush();
+  return `[tool calls omitted from transcript: ${parts.join(', ')}]`;
+}
+
+/**
+ * What gets written to the transcript for a saved turn. The turn's tool
+ * results are dropped, but an assistant message that called tools is kept as a
+ * copy whose content ends with a marker naming the tools: dropping it entirely
+ * left a prose-only transcript the model then imitated.
+ */
+export function condenseHistoryForPersistence(history: LiteLLMMessage[]): LiteLLMMessage[] {
+  const kept: LiteLLMMessage[] = [];
+  for (const message of history) {
+    if (message.role === 'user') {
+      kept.push(message);
+      continue;
+    }
+    if (message.role !== 'assistant') continue;
+    if (!isAssistantWithToolCalls(message)) {
+      kept.push(message);
+      continue;
+    }
+
+    const marker = toolCallsOmittedMarker(message.tool_calls as Array<{ function?: { name?: string } }>);
+    const content = (message as { content?: unknown }).content;
+    let nextContent: unknown;
+    if (typeof content === 'string' && content.length > 0) {
+      nextContent = `${content}\n\n${marker}`;
+    } else if (Array.isArray(content)) {
+      nextContent = [...content, { type: 'text', text: marker }];
+    } else {
+      nextContent = marker;
+    }
+    kept.push({ ...message, content: nextContent } as LiteLLMMessage);
+  }
+  return kept;
 }
 
 export class AgentOrchestrator {
@@ -61,11 +124,7 @@ export class AgentOrchestrator {
 
   async EndingEventHandler(input: RunAgentInput, res: AgentStackFrame, runId?: string | null) {
     const cancelled = this.appContainer.eventManager[input.runId]?.signal.aborted === true;
-    const conversationHistory = res.history.filter(m => {
-      if (m.role === 'user') return true
-      if (m.role === 'assistant' && !('tool_calls' in m && (m as any).tool_calls?.length)) return true
-      return false
-    })
+    const conversationHistory = condenseHistoryForPersistence(res.history)
     if (res.status === 'running') {
       console.error(`[Orchestrator] Run ${input.runId} ended with status: running`);
       // The loop emits its own descriptive RUN_ERROR for 'error'; a 'running'
