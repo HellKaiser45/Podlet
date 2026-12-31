@@ -255,7 +255,11 @@ export function McpsSection() {
   const available = (): PickerItem[] =>
     Object.entries(mcps())
       .filter(([name]) => !names().includes(name))
-      .map(([name, config]) => ({ name, hint: config?.command }));
+      .map(([name, config]) => ({
+        name,
+        // A remote server is known by its endpoint, a stdio one by its command.
+        hint: config ? ('url' in config ? config.url : config.command) : undefined,
+      }));
 
   const assign = (name: string) => {
     if (!name || names().includes(name)) return;

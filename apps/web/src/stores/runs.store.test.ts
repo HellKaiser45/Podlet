@@ -1,5 +1,5 @@
 /// <reference types="bun" />
-import { describe, test, expect, beforeEach, afterEach, mock } from 'bun:test';
+import { describe, test, expect, beforeEach, afterEach, afterAll, mock } from 'bun:test';
 
 // The store pulls in share.api, which reads window.location.origin at module
 // evaluation, and @solidjs/router, whose revalidate is the trigger we count.
@@ -56,6 +56,8 @@ function controllableSse(): SseStream {
 
 interface FetchCall { url: string; method: string }
 
+const realFetch = globalThis.fetch;
+
 let fetchCalls: FetchCall[] = [];
 let fetchHandler: (url: string, init: RequestInit) => Response | Promise<Response>;
 
@@ -107,6 +109,10 @@ beforeEach(() => {
 afterEach(() => {
   runsStore.stopRunStatusSubscription();
   for (const stream of openStreams) stream.close();
+});
+
+afterAll(() => {
+  globalThis.fetch = realFetch;
 });
 
 describe('runs.store run-status subscription', () => {

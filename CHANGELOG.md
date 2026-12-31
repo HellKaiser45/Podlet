@@ -5,6 +5,41 @@ All notable changes to Podlet are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- **Remote MCP servers**
+  - A `mcp.json` entry can now be remote — `{ url, type?, headers?, auth? }` —
+    next to the existing stdio `{ command, args?, env? }` shape. `type` is
+    optional: `command` implies stdio, a bare `url` means `sse`, and
+    `type: "http"` (Streamable HTTP; `streamable-http`, `streamableHttp` and
+    `streamable_http` are accepted as aliases) has to be written out. An entry
+    carrying both a `command` and a `url` is rejected, and validation errors
+    name the server and the offending key, never a header or `env` value.
+  - Remote servers connect over Streamable HTTP or HTTP+SSE, with a one-shot
+    transport fallback: a 400, 404 or 405 from the configured transport retries
+    once on the other one, so a bare `url` also works against a Streamable HTTP
+    endpoint. The connected transport is shown in the MCP panel.
+  - `${VAR}` placeholders in `headers` values, resolved from `<podletDir>/.env`
+    at connect time. `mcp.json` and the API keep the placeholder; the token
+    itself never leaves `.env`.
+  - `auth`: `{ "method": "oauth" }` runs the OAuth 2.1 browser flow (discovery,
+    dynamic client registration, PKCE) and stores the registration and tokens in
+    `~/.podlet/mcp-auth/`, one file per server — a start refused with a 401
+    makes the MCP panel offer an **Authorize** button. `{ "method": "client_credentials",
+    "clientId", "clientSecret" }` covers machine-to-machine servers, and both
+    values may be `${VAR}` placeholders too.
+  - Connects are bounded by a 30 s timeout, and a tool call whose remote session
+    died mid-run reconnects once and retries. Failures name the server and what
+    it was reaching, and never echo a header value.
+  - A server's tool list is refreshed when it announces
+    `notifications/tools/list_changed`.
+  - Resources, resource templates and prompts a server advertises are discovered
+    at connect and listed read-only in the MCP panel — gated on the capabilities
+    it advertises, so a tools-only server costs no extra request — and a failure
+    there never fails the start.
+
 ## [1.0.0] - 2026-12-20
 
 First stable release.

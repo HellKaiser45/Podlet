@@ -9,7 +9,9 @@ import type {
   ChatCompletionUserMessageParam,
   PodletContentPart,
   ApprovalMode,
-  RunSource
+  RunSource,
+  McpServerConfig,
+  McpTransportKind
 } from "@podlet/types";
 
 import type { RunFinishedEvent as AGUIRunFinishedEvent, AGUIEvent } from "@ag-ui/core";
@@ -74,18 +76,37 @@ export class AgentToolSuspended extends Error {
 }
 
 //===========================================================
-/** MCP config */
-export interface MCPConfig {
-  command: string;
-  args?: string[];
-  env?: Record<string, string>;
-}
+/** @deprecated Use `McpServerConfig` from `@podlet/types`. Kept as an alias so existing imports keep compiling. */
+export type MCPConfig = McpServerConfig;
+export type { McpServerConfig };
 
 export interface MCPInstance {
   client: Client;
   tools: ChatCompletionTool[]
   /** Server-level usage manual from `initialize`, trimmed. Absent when the server sends none. */
   instructions?: string
+  /** The transport kind that actually connected (after any fallback probe). */
+  kind: McpTransportKind
+  /** String form of the endpoint; present only for remote kinds. */
+  url?: string
+  /**
+   * Concrete resources the server listed at connect time (`resources/list`),
+   * stripped to plain fields. Always set — an empty array when the server
+   * advertises no `resources` capability or its listing failed.
+   */
+  resources?: Array<{ uri: string; name: string; description?: string; mimeType?: string }>
+  /**
+   * Resource templates the server listed at connect time
+   * (`resources/templates/list`). Always set — empty when unadvertised or when
+   * the server implements the capability without the templates call.
+   */
+  resourceTemplates?: Array<{ uriTemplate: string; name: string; description?: string; mimeType?: string }>
+  /**
+   * Prompts the server listed at connect time (`prompts/list`), with their
+   * argument descriptors. Always set — empty when the server advertises no
+   * `prompts` capability or its listing failed.
+   */
+  prompts?: Array<{ name: string; description?: string; arguments?: Array<{ name: string; description?: string; required?: boolean }> }>
 }
 
 //===========================================================

@@ -410,6 +410,109 @@ Déclare les serveurs MCP ; l'ensemble par défaut inclut `context7` (recherche 
 
 <p align="center"><em>Le panneau MCPs — ajoutez un serveur avec un nom, une commande et des arguments ; <code>Start</code> le lance.</em></p>
 
+Une entrée appartient à l'une de deux familles — un serveur **stdio** local,
+lancé comme processus enfant, ou un serveur **distant** joint par HTTP :
+
+```jsonc
+{
+  "mcpServers": {
+    // stdio — un processus enfant sur cette machine
+    "context7": {
+      "command": "bunx",
+      "args": ["@upstash/context7-mcp"]
+    },
+
+    // distant — Streamable HTTP ; `type: "http"` doit être écrit explicitement
+    "linear": {
+      "type": "http",
+      "url": "https://mcp.linear.app/mcp",
+      "auth": { "method": "oauth" }
+    },
+
+    // distant — pas de `type` : un `url` seul implique le transport HTTP+SSE historique
+    "internal": {
+      "url": "https://mcp.internal.example/sse",
+      "headers": { "Authorization": "Bearer ${INTERNAL_MCP_TOKEN}", "X-Tenant": "acme" }
+    }
+  }
+}
+```
+
+| `type` | Transport | Comment il s'écrit |
+|---|---|---|
+| omis, avec `command` | stdio | `command` seul l'implique. |
+| omis, avec `url` | `sse` (HTTP+SSE historique) | Le défaut pour un `url` seul. |
+| `"sse"` | HTTP+SSE historique | Identique à son omission. |
+| `"http"` | Streamable HTTP | Doit être écrit explicitement ; `streamable-http`, `streamableHttp` et `streamable_http` sont acceptés comme alias. |
+
+Chaque champ est validé au chargement du fichier : une entrée portant à la fois
+un `command` et un `url`, un `type` qui contredit l'entrée ou une clé inconnue
+est rejetée en nommant le serveur et la clé fautive — jamais une valeur de
+`headers` ni d'`env`.
+
+**Un serveur stdio a besoin d'`uv`/`uvx` ou de Node/`npx` sur cette machine** — la
+commande est cherchée sur le `PATH` (plus les dossiers d'outils locaux à
+l'utilisateur utilisés par l'installeur). Un serveur distant n'a besoin de rien
+de tout ça : ce n'est qu'un `url`.
+
+Un serveur qui annonce `tools.listChanged` puis envoie
+`notifications/tools/list_changed` voit sa liste d'outils relue et remplacée sans
+redémarrage. Les ressources, les modèles de ressources et les prompts qu'un
+serveur annonce sont découverts à la connexion, en même temps que ses outils, et
+listés en lecture seule dans le panneau MCPs — un serveur qui n'annonce aucun des
+trois ne coûte aucune requête supplémentaire, et un échec à ce moment-là ne fait
+jamais échouer le démarrage.
+
+Une connexion est abandonnée au bout de 30 s. Un échec nomme le serveur et ce
+qu'il cherchait à joindre — l'hôte pour un serveur distant, la commande pour un
+serveur stdio — et n'affiche jamais la valeur d'un en-tête.
+
+#### Serveurs distants
+
+Une entrée distante est `{ url, type?, headers?, auth? }`. Ses identifiants ne
+vivent jamais dans `mcp.json` :
+
+- **`headers`** — envoyés à chaque requête. Une valeur est soit littérale, soit un
+  espace réservé `${SECRET_NAME}`, résolu depuis `<podletDir>/.env` au moment de
+  la connexion (voir [`.env`](#env)) ; les noms de secrets sont des majuscules,
+  des chiffres et des tirets bas, commençant par une lettre. C'est donc l'espace
+  réservé qui se trouve dans `mcp.json` et dans l'API, jamais le jeton lui-même,
+  et un espace réservé dont le secret n'est pas défini fait échouer la connexion
+  en nommant ce secret.
+- **`auth`** — soit `{ "method": "oauth" }`, soit
+  `{ "method": "client_credentials", "clientId": "...", "clientSecret": "..." }`.
+
+`{ "method": "oauth" }` déroule le flux navigateur : la gateway découvre le
+serveur d'autorisation, s'enregistre dynamiquement et utilise PKCE, puis conserve
+cet enregistrement et ses jetons dans `~/.podlet/mcp-auth/`, un fichier par
+serveur. Quand un serveur refuse un démarrage avec un 401, le panneau MCPs
+propose un bouton
+**Authorize** qui ouvre la page d'autorisation. Les serveurs machine à machine
+utilisent plutôt `client_credentials`, dont les deux valeurs peuvent elles aussi
+être des espaces réservés `${...}` :
+
+```json
+{
+  "mcpServers": {
+    "billing": {
+      "type": "http",
+      "url": "https://mcp.billing.example/mcp",
+      "auth": {
+        "method": "client_credentials",
+        "clientId": "${BILLING_CLIENT_ID}",
+        "clientSecret": "${BILLING_CLIENT_SECRET}"
+      }
+    }
+  }
+}
+```
+
+Les serveurs distants se connectent en Streamable HTTP ou en SSE. Si le transport
+configuré n'est pas le bon pour l'endpoint — une réponse 400, 404 ou 405 — la
+gateway réessaie une fois avec l'autre, si bien qu'un `url` seul fonctionne aussi
+contre un endpoint Streamable HTTP ; le transport réellement connecté est affiché
+à côté du statut du serveur dans le panneau MCPs.
+
 ---
 
 ## Configuration des agents

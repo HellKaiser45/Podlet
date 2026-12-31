@@ -3,6 +3,7 @@ import { loadMcps, loadPrompts, loadSkills } from "./resources.store";
 import { loadModels } from "./models.store";
 import { api } from "../utils/api/share.api";
 import { edenErrorText, failureOf } from "../utils/api/http";
+import type { McpServerConfig } from "@podlet/types";
 
 // ─── Types ───────────────────────────────────────────────────────────────────
 
@@ -54,11 +55,8 @@ export interface ModelConfig {
   kind?: ModelKind;
 }
 
-export interface MCPServerConfig {
-  command: string;
-  args: string[];
-  env: Record<string, string>;
-}
+/** Canonical MCP server config, defined once in @podlet/types. */
+export type MCPServerConfig = McpServerConfig;
 
 export interface SkillInfo {
   name: string;

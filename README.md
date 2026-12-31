@@ -432,6 +432,104 @@ Declares MCP servers; the default set ships `context7` (documentation lookups) a
 
 <p align="center"><em>The MCPs panel — add a server with a name, command and arguments; `Start` runs it.</em></p>
 
+An entry is one of two families — a local **stdio** server started as a child
+process, or a **remote** server reached over HTTP:
+
+```jsonc
+{
+  "mcpServers": {
+    // stdio — a child process on this machine
+    "context7": {
+      "command": "bunx",
+      "args": ["@upstash/context7-mcp"]
+    },
+
+    // remote — Streamable HTTP; `type: "http"` has to be written out
+    "linear": {
+      "type": "http",
+      "url": "https://mcp.linear.app/mcp",
+      "auth": { "method": "oauth" }
+    },
+
+    // remote — no `type`: a bare `url` means the legacy HTTP+SSE transport
+    "internal": {
+      "url": "https://mcp.internal.example/sse",
+      "headers": { "Authorization": "Bearer ${INTERNAL_MCP_TOKEN}", "X-Tenant": "acme" }
+    }
+  }
+}
+```
+
+| `type` | Transport | How it is written |
+|---|---|---|
+| omitted, with `command` | stdio | `command` alone implies it. |
+| omitted, with `url` | `sse` (legacy HTTP+SSE) | The default for a bare `url`. |
+| `"sse"` | legacy HTTP+SSE | Same as omitting it. |
+| `"http"` | Streamable HTTP | Must be written explicitly; `streamable-http`, `streamableHttp` and `streamable_http` are accepted as aliases. |
+
+Every field is validated when the file is loaded: an entry carrying both a
+`command` and a `url`, a `type` that contradicts the entry, or an unknown key is
+rejected with the server name and the offending key — never a header or `env`
+value.
+
+**A stdio server needs `uv`/`uvx` or Node/`npx` on this machine** — the command is
+looked up on `PATH` (plus the user-local tool dirs the installer uses). A remote
+server needs none of that: it is only ever a `url`.
+
+A server that advertises `tools.listChanged` and then announces
+`notifications/tools/list_changed` has its tool list re-fetched and swapped in
+without a restart. The resources, resource templates and prompts a server
+advertises are discovered at connect, alongside its tools, and listed read-only
+in the MCP panel — a server that advertises none of them costs no extra request,
+and a failure there never fails the start.
+
+A connect is abandoned after 30 s. A failure names the server and what it was
+reaching — the host for a remote server, the command for a stdio one — and
+never echoes a header value.
+
+#### Remote servers
+
+A remote entry is `{ url, type?, headers?, auth? }`. Its credentials never live
+in `mcp.json`:
+
+- **`headers`** — sent on every request. A value is a literal or a `${SECRET_NAME}`
+  placeholder, and the placeholder is resolved out of `<podletDir>/.env` at
+  connect time (see [`.env`](#env)); secret names are uppercase letters, digits
+  and underscores, starting with a letter. The placeholder is therefore what
+  `mcp.json` and the API carry, never the token itself, and a placeholder whose
+  secret is not set fails the connect naming that secret.
+- **`auth`** — either `{ "method": "oauth" }` or
+  `{ "method": "client_credentials", "clientId": "...", "clientSecret": "..." }`.
+
+`{ "method": "oauth" }` runs the browser flow: the gateway discovers the
+authorization server, registers itself dynamically and uses PKCE, and keeps the
+registration and its tokens in `~/.podlet/mcp-auth/`, one file per server.
+When a server refuses a start with a 401, the MCP panel offers an **Authorize**
+button that opens the authorization page. Machine-to-machine servers use
+`client_credentials` instead, where both values may be `${...}` placeholders too:
+
+```json
+{
+  "mcpServers": {
+    "billing": {
+      "type": "http",
+      "url": "https://mcp.billing.example/mcp",
+      "auth": {
+        "method": "client_credentials",
+        "clientId": "${BILLING_CLIENT_ID}",
+        "clientSecret": "${BILLING_CLIENT_SECRET}"
+      }
+    }
+  }
+}
+```
+
+Remote servers connect over Streamable HTTP or SSE. If the configured transport
+is the wrong one for the endpoint — a 400, 404 or 405 answer — the gateway
+retries once with the other, so a bare `url` also works against a Streamable
+HTTP endpoint; the transport that actually connected is shown beside the
+server's status in the MCP panel.
+
 ---
 
 ## Agent Configuration

@@ -8,8 +8,12 @@ import { chmod, mkdir, readFile, rename, rm, stat, writeFile } from 'node:fs/pro
  * can write a single `NAME='value'` line.
  */
 
-/** Same shape python-dotenv expects for an env var name. */
-const NAME_PATTERN = /^[A-Z][A-Z0-9_]{0,63}$/;
+/**
+ * Same shape python-dotenv expects for an env var name. Exported so the
+ * `${NAME}` resolver in tools/mcp/headers.ts matches this grammar exactly, so a
+ * placeholder typo cannot be mistaken for a literal.
+ */
+export const NAME_PATTERN = /^[A-Z][A-Z0-9_]{0,63}$/;
 
 export class SecretsManager {
   private envPath: string;
@@ -32,6 +36,29 @@ export class SecretsManager {
       name,
       set: NAME_PATTERN.test(name) && lines.some((line) => this.hasValue(line, name)),
     }));
+  }
+
+  /**
+   * Returns the value behind `name`, or null when it is unusable. This is the
+   * one door a secret leaves through: the MCP header resolver calls it at
+   * connect time, while list() stays name-only so nothing is echoed back to the
+   * UI. Bad shapes read as unset instead of throwing for the same reason list()
+   * does: a hand-edited .env must not break a connect.
+   */
+  async get(name: string): Promise<string | null> {
+    if (!NAME_PATTERN.test(name)) return null;
+
+    const raw = await this.readEnv();
+    if (raw === '') return null;
+
+    // First non-blank assignment wins, which agrees with the "is it set?" answer
+    // list() gives for the same file: a blank duplicate cannot mask a real value.
+    for (const line of raw.split('\n')) {
+      const value = this.parseValue(line, name);
+      if (value !== null && value.trim() !== '') return value;
+    }
+
+    return null;
   }
 
   /**
@@ -79,8 +106,18 @@ export class SecretsManager {
 
   /** True when the line assigns a non-empty value (quotes stripped) to `name`. */
   private hasValue(line: string, name: string): boolean {
+    return this.parseValue(line, name) !== null;
+  }
+
+  /**
+   * The single place the `NAME='value'` grammar lives, shared by list(), get()
+   * and hasValue() so the three can never drift apart. Returns the value with a
+   * matching pair of surrounding quotes stripped, or null when the line leaves
+   * `name` unset or assigns it an empty value.
+   */
+  private parseValue(line: string, name: string): string | null {
     const match = new RegExp(`^${name}\\s*=(.*)$`).exec(line);
-    if (!match) return false;
+    if (!match) return null;
 
     let value = match[1].trim();
     const first = value[0];
@@ -92,7 +129,7 @@ export class SecretsManager {
       value = value.slice(1, -1);
     }
 
-    return value !== '';
+    return value === '' ? null : value;
   }
 
   /**

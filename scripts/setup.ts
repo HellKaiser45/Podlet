@@ -122,7 +122,7 @@ async function ensureUv(): Promise<void> {
     }
   } catch (err: any) {
     const detail = err?.stderr ? String(err.stderr).trim() : (err?.message ?? String(err));
-    warn(`could not install uv (MCP servers that use \`uvx\` may not start): ${detail}`);
+    warn(`could not install uv (stdio MCP servers that use \`uvx\` may not start): ${detail}`);
     return;
   }
 
@@ -135,7 +135,7 @@ async function ensureUv(): Promise<void> {
   if (!uv) {
     warn(
       `uv installer finished but uv was not found in ${binDir} — ` +
-        'MCP servers that use `uvx` may not start',
+        'stdio MCP servers that use `uvx` may not start',
     );
     return;
   }
@@ -154,7 +154,7 @@ async function ensureNode(): Promise<void> {
   if (skipNode) {
     warn(
       'skipped the Node.js/npx install (--no-node / PODLET_SKIP_NODE=1) — ' +
-        'MCP servers that use `npx` may not start',
+        'stdio MCP servers that use `npx` may not start',
     );
     return;
   }
@@ -172,7 +172,7 @@ async function ensureNode(): Promise<void> {
   if (!archive) {
     warn(
       `npx not found and nodejs.org publishes no prebuilt build for ` +
-        `${process.platform}/${process.arch} — MCP servers that use \`npx\` may not start. ` +
+        `${process.platform}/${process.arch} — stdio MCP servers that use \`npx\` may not start. ` +
         'Install Node.js from https://nodejs.org and re-run.',
     );
     return;
@@ -218,7 +218,7 @@ async function ensureNode(): Promise<void> {
     const detail = err?.stderr ? String(err.stderr).trim() : (err?.message ?? String(err));
     warn(
       `could not install Node.js from nodejs.org (tried ${url}). Reason: ${detail}. ` +
-        'MCP servers that use `npx` may not start — install Node.js from https://nodejs.org and re-run.',
+        'stdio MCP servers that use `npx` may not start — install Node.js from https://nodejs.org and re-run.',
     );
   } finally {
     rmSync(tmpDir, { recursive: true, force: true });

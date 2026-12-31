@@ -14,6 +14,7 @@ mock.module('@solidjs/router', () => ({
 
 const realSetTimeout = globalThis.setTimeout;
 const realConsoleError = console.error;
+const realFetch = globalThis.fetch;
 const encoder = new TextEncoder();
 
 interface FetchCall {
@@ -118,6 +119,7 @@ afterEach(() => {
 afterAll(() => {
   console.error = realConsoleError;
   globalThis.setTimeout = realSetTimeout;
+  globalThis.fetch = realFetch;
 });
 
 describe('chat.store stream reconnect', () => {

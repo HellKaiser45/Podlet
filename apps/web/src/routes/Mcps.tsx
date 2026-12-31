@@ -38,7 +38,11 @@ export default function McpsPage() {
           title="MCPs"
           items={Object.entries(mcps()).map(([name, cfg]) => ({
             name,
-            status: runningMcps()[name] ? 'Running' : cfg.command,
+            status: runningMcps()[name]
+              ? 'Running'
+              : 'url' in cfg
+                ? cfg.url
+                : cfg.command,
           }))}
           selected={selection.columnKey()}
           onSelect={selection.select}

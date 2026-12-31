@@ -95,6 +95,54 @@ export interface AppConfig {
 }
 
 //==============================
+// MCP
+//==============================
+
+/** Transport an MCP server is reached over. */
+export type McpTransportKind = 'stdio' | 'http' | 'sse'
+
+export interface StdioMcpConfig {
+  type?: 'stdio'
+  command: string
+  args?: string[]
+  env?: Record<string, string>
+}
+
+export interface HttpMcpConfig {
+  /** 'sse' = legacy HTTP+SSE transport (the default when only `url` is given);
+   *  'http' = Streamable HTTP, which must be written explicitly. */
+  type?: 'http' | 'sse'
+  url: string
+  headers?: Record<string, string>
+  /**
+   * How this remote server is authenticated. Absent means "no auth": the
+   * transport sends whatever `headers` resolved to and nothing else.
+   *
+   * - `{ method: 'oauth' }` — interactive OAuth 2.1 authorization-code + PKCE.
+   *   The gateway registers itself with the server's authorization server and
+   *   the user approves access in a browser; the resulting tokens live in
+   *   `<podletDir>/mcp-auth/<name>.json`, never in `mcp.json`.
+   * - `{ method: 'client_credentials'; clientId; clientSecret }` —
+   *   machine-to-machine. Both fields may be `${VAR}` placeholders resolved
+   *   from `<podletDir>/.env` at connect time; the file keeps the placeholder.
+   */
+  auth?:
+    | { method: 'oauth' }
+    | { method: 'client_credentials'; clientId: string; clientSecret: string }
+}
+
+/**
+ * One MCP server entry, as stored in `mcp.json`.
+ *
+ * `type` is optional: `command` implies stdio, a bare `url` means `sse`, and an
+ * entry that carries both a `command` and a `url` is invalid (validated at
+ * runtime elsewhere, not by these types). `auth` exists on the remote (url)
+ * member only; a stdio entry is a child process on this machine and carries
+ * its credentials in `env` instead.
+ */
+export type McpServerConfig = StdioMcpConfig | HttpMcpConfig
+
+//==============================
 // CLI CONTRACT
 //==============================
 

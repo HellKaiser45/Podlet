@@ -1,5 +1,8 @@
-import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
+import { StreamableHTTPClientTransport, StreamableHTTPError } from '@modelcontextprotocol/sdk/client/streamableHttp.js'
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
+import { UnauthorizedError } from '@modelcontextprotocol/sdk/client/auth.js'
+import type { OAuthClientProvider } from '@modelcontextprotocol/sdk/client/auth.js'
+import { ToolListChangedNotificationSchema } from '@modelcontextprotocol/sdk/types.js'
 import type {
   ChatCompletionTool,
 } from 'openai/resources/chat/completions';
@@ -8,6 +11,11 @@ import { join } from "path";
 import { existsSync } from "node:fs";
 import { homedir } from "node:os";
 import { SerialQueue } from "../../utils/serial-queue";
+import { McpConfigError, normalizeMcpConfig, type NormalizedMcpConfig } from './config';
+import { fetchResourcesAndPrompts } from './resources';
+import { SecretsManager } from '../../system/secrets';
+import { MCP_TRANSPORT_FALLBACK, createAuthProvider, createMcpTransport, isWrongTransportError } from './transport';
+import { findOAuthServerByState, getOAuthProvider, oauthRedirectUrl } from './oauth';
 
 /** The hint subset of a tool's annotations we surface to the model. */
 type ToolHints = {
@@ -43,6 +51,10 @@ const VIRTUAL_PATH_TOKEN = /(^|[\s"'=:(,\[])(?:\.\/)?((?:artifacts|workspace)\/[
  * call, keeping the surrounding text and boundary character untouched. This is
  * idempotent: the rewritten host path is no longer preceded by a boundary, so a
  * second pass leaves it unchanged.
+ *
+ * STDIO-ONLY: applied only to stdio servers. A remote server is not a child
+ * process, cannot read this machine's filesystem, and gets the argument string
+ * verbatim — rewriting it would only leak the gateway's host layout.
  */
 export function toHostPaths(value: unknown, runRoot: string): unknown {
   if (typeof value === "string") {
@@ -125,12 +137,69 @@ export function resolveMcpCommand(mcpId: string, command: string): string {
  * the absolute paths we sent. The model must never see host paths, so map them
  * back to the virtual roots. Longer prefixes first, the bare run root last, so
  * no absolute run path can survive in the output.
+ *
+ * STDIO-ONLY: applied only to stdio servers. A remote server never received a
+ * host path, so its result text is passed through verbatim; rewriting it could
+ * only corrupt output that happens to mention this machine's paths.
  */
 export function toVirtualPaths(text: string, runRoot: string): string {
   return text
     .split(join(runRoot, "artifacts")).join("artifacts")
     .split(join(runRoot, "workspace")).join("workspace")
     .split(runRoot).join(".")
+}
+
+/** How long a connect (initialize handshake) may take before it is abandoned. */
+export const MCP_CONNECT_TIMEOUT_MS = 30_000
+
+/** A connect attempt exceeded MCP_CONNECT_TIMEOUT_MS; its message is already user-facing. */
+class ConnectTimeoutError extends Error {}
+
+/**
+ * Names what a connect attempt was reaching, the way a user would recognize it:
+ * the endpoint host for a remote server, the resolved command's basename for a
+ * stdio server.
+ */
+function endpointDescriptor(mcpId: string, cfg: NormalizedMcpConfig): string {
+  if (cfg.kind !== 'stdio') return cfg.url.host
+  const fallback = cfg.command.split(/[\\/]/).pop() ?? cfg.command
+  try {
+    const resolved = resolveMcpCommand(mcpId, cfg.command)
+    return resolved.split(/[\\/]/).pop() ?? fallback
+  } catch {
+    return fallback
+  }
+}
+
+/**
+ * Wraps a connect failure in a user-facing message naming the server and the
+ * endpoint it was reaching. The raw error stays reachable as `cause`; the
+ * reason is only its message, never a stringified request (no headers).
+ * A connect timeout already carries that same shape and is passed through.
+ */
+function connectFailure(mcpId: string, cfg: NormalizedMcpConfig, err: unknown): Error {
+  if (err instanceof ConnectTimeoutError) return err
+  const reason = err instanceof Error ? err.message : String(err)
+  return new Error(
+    `MCP server "${mcpId}" at ${endpointDescriptor(mcpId, cfg)} could not be reached: ${reason}`,
+    { cause: err },
+  )
+}
+
+/**
+ * True only when the error says the server's MCP session is gone: a coded 404
+ * from Streamable HTTP, or a message reporting a missing/uninitialized/expired
+ * session. Auth (401/403), server (5xx), timeouts and plain tool errors are not
+ * session loss and must propagate unchanged.
+ */
+function isSessionLostError(err: unknown): boolean {
+  if (err instanceof StreamableHTTPError && err.code === 404) return true
+  const message = err instanceof Error ? err.message.toLowerCase() : ''
+  if (message === '') return false
+  return (
+    message.includes('session') &&
+    (message.includes('not found') || message.includes('not initialized') || message.includes('expired'))
+  )
 }
 
 /** Appends only the hints the server explicitly set to `true`; nothing is invented. */
@@ -144,30 +213,202 @@ function withHintSuffix(description: string | undefined, annotations: ToolHints 
   return description ? `${description} ${suffix}` : suffix
 }
 
+/** The shape `listTools()` returns; only the tool list is ever used. */
+type ListedTools = {
+  tools: Array<{
+    name: string
+    description?: string
+    annotations?: ToolHints
+    inputSchema: Record<string, unknown>
+  }>
+}
+
+/**
+ * Turns the server's tool list into the gateway's `ChatCompletionTool[]`, the
+ * one place the naming rule (`<mcpId>_<toolName>`) and the hint suffix live so
+ * the initial listing and a `list_changed` refresh can never drift apart.
+ */
+function toGatewayTools(mcpId: string, listed: ListedTools['tools']): ChatCompletionTool[] {
+  return listed.map((tool) => ({
+    type: "function",
+    function: {
+      name: `${mcpId}_${tool.name}`,
+      description: withHintSuffix(tool.description, tool.annotations),
+      parameters: tool.inputSchema,
+    },
+  }));
+}
+
+/** The slice of a `Client` the tools-refresh path needs; a fake satisfies it in tests. */
+export type ToolListChangedClient = {
+  setNotificationHandler(schema: unknown, handler: (notification: unknown) => void | Promise<void>): void
+  removeNotificationHandler?(method: string): void
+  getServerCapabilities?: () => { tools?: { listChanged?: boolean } } | undefined
+  listTools: () => Promise<ListedTools>
+}
+
+/** What the refresh handler needs from the manager: the live instance, looked up by id. */
+export type ToolListChangedManager = {
+  runningInstances: Record<string, { client: unknown; tools: ChatCompletionTool[] }>
+}
+
+/**
+ * Guards one `list_changed` refresh per server id. Keyed by mcpId, so two
+ * servers refresh independently while a burst of notifications from the same
+ * server collapses into a single in-flight refresh instead of interleaving two
+ * listTools() round trips over the same instance.
+ */
+const toolListRefreshes = new Map<string, Promise<void>>()
+
+/**
+ * Registers the `notifications/tools/list_changed` handler on `client` so a
+ * server that changes its tools at runtime is picked up without a restart.
+ *
+ * A server that does not advertise `tools.listChanged` never sends the
+ * notification, so no handler is registered for it. Returns `true` only when a
+ * handler was registered — `startserver()` uses that to know it is wired up.
+ *
+ * The handler re-lists the tools and swaps them onto the live instance inside
+ * `manager.runningInstances`, formatted by the same `toGatewayTools` the initial
+ * connect uses. It is defensive on purpose: the instance may have been stopped,
+ * or replaced by a reconnect, by the time the notification arrives.
+ */
+export function registerToolListChangedHandler(
+  mcpId: string,
+  client: ToolListChangedClient,
+  manager: ToolListChangedManager,
+): boolean {
+  if (client.getServerCapabilities?.()?.tools?.listChanged !== true) return false
+
+  client.setNotificationHandler(ToolListChangedNotificationSchema, async () => {
+    // One refresh at a time per server: a second notification while the first
+    // is still listing joins the in-flight refresh rather than racing it.
+    const inFlight = toolListRefreshes.get(mcpId)
+    if (inFlight) {
+      await inFlight
+      return
+    }
+    const refresh = (async () => {
+      try {
+        // The instance must still be the very client that registered this
+        // handler: a stopped server stays stopped, and a reconnected server is
+        // reconciled by its own handler, not by this stale one.
+        const current = manager.runningInstances[mcpId]
+        if (!current || current.client !== client) return
+
+        let listed: ListedTools
+        try {
+          listed = await client.listTools()
+        } catch {
+          // A failed re-list keeps the tools we already had; the server is
+          // still connected and may announce another change later.
+          return
+        }
+
+        // Re-check after the await: stop() or a reconnect may have won the race.
+        const target = manager.runningInstances[mcpId]
+        if (!target || target.client !== client) return
+        target.tools = toGatewayTools(mcpId, listed.tools)
+      } finally {
+        toolListRefreshes.delete(mcpId)
+      }
+    })()
+    toolListRefreshes.set(mcpId, refresh)
+    await refresh
+  })
+
+  return true
+}
 
 export default class MCPManager {
   private filepath: string;
+  private podletDir: string;
   mcps: Record<string, MCPConfig> = {};
+  configErrors: Record<string, string> = {};
   runningInstances: Record<string, MCPInstance> = {};
   private serialQueue = new SerialQueue();
   private starting: Set<string> = new Set();
 
   constructor(path: string) {
+    this.podletDir = path;
     this.filepath = join(path, 'mcp.json');
   }
 
+  /**
+   * Advertised gateway origin, used to build the OAuth redirect URL
+   * (`<origin>/mcps/oauth/callback`). The routes set it from the AppConfig; until
+   * then the loopback address on the configured port is used.
+   */
+  private serverConfig?: { publicUrl?: string; port?: number };
+
+  setServerConfig(config?: { publicUrl?: string; port?: number }): void {
+    this.serverConfig = config;
+  }
+
+  /**
+   * The OAuth provider for one server, or `undefined` when the entry is stdio or
+   * has no `auth` block. This is the very instance the transport will use, so the
+   * route and the connect path can never disagree about the registration.
+   */
+  async oauthProvider(mcpId: string): Promise<OAuthClientProvider | undefined> {
+    const raw = this.mcps[mcpId];
+    if (raw === undefined) return undefined;
+    const cfg = normalizeMcpConfig(mcpId, raw);
+    const secrets = new SecretsManager(this.podletDir);
+    return createAuthProvider(mcpId, cfg, secrets, {
+      podletDir: this.podletDir,
+      server: this.serverConfig,
+    });
+  }
+
+  /**
+   * True when a stored OAuth token exists for this server. The token itself is
+   * never read out of the provider here — only whether one exists.
+   */
+  async isAuthorized(mcpId: string): Promise<boolean> {
+    try {
+      const raw = this.mcps[mcpId];
+      if (raw === undefined) return false;
+      const cfg = normalizeMcpConfig(mcpId, raw);
+      if (cfg.kind === 'stdio' || cfg.auth?.method !== 'oauth') return false;
+      const provider = getOAuthProvider(this.podletDir, mcpId, () =>
+        oauthRedirectUrl(this.serverConfig),
+      );
+      return await provider.hasStoredTokens();
+    } catch {
+      // A broken entry or an unreadable record is simply "not authorized".
+      return false;
+    }
+  }
+
+  /** Which server a pending OAuth `state` value belongs to, if any. */
+  async findOAuthServer(state: string): Promise<string | undefined> {
+    return findOAuthServerByState(this.podletDir, state);
+  }
+
   async init() {
+    this.configErrors = {};
     const file = Bun.file(this.filepath);
     if (!(await file.exists())) {
       this.mcps = {};
       return;
     }
     const allmymcps = await file.json();
-    this.mcps = allmymcps.mcpServers
+    this.mcps = allmymcps.mcpServers ?? {};
+    for (const [name, raw] of Object.entries(this.mcps)) {
+      try {
+        normalizeMcpConfig(name, raw);
+      } catch (err) {
+        if (err instanceof McpConfigError) {
+          this.configErrors[name] = err.message;
+        } else {
+          throw err;
+        }
+      }
+    }
   }
 
   async startserver(mcpId: string) {
-    const mcp = this.mcps[mcpId]
     if (this.runningInstances[mcpId]) return
 
     while (this.starting.has(mcpId)) {
@@ -177,37 +418,165 @@ export default class MCPManager {
 
     this.starting.add(mcpId);
     try {
-      const command = resolveMcpCommand(mcpId, mcp.command);
-      const transport = new StdioClientTransport({
-        command,
-        args: mcp.args,
-        env: mcp.env,
-      });
+      const raw = this.mcps[mcpId]
+      if (raw === undefined) {
+        throw new Error(`MCP server "${mcpId}" is not configured`)
+      }
+      const config = normalizeMcpConfig(mcpId, raw)
+      const secrets = new SecretsManager(this.podletDir)
 
-      const client = new Client(
-        { name: "mcp-gateway", version: "1.0.0" },
-        { capabilities: {} }
-      );
+      // A transport cannot be restarted, so a retry must use a fresh Client.
+      // The connect is bounded by MCP_CONNECT_TIMEOUT_MS: the SDK's
+      // `Client.connect` takes a RequestOptions signal, and its request path
+      // aborts on it — but a transport whose start() never resolves (an SSE
+      // stream waiting for its endpoint event, a black-holed HTTP socket) never
+      // reaches that request, so the handshake is ALSO raced against a timer
+      // that aborts the signal and closes the transport. On any failure the
+      // created transport is closed before the error propagates, so a failed
+      // probe leaves nothing open behind it.
+      const connectWith = async (cfg: NormalizedMcpConfig) => {
+        const { transport, kind, url } = await createMcpTransport(mcpId, cfg, secrets, resolveMcpCommand, {
+          podletDir: this.podletDir,
+          server: this.serverConfig,
+        })
+        const client = new Client(
+          { name: "mcp-gateway", version: "1.0.0" },
+          { capabilities: {} }
+        )
+        const controller = new AbortController()
+        let timer: ReturnType<typeof setTimeout> | undefined
+        const timeout = new Promise<never>((_resolve, reject) => {
+          timer = setTimeout(() => {
+            controller.abort()
+            reject(
+              new ConnectTimeoutError(
+                `MCP server "${mcpId}" at ${endpointDescriptor(mcpId, cfg)} did not answer within ${MCP_CONNECT_TIMEOUT_MS / 1000}s`,
+              ),
+            )
+          }, MCP_CONNECT_TIMEOUT_MS)
+        })
+        const connecting = client.connect(transport, { signal: controller.signal })
+        // The race observes this promise; the no-op handler only keeps a late
+        // rejection from surfacing as unhandled when the timer wins.
+        connecting.catch(() => {})
+        try {
+          await Promise.race([connecting, timeout])
+        } catch (err) {
+          try {
+            await transport.close()
+          } catch {
+            // The transport is already broken; the connect error is what matters.
+          }
+          throw err
+        } finally {
+          clearTimeout(timer)
+        }
+        return { client, kind, url }
+      }
 
-      await client.connect(transport);
+      let connected: Awaited<ReturnType<typeof connectWith>>
+      try {
+        connected = await connectWith(config)
+      } catch (err) {
+        // A 401 from an OAuth-protected server means "the user must authorize",
+        // not "this server is broken". The SDK raises UnauthorizedError for it and
+        // the caller has to tell the two apart, so it is rethrown as-is, BEFORE
+        // the generic wrapping below. It is also not a wrong-transport signal (it
+        // is no StreamableHTTPError/SseError), so no fallback probe runs.
+        if (err instanceof UnauthorizedError) throw err
+        if (MCP_TRANSPORT_FALLBACK && config.kind !== 'stdio' && isWrongTransportError(err)) {
+          const alternateKind: 'http' | 'sse' = config.kind === 'http' ? 'sse' : 'http'
+          const alternate: NormalizedMcpConfig = { ...config, kind: alternateKind }
+          try {
+            connected = await connectWith(alternate)
+          } catch (altErr) {
+            throw connectFailure(mcpId, alternate, altErr)
+          }
+        } else {
+          throw connectFailure(mcpId, config, err)
+        }
+      }
 
+      const { client, kind, url } = connected
       const instructions = client.getInstructions()?.trim() || undefined
 
-      const toolsResult = await client.listTools()
+      let toolsResult: Awaited<ReturnType<typeof client.listTools>>
+      try {
+        toolsResult = await client.listTools()
+      } catch (err) {
+        // Not a connect failure, but the same rule applies: nothing is stored
+        // in runningInstances, so the transport must not be left open either.
+        try {
+          await client.close()
+        } catch {
+          // Ignore; the listTools error is the one to report.
+        }
+        throw err
+      }
 
-      const tools: ChatCompletionTool[] = toolsResult.tools.map((tool) => ({
-        type: "function",
-        function: {
-          name: `${mcpId}_${tool.name}`,
-          description: withHintSuffix(tool.description, tool.annotations),
-          parameters: tool.inputSchema,
-        },
-      }));
+      const tools: ChatCompletionTool[] = toGatewayTools(mcpId, toolsResult.tools);
 
-      this.runningInstances[mcpId] = { client, tools, instructions }
+      // Resources and prompts are optional surfaces, discovered only for the
+      // capabilities the server advertised. Unlike `listTools` above, a failure
+      // here never fails the start: the affected slice stays empty and the
+      // server keeps its tools. The same path serves stdio and remote servers.
+      const { resources, resourceTemplates, prompts } = await fetchResourcesAndPrompts(client);
+
+      this.runningInstances[mcpId] = {
+        client,
+        tools,
+        instructions,
+        kind,
+        url,
+        resources,
+        resourceTemplates,
+        prompts,
+      };
+
+      // The server can change its tool list at runtime (a remote server after
+      // more scopes are granted, a stdio server after loading a plugin), which
+      // it announces with `notifications/tools/list_changed`. Handler only when
+      // the server advertises the capability it would notify with; otherwise
+      // nothing is left registered for a notification that can never arrive.
+      registerToolListChangedHandler(mcpId, client, this);
     } finally {
       this.starting.delete(mcpId);
     }
+  }
+
+  /** The running instance for `mcpId`, or a readable error naming the id. */
+  private requireInstance(mcpId: string): MCPInstance {
+    const instance = this.runningInstances[mcpId];
+    if (!instance) {
+      throw new Error(`MCP server "${mcpId}" is not running`);
+    }
+    return instance;
+  }
+
+  /**
+   * Reads one resource from a running server and returns its contents.
+   *
+   * The URI reaches the server VERBATIM: a remote server never received a host
+   * path from us, so there is nothing to translate, and a stdio server speaks
+   * the same URI scheme it listed — rewriting either would only corrupt it.
+   */
+  async readResource(mcpId: string, uri: string) {
+    const instance = this.requireInstance(mcpId);
+    const result = await instance.client.readResource({ uri });
+    return result.contents;
+  }
+
+  /**
+   * Instantiates a prompt on a running server and returns its messages. Like
+   * `readResource`, the name and arguments pass through verbatim; absent
+   * `args` sends no `arguments` field at all.
+   */
+  async getPrompt(mcpId: string, name: string, args?: Record<string, string>) {
+    const instance = this.requireInstance(mcpId);
+    const result = await instance.client.getPrompt(
+      args === undefined ? { name } : { name, arguments: args },
+    );
+    return result.messages;
   }
 
   async create(mcpsIds: string[]) {
@@ -241,38 +610,88 @@ export default class MCPManager {
     if (!mcpId || actualToolName === null) {
       throw new Error(`No running MCP instance found for tool: ${toolname}`);
     }
+    const instance = this.runningInstances[mcpId]
+    // Path translation is stdio-only: only a child process on this machine can
+    // act on host paths, and only its results can carry them back.
+    const isStdio = instance.kind === 'stdio'
+    const callArgs = isStdio ? (toHostPaths(args, runRoot) as Record<string, unknown>) : args
+
     // The signal rides on the SDK's per-request options, so a user Stop cancels
     // the in-flight MCP request rather than abandoning it mid-call.
-    const result = await this.runningInstances[mcpId].client.callTool(
-      { name: actualToolName, arguments: toHostPaths(args, runRoot) as Record<string, unknown> },
-      undefined,
-      { signal },
-    )
+    const callTool = (current: MCPInstance) =>
+      current.client.callTool({ name: actualToolName, arguments: callArgs }, undefined, { signal })
+
+    let result: Awaited<ReturnType<typeof callTool>>
+    try {
+      result = await callTool(instance)
+    } catch (err) {
+      if (!isSessionLostError(err)) throw err
+      // The remote session died mid-run. Drop the dead instance, reconnect once
+      // and retry this tool call once; a second failure is thrown as-is.
+      await this.stop(mcpId)
+      await this.startserver(mcpId)
+      const reconnected = this.runningInstances[mcpId]
+      if (!reconnected) {
+        throw new Error(`No running MCP instance found for tool: ${toolname}`)
+      }
+      result = await callTool(reconnected)
+    }
+
+    const serialized = JSON.stringify(result.content)
     return {
       role: "tool",
       tool_call_id: toolCallId,
-      content: toVirtualPaths(JSON.stringify(result.content), runRoot)
+      content: isStdio ? toVirtualPaths(serialized, runRoot) : serialized,
     }
   }
 
   async stop(mcpid: string) {
-    if (!this.runningInstances[mcpid]) return;
+    const instance = this.runningInstances[mcpid];
+    if (!instance) return;
 
-    await this.runningInstances[mcpid].client.close();
-    delete this.runningInstances[mcpid];
+    try {
+      const transport = instance.client.transport;
+      if (transport instanceof StreamableHTTPClientTransport) {
+        try {
+          await transport.terminateSession();
+        } catch {
+          // A server may answer 405 to DELETE; the session is gone either way.
+        }
+      }
+      await instance.client.close();
+    } finally {
+      delete this.runningInstances[mcpid];
+    }
   }
 
   async stopAll() {
-    await Promise.all(
-      Object.values(this.runningInstances).map(i => i.client.close())
-    );
+    const instances = Object.values(this.runningInstances);
     this.runningInstances = {};
+    await Promise.all(
+      instances.map(async (instance) => {
+        try {
+          const transport = instance.client.transport;
+          if (transport instanceof StreamableHTTPClientTransport) {
+            try {
+              await transport.terminateSession();
+            } catch {
+              // A server may answer 405 to DELETE; the session is gone either way.
+            }
+          }
+          await instance.client.close();
+        } catch {
+          // stopAll must always resolve.
+        }
+      })
+    );
   }
 
   getTools(mcpids: string[]): ChatCompletionTool[] {
     const tools: ChatCompletionTool[] = []
     for (const mcpid of mcpids) {
-      tools.push(...this.runningInstances[mcpid].tools)
+      const instance = this.runningInstances[mcpid]
+      if (!instance) continue
+      tools.push(...instance.tools)
     }
     return tools
   }
@@ -283,7 +702,9 @@ export default class MCPManager {
     for (const mcpId of mcpIds) {
       if (seen.has(mcpId)) continue
       seen.add(mcpId)
-      const instructions = this.runningInstances[mcpId]?.instructions?.trim()
+      const instance = this.runningInstances[mcpId]
+      if (!instance) continue
+      const instructions = instance.instructions?.trim()
       if (!instructions) continue
       result.push({ id: mcpId, instructions })
     }
@@ -304,6 +725,7 @@ export default class MCPManager {
       if (this.mcps[name]) {
         throw new Error('MCP already exists: ' + name);
       }
+      normalizeMcpConfig(name, config);
       this.mcps[name] = config;
       await this.save();
       return config;
@@ -315,7 +737,26 @@ export default class MCPManager {
       if (!this.mcps[name]) {
         throw new Error('MCP not found: ' + name);
       }
-      this.mcps[name] = { ...this.mcps[name], ...partial };
+      const current = this.mcps[name];
+      // Merging a Partial over a union member cannot be typed here; the result is
+      // validated at runtime below.
+      const candidate = { ...current, ...partial } as unknown as MCPConfig;
+      let next: MCPConfig;
+      try {
+        normalizeMcpConfig(name, candidate);
+        next = candidate;
+      } catch (err) {
+        // A patch that switches config family (a stdio entry plus {url}) merges
+        // into an entry carrying both `command` and `url`, which is invalid. If
+        // the patch alone is a complete valid entry, it replaces the whole one.
+        try {
+          normalizeMcpConfig(name, partial);
+          next = partial as unknown as MCPConfig;
+        } catch {
+          throw err;
+        }
+      }
+      this.mcps[name] = next;
       await this.save();
       return this.mcps[name];
     });
