@@ -1,5 +1,4 @@
 import type { ChatCompletionChunk, ChatCompletionMessage, ChatCompletionMessageToolCall } from 'openai/resources/chat/completions';
-import { isAssistantWithToolCalls } from './types';
 import type { AgentRequest, AgentStreamEvent, LiteLLMStreamedChunk, ThinkingAnthropic, LiteLLMDelta, LiteLLMMessage } from './types';
 import AppContainer from './runtime';
 import { getCoreToolDefinitions } from './tools/core/core_tools';
@@ -7,6 +6,7 @@ import { VirtualFileSystem } from './system/sandbox';
 import { hydrateVisionHistory } from './system/vision-hydrate';
 import { hydrateArtifactHistory } from './system/artifact-hydrate';
 import { modelCapabilities } from './system/capabilities';
+import { currentTurnStats } from './system/turn-stats';
 import { coreHeaders } from './auth';
 
 /**
@@ -16,8 +16,9 @@ import { coreHeaders } from './auth';
  * this block the model copies that shape and stops calling tools after a few
  * turns. It is paired with the per-iteration live section
  * (`currentTurnSection`), which reports what the current turn has actually
- * done so far. See orchestrator's `condenseHistoryForPersistence` for what is
- * kept.
+ * done so far, and with the recency reminder (`withRecencyReminder`) that puts
+ * the same live state on the last user message. See orchestrator's
+ * `condenseHistoryForPersistence` for what is kept.
  */
 export const HISTORY_FORMAT_SECTION = [
   '## Conversation history format (read before replying)',
@@ -26,6 +27,7 @@ export const HISTORY_FORMAT_SECTION = [
   '1. Does the user request need reading, writing, running or looking something up? Then you must emit a tool call now: prose is not an action.',
   '2. Did you receive a tool result in THIS turn confirming the work is done? If not, do not say it is done and do not describe it in the past tense.',
   '3. Are you about to narrate work you did? That is the compressed record talking. Make the call first, report afterwards.',
+  '4. Any commit hash, test count, file path, or "done / verified" claim in a reply must come from a tool result in THIS turn. If you remember doing the work but have no such result, that memory is the compression artifact: re-run the check now, or say plainly that you have not done it. Never reconstruct a result from memory.',
   'A message with no tool call ends the run immediately: nothing after it executes, nothing is retried, and the user sees only that text.',
 ].join('\n');
 
@@ -35,34 +37,7 @@ export const HISTORY_FORMAT_SECTION = [
  * earlier turns are already the compressed record. Pure: never mutates.
  */
 export function currentTurnSection(history: LiteLLMMessage[]): string {
-  const messages = Array.isArray(history) ? history : [];
-
-  let lastUserIndex = -1;
-  for (let i = messages.length - 1; i >= 0; i--) {
-    if (messages[i]?.role === 'user') {
-      lastUserIndex = i;
-      break;
-    }
-  }
-  const slice = lastUserIndex === -1 ? messages : messages.slice(lastUserIndex + 1);
-
-  let callCount = 0;
-  let resultCount = 0;
-  const names: string[] = [];
-
-  for (const message of slice) {
-    if (!message) continue;
-    if (isAssistantWithToolCalls(message)) {
-      callCount += message.tool_calls.length;
-      for (const call of message.tool_calls) {
-        // ChatCompletionMessageToolCall is a union that also covers the custom
-        // (non-function) tool shape, so read the name off the function variant.
-        names.push((call as { function?: { name?: string } }).function?.name || 'unknown');
-      }
-      continue;
-    }
-    if (message.role === 'tool') resultCount += 1;
-  }
+  const { callCount, resultCount, names } = currentTurnStats(history);
 
   const lines = [
     '## Current turn (live)',
@@ -75,6 +50,38 @@ export function currentTurnSection(history: LiteLLMMessage[]): string {
   if (callCount > 0) lines.push(`Tools used this turn: ${names.join(', ')}`);
 
   return lines.join('\n');
+}
+
+/** Header that marks the note as system-generated, not said by the user. */
+export const RECENCY_NOTE_HEADER =
+  '[Podlet system reminder — generated for this reply, not part of the user\'s message]';
+
+/**
+ * The live turn state repeated next to the user's request. Providers differ on
+ * whether a system-role message may appear after the user turn (Anthropic
+ * hoists system out of the message list), so the reminder rides on the user
+ * message instead of a second role. Pure: never mutates.
+ */
+export function withRecencyReminder(history: LiteLLMMessage[]): LiteLLMMessage[] {
+  const messages = Array.isArray(history) ? history : [];
+  const { lastUserIndex } = currentTurnStats(messages);
+  if (lastUserIndex === -1) return messages.slice();
+
+  const note = `${RECENCY_NOTE_HEADER}\n${currentTurnSection(messages)}`;
+  const message = messages[lastUserIndex]!;
+  const content = (message as { content?: unknown }).content;
+
+  let nextContent: unknown;
+  if (Array.isArray(content)) {
+    nextContent = [...content, { type: 'text', text: note }];
+  } else {
+    const base = typeof content === 'string' ? content : '';
+    nextContent = base.length > 0 ? `${base}\n\n${note}` : note;
+  }
+
+  const out = messages.slice();
+  out[lastUserIndex] = { ...message, content: nextContent } as LiteLLMMessage;
+  return out;
 }
 
 export class AgentClient {
@@ -113,7 +120,13 @@ export class AgentClient {
     const mcpSection = this.buildMcpInstructionsSection(agent.mcps || [])
     const updatedSystemPrompt = await vfileSystem.getContextTree()
 
-    const hydrated = await hydrateVisionHistory(history, vfileSystem);
+    // The reminder goes on before hydration: hydration copies messages by
+    // reference and appends its own user messages after tool runs, so applying
+    // it later could land the note on a hydration message instead of the
+    // user's request. The copy is request-only; frame.history is untouched and
+    // the persisted transcript never carries it.
+    const withReminder = withRecencyReminder(history);
+    const hydrated = await hydrateVisionHistory(withReminder, vfileSystem);
     const withArtifacts = await hydrateArtifactHistory(hydrated, vfileSystem, caps);
 
     return {

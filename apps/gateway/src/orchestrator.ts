@@ -8,6 +8,8 @@ import { modelCapabilities } from "./system/capabilities";
 import type { CliResultRecord, RunStatus } from "@podlet/types";
 import { isTerminalRunState } from "./cli/runs-store";
 import { safeAppendEvent } from "./cli/event-store";
+import { detectUnverifiedCompletion } from "./system/completion-claim";
+import { messageText } from "./system/turn-stats";
 
 
 function detectnewleaf(input: AgentStackFrame): boolean {
@@ -165,6 +167,21 @@ export class AgentOrchestrator {
       })
     }
 
+    // A turn that ends with a work-done claim while calling no tool at all is
+    // the condensed-history failure mode: the model copied the outline of the
+    // saved transcript instead of acting. The prompt guard discourages it; this
+    // makes it visible in the logs when it still happens.
+    if (res.status === 'completed') {
+      const unverified = detectUnverifiedCompletion(res.history);
+      if (unverified) {
+        const flat = unverified.text.replace(/\s+/g, ' ');
+        const snippet = flat.length > 160 ? `${flat.slice(0, 160)}…` : flat;
+        console.warn(
+          `[Orchestrator] Run ${input.runId} ended claiming work ("${unverified.matched}") with zero tool calls this turn — no tool result verified it: ${snippet}`,
+        );
+      }
+    }
+
     // Persist on every terminal status, including 'suspended'. update() replaces
     // the whole history, so the suspended turn (the user message) must be made
     // durable here: it has to survive a gateway restart, and a browser that
@@ -226,21 +243,8 @@ export class AgentOrchestrator {
   ): CliResultRecord {
     const assistantMessages = res.history.filter((m) => m.role === 'assistant')
     const lastAssistant = assistantMessages[assistantMessages.length - 1]
-    let resultText: string | null = null
-    if (lastAssistant) {
-      const content = (lastAssistant as { content?: unknown }).content
-      if (typeof content === 'string') {
-        resultText = content
-      } else if (Array.isArray(content)) {
-        const text = content
-          .filter((part): part is { type: string; text?: string } =>
-            !!part && typeof part === 'object' && (part as { type?: unknown }).type === 'text')
-          .map((part) => part.text ?? '')
-          .filter((value) => value.length > 0)
-          .join('\n')
-        resultText = text.length > 0 ? text : null
-      }
-    }
+    const text = lastAssistant ? messageText(lastAssistant) : ''
+    const resultText: string | null = text.length > 0 ? text : null
 
     return {
       subtype: state === 'done' ? 'success' : state === 'stopped' ? 'error_cancelled' : 'error_during_execution',

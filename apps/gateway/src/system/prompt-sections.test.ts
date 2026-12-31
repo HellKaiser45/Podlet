@@ -5,7 +5,13 @@ import { join } from 'node:path';
 import { VirtualFileSystem } from './sandbox';
 import SkillsManager from './skills';
 import { getCoreToolDefinitions } from '../tools/core/core_tools';
-import { AgentClient, HISTORY_FORMAT_SECTION, currentTurnSection } from '../agent_client';
+import {
+  AgentClient,
+  HISTORY_FORMAT_SECTION,
+  RECENCY_NOTE_HEADER,
+  currentTurnSection,
+  withRecencyReminder,
+} from '../agent_client';
 import type { LiteLLMMessage } from '../types';
 import type AppContainer from '../runtime';
 
@@ -113,6 +119,98 @@ describe('history format guard', () => {
       .toBeGreaterThan(request.system_prompt.indexOf('FS TREE'));
     expect(liveIndex).toBeGreaterThan(request.system_prompt.indexOf(HISTORY_FORMAT_SECTION));
     expect(request.system_prompt.endsWith(currentTurnSection([]))).toBe(true);
+  });
+
+  test('binds claims to a tool result of this turn', () => {
+    expect(HISTORY_FORMAT_SECTION).toContain('4. Any commit hash, test count, file path');
+    expect(HISTORY_FORMAT_SECTION).toContain('must come from a tool result in THIS turn');
+    expect(HISTORY_FORMAT_SECTION).toContain('Never reconstruct a result from memory.');
+  });
+});
+
+describe('recency reminder', () => {
+  test('appends the live turn state to the last user message as a text part', () => {
+    const history: LiteLLMMessage[] = [
+      { role: 'user', content: 'first request' },
+      { role: 'assistant', content: 'answered' },
+      { role: 'user', content: 'do the work' },
+    ];
+
+    const out = withRecencyReminder(history);
+
+    // Only the last user message changed, and it was copied.
+    expect(out).toHaveLength(history.length);
+    expect(out[0]).toBe(history[0]);
+    expect(out[2]).not.toBe(history[2]);
+    const content = out[2].content as string;
+    expect(content.startsWith('do the work')).toBe(true);
+    expect(content).toContain(RECENCY_NOTE_HEADER);
+    expect(content).toContain(currentTurnSection(history));
+    expect(content).toContain('No tool has been used yet this turn.');
+    // The input is untouched.
+    expect(history[2].content).toBe('do the work');
+  });
+
+  test('appends a text part instead of rewriting an array content', () => {
+    const part = { type: 'text' as const, text: 'look at this' };
+    const history: LiteLLMMessage[] = [
+      { role: 'user', content: [part] },
+    ] as unknown as LiteLLMMessage[];
+
+    const out = withRecencyReminder(history);
+
+    const content = out[0].content as unknown[];
+    expect(Array.isArray(content)).toBe(true);
+    expect(content[0]).toEqual(part);
+    expect((content[1] as { type: string }).type).toBe('text');
+    expect((content[1] as { text: string }).text).toContain(RECENCY_NOTE_HEADER);
+    // Original array not pushed into.
+    expect(history[0].content).toEqual([part]);
+  });
+
+  test('is a no-op copy when the history has no user message', () => {
+    const history: LiteLLMMessage[] = [{ role: 'assistant', content: 'orphan' }];
+    const out = withRecencyReminder(history);
+    expect(out).toHaveLength(1);
+    expect(out[0]).toBe(history[0]);
+    expect(out).not.toBe(history);
+  });
+
+  test('buildRequest carries the reminder on the request history only', async () => {
+    const container = {
+      agentManager: {
+        agents: { a1: { model: 'm1', skills: [], mcps: [], subAgents: [] } },
+        getAgentprompt: async () => 'AGENT PROMPT BODY',
+      },
+      modelManager: {
+        models: { m1: { provider: 'openai', model: 'm', api_key_name: 'k' } },
+        load: () => undefined,
+      },
+      mcpManager: { getTools: () => [], getInstructions: () => [] },
+      agentToolsManager: { getAgentAsToolDefinition: async () => [] },
+      skillManager: { injectSkills: async (_names: string[], prompt: string) => prompt },
+      initConfig: { podletDir: '/tmp/podlet-unused' },
+    } as unknown as AppContainer;
+
+    const history: LiteLLMMessage[] = [
+      { role: 'user', content: 'first request' },
+      { role: 'assistant', content: 'answered' },
+      { role: 'user', content: 'now do the work' },
+    ];
+    const snapshot = JSON.stringify(history);
+
+    const vfs = { getContextTree: async () => 'FS TREE' } as unknown as VirtualFileSystem;
+    const client = new AgentClient(container);
+    const request = await (client as unknown as {
+      buildRequest(id: string, hist: unknown[], vfs: VirtualFileSystem): Promise<{ history: LiteLLMMessage[] }>;
+    }).buildRequest('a1', history, vfs);
+
+    const last = request.history[request.history.length - 1];
+    expect(typeof last.content).toBe('string');
+    expect(last.content as string).toContain(RECENCY_NOTE_HEADER);
+    expect(last.content as string).toContain('## Current turn (live)');
+    // The frame's own history is never mutated by the request assembly.
+    expect(JSON.stringify(history)).toBe(snapshot);
   });
 });
 
