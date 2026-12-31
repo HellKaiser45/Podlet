@@ -65,6 +65,11 @@ function toolCallsOmittedMarker(toolCalls: Array<{ function?: { name?: string } 
  * results are dropped, but an assistant message that called tools is kept as a
  * copy whose content ends with a marker naming the tools: dropping it entirely
  * left a prose-only transcript the model then imitated.
+ *
+ * The copy carries no `tool_calls` (nor the UI-only `reasoning_content` /
+ * `thinking_blocks`): the matching tool results are dropped, and a persisted
+ * assistant message whose tool calls have no answering tool messages is
+ * rejected by some providers.
  */
 export function condenseHistoryForPersistence(history: LiteLLMMessage[]): LiteLLMMessage[] {
   const kept: LiteLLMMessage[] = [];
@@ -89,7 +94,7 @@ export function condenseHistoryForPersistence(history: LiteLLMMessage[]): LiteLL
     } else {
       nextContent = marker;
     }
-    kept.push({ ...message, content: nextContent } as LiteLLMMessage);
+    kept.push({ role: 'assistant', content: nextContent } as LiteLLMMessage);
   }
   return kept;
 }

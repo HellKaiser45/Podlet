@@ -42,6 +42,36 @@ describe('condenseHistoryForPersistence', () => {
     expect(out[2].content).toBe('Here is what it says.');
   });
 
+  test('drops tool_calls, reasoning_content and thinking_blocks from the kept assistant copy', () => {
+    const assistant: LiteLLMMessage = {
+      role: 'assistant',
+      content: 'Reading it.',
+      tool_calls: [toolCall('c1', 'read_file')],
+      reasoning_content: 'I should read the file.',
+      thinking_blocks: [],
+    };
+    const history: LiteLLMMessage[] = [
+      { role: 'user', content: 'read it' },
+      assistant,
+      { role: 'tool', tool_call_id: 'c1', content: 'file body' },
+    ];
+    const snapshot = JSON.stringify(history);
+
+    const out = condenseHistoryForPersistence(history);
+
+    expect(out).toHaveLength(2);
+    // A persisted assistant turn must not claim tool calls whose results are gone.
+    expect('tool_calls' in out[1]).toBe(false);
+    expect('reasoning_content' in out[1]).toBe(false);
+    expect('thinking_blocks' in out[1]).toBe(false);
+    expect(out[1].role).toBe('assistant');
+    expect(out[1].content).toBe(
+      'Reading it.\n\n[tool calls omitted from transcript: read_file]',
+    );
+    expect('tool_calls' in assistant).toBe(true);
+    expect(JSON.stringify(history)).toBe(snapshot);
+  });
+
   test('does not mutate the input messages', () => {
     const assistant: LiteLLMMessage = {
       role: 'assistant',
@@ -56,9 +86,10 @@ describe('condenseHistoryForPersistence', () => {
     expect(JSON.stringify(history)).toBe(snapshot);
     expect(out[1]).not.toBe(assistant);
     expect(out[1]).toEqual({
-      ...assistant,
+      role: 'assistant',
       content: 'Reading.\n\n[tool calls omitted from transcript: read_file, write_file]',
     });
+    expect((history[1] as { tool_calls?: unknown[] }).tool_calls).toHaveLength(2);
   });
 
   test('collapses consecutive duplicate tool names into name xN', () => {
