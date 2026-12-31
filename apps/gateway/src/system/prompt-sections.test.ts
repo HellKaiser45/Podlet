@@ -113,12 +113,13 @@ describe('history format guard', () => {
 
     expect(request.system_prompt).toContain(HISTORY_FORMAT_SECTION);
     expect(request.system_prompt).toContain('STOP CHECK before any message that contains no tool call:');
-    // Paired with the live per-iteration section, which comes last.
-    const liveIndex = request.system_prompt.indexOf(currentTurnSection([]));
+    // The history rules come after the filesystem context and are the last
+    // block of the system prompt. The live turn state is carried by the recency
+    // reminder on the user message, so the system prompt must not repeat it.
     expect(request.system_prompt.indexOf(HISTORY_FORMAT_SECTION))
       .toBeGreaterThan(request.system_prompt.indexOf('FS TREE'));
-    expect(liveIndex).toBeGreaterThan(request.system_prompt.indexOf(HISTORY_FORMAT_SECTION));
-    expect(request.system_prompt.endsWith(currentTurnSection([]))).toBe(true);
+    expect(request.system_prompt.endsWith(HISTORY_FORMAT_SECTION)).toBe(true);
+    expect(request.system_prompt).not.toContain('## Current turn (live)');
   });
 
   test('binds claims to a tool result of this turn', () => {

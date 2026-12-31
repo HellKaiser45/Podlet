@@ -826,41 +826,6 @@ export default class MCPManager {
     if (reconcileAfterStart) this.scheduleReconcile();
   }
 
-  /** The running instance for `mcpId`, or a readable error naming the id. */
-  private requireInstance(mcpId: string): MCPInstance {
-    const instance = this.runningInstances[mcpId];
-    if (!instance) {
-      throw new Error(`MCP server "${mcpId}" is not running`);
-    }
-    return instance;
-  }
-
-  /**
-   * Reads one resource from a running server and returns its contents.
-   *
-   * The URI reaches the server VERBATIM: a remote server never received a host
-   * path from us, so there is nothing to translate, and a stdio server speaks
-   * the same URI scheme it listed — rewriting either would only corrupt it.
-   */
-  async readResource(mcpId: string, uri: string) {
-    const instance = this.requireInstance(mcpId);
-    const result = await instance.client.readResource({ uri });
-    return result.contents;
-  }
-
-  /**
-   * Instantiates a prompt on a running server and returns its messages. Like
-   * `readResource`, the name and arguments pass through verbatim; absent
-   * `args` sends no `arguments` field at all.
-   */
-  async getPrompt(mcpId: string, name: string, args?: Record<string, string>) {
-    const instance = this.requireInstance(mcpId);
-    const result = await instance.client.getPrompt(
-      args === undefined ? { name } : { name, arguments: args },
-    );
-    return result.messages;
-  }
-
   async create(mcpsIds: string[]) {
     const servertostart = []
     for (const mcpId of mcpsIds) {

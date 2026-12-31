@@ -139,7 +139,7 @@ export class AgentClient {
         ? agent.thinking
         : undefined,
       base_url: model.base_url ?? undefined,
-      system_prompt: systemPrompt + (mcpSection.length > 0 ? `\n\n` + mcpSection : '') + `\n\n` + updatedSystemPrompt + '\n\n' + HISTORY_FORMAT_SECTION + '\n\n' + currentTurnSection(history),
+      system_prompt: systemPrompt + (mcpSection.length > 0 ? `\n\n` + mcpSection : '') + `\n\n` + updatedSystemPrompt + '\n\n' + HISTORY_FORMAT_SECTION,
       history: withArtifacts as AgentRequest['history'],
       tools: cleanedTools.length > 0 ? cleanedTools : undefined,
       response_format: agent.response_format,

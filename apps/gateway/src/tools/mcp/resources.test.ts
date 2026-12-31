@@ -424,18 +424,4 @@ describe('resources and prompts discovery at connect', () => {
       cleanup(dir);
     }
   });
-
-  test('readResource and getPrompt on an unknown id throw the readable message', async () => {
-    const { dir, manager } = await createManager({});
-    try {
-      await expect(manager.readResource('ghost', 'file:///notes/a.txt')).rejects.toThrow(
-        'MCP server "ghost" is not running',
-      );
-      await expect(manager.getPrompt('ghost', 'summarize')).rejects.toThrow(
-        'MCP server "ghost" is not running',
-      );
-    } finally {
-      cleanup(dir);
-    }
-  });
 });

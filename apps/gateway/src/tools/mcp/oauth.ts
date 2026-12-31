@@ -85,7 +85,7 @@ export function oauthRedirectUrl(config?: { publicUrl?: string; port?: number })
  *  - `state`               the CSRF value the callback route binds against
  *  - `authorizeUrl`        where the browser must be sent
  */
-export type StoredOAuthRecord = {
+type StoredOAuthRecord = {
   serverName?: string;
   clientInformation?: OAuthClientInformationMixed;
   tokens?: OAuthTokens;
@@ -372,4 +372,3 @@ export async function findOAuthServerByState(
   return undefined;
 }
 
-export default PodletOAuthProvider;

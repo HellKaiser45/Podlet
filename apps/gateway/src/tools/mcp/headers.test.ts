@@ -1,5 +1,5 @@
 import { describe, test, expect } from 'bun:test';
-import { headerSecretNames, resolveHeaders } from './headers';
+import { resolveHeaders } from './headers';
 import type { SecretsManager } from '../../system/secrets';
 
 /** A stand-in for SecretsManager so the resolver tests need no temp dir. */
@@ -13,22 +13,6 @@ function fakeSecrets(values: Record<string, string>): Pick<SecretsManager, 'get'
     },
   };
 }
-
-describe('headerSecretNames', () => {
-  test('returns unique names in first-seen order', () => {
-    const names = headerSecretNames({
-      Authorization: 'Bearer ${VENDOR_MCP_TOKEN}',
-      'X-Trace': 'Token ${TRACE_A}:${TRACE_B}',
-      'X-Again': '${VENDOR_MCP_TOKEN}',
-    });
-    expect(names).toEqual(['VENDOR_MCP_TOKEN', 'TRACE_A', 'TRACE_B']);
-  });
-
-  test('literal headers contribute nothing', () => {
-    expect(headerSecretNames({ 'Content-Type': 'application/json' })).toEqual([]);
-    expect(headerSecretNames({})).toEqual([]);
-  });
-});
 
 describe('resolveHeaders', () => {
   test('literal headers pass through unchanged', async () => {

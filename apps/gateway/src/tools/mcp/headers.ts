@@ -17,28 +17,6 @@ import type { SecretsManager } from '../../system/secrets';
 const PLACEHOLDER = /\$\{([^}]*)\}/g;
 
 /**
- * The unique placeholder names a header map references, in first-seen order.
- * Used for UI and diagnostics ("this server needs these secrets") without
- * touching the secrets themselves.
- */
-export function headerSecretNames(headers: Record<string, string>): string[] {
-  const names: string[] = [];
-  const seen = new Set<string>();
-
-  for (const value of Object.values(headers ?? {})) {
-    if (typeof value !== 'string') continue;
-    for (const match of value.matchAll(PLACEHOLDER)) {
-      const name = match[1]!;
-      if (seen.has(name)) continue;
-      seen.add(name);
-      names.push(name);
-    }
-  }
-
-  return names;
-}
-
-/**
  * Substitutes every `${NAME}` occurrence in every header value. A `${...}` token
  * whose inner name is not a valid secret name is a config error, not a literal,
  * so a lowercase `${my_token}` typo is caught instead of sent as-is.
