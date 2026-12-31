@@ -90,6 +90,15 @@ export interface MCPInstance {
   /** String form of the endpoint; present only for remote kinds. */
   url?: string
   /**
+   * Fingerprint of the EFFECTIVE config this instance was connected with: the
+   * normalized entry plus a hash of the resolved header/secret map. The manager
+   * compares it against the config that is current now to decide whether the
+   * connection can be kept or has to be replaced. It is a hash and nothing else
+   * (no secret leaves the resolver), so holding it and logging it are both
+   * safe. Absent on instances a test builds by hand.
+   */
+  fingerprint?: string
+  /**
    * Concrete resources the server listed at connect time (`resources/list`),
    * stripped to plain fields. Always set — an empty array when the server
    * advertises no `resources` capability or its listing failed.

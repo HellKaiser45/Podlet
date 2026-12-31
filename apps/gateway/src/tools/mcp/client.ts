@@ -10,9 +10,11 @@ import { LiteLLMMessage, MCPConfig, MCPInstance } from "../../types";
 import { join } from "path";
 import { existsSync } from "node:fs";
 import { homedir } from "node:os";
+import { createHash } from "node:crypto";
 import { SerialQueue } from "../../utils/serial-queue";
 import { McpConfigError, normalizeMcpConfig, type NormalizedMcpConfig } from './config';
 import { fetchResourcesAndPrompts } from './resources';
+import { resolveHeaders } from './headers';
 import { SecretsManager } from '../../system/secrets';
 import { MCP_TRANSPORT_FALLBACK, createAuthProvider, createMcpTransport, isWrongTransportError } from './transport';
 import { findOAuthServerByState, getOAuthProvider, oauthRedirectUrl } from './oauth';
@@ -95,6 +97,109 @@ export function mcpSearchPath(currentPath: string = process.env.PATH ?? '', home
   const existing = currentPath.split(sep).filter(p => p.length > 0);
   const extra = userLocalToolDirs(home).filter(dir => !existing.includes(dir));
   return [...existing, ...extra].join(sep);
+}
+
+/**
+ * Deterministic JSON: object keys sorted at every level, `undefined` members
+ * dropped. Two spellings of the same config — mcp.json re-saved with its keys in
+ * another order, a transport alias (`streamable-http` vs `http`) that the
+ * normalizer already folded into `kind` — must never look like a change.
+ */
+function canonicalJson(value: unknown): string {
+  if (value === undefined) return 'null'
+  if (value === null || typeof value !== 'object') return JSON.stringify(value)
+  if (Array.isArray(value)) return `[${value.map(canonicalJson).join(',')}]`
+  const entries = Object.entries(value as Record<string, unknown>)
+    .filter(([, item]) => item !== undefined)
+    .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+  return `{${entries.map(([key, item]) => `${JSON.stringify(key)}:${canonicalJson(item)}`).join(',')}}`
+}
+
+/**
+ * Fingerprint components of one normalized entry. `kind` is already the
+ * alias-resolved transport (config.ts maps `streamable-http` and friends to
+ * `http`), so key order and alias spelling cannot produce a false "changed".
+ */
+function fingerprintDescriptor(cfg: NormalizedMcpConfig): Record<string, unknown> {
+  if (cfg.kind === 'stdio') {
+    return { kind: 'stdio', command: cfg.command, args: cfg.args, env: cfg.env }
+  }
+  return {
+    kind: cfg.kind,
+    url: cfg.url.toString(),
+    headers: cfg.headers,
+    auth: cfg.auth,
+  }
+}
+
+/**
+ * The RESOLVED header (and client_credentials) values of a remote entry, as a
+ * canonical string. mcp.json only holds `${VAR}` placeholders, so a token
+ * rotated in `<podletDir>/.env` leaves the file byte-identical; this is what
+ * makes that rotation count as a change. Never logged or returned: it is only
+ * ever fed into the hash below.
+ *
+ * A value that cannot be resolved (a `${VAR}` with nothing in .env) is recorded
+ * as a marker instead of throwing: the connect fails the same way, and the
+ * marker differs from any resolved map, so fixing .env still reads as a change.
+ */
+async function resolvedSecretsDigest(
+  name: string,
+  cfg: NormalizedMcpConfig,
+  secrets: Pick<SecretsManager, 'get'>,
+): Promise<string> {
+  // A stdio entry hands its env to the child process verbatim: nothing is
+  // resolved out of .env on this side, so nothing there can rotate it.
+  if (cfg.kind === 'stdio') return ''
+
+  const parts: Record<string, string> = {}
+
+  try {
+    const headers = await resolveHeaders(cfg.headers, secrets, name)
+    for (const [header, value] of Object.entries(headers)) {
+      parts[`header:${header}`] = value
+    }
+  } catch {
+    parts['headers'] = '<unresolved>'
+  }
+
+  if (cfg.auth?.method === 'client_credentials') {
+    try {
+      const resolved = await resolveHeaders(
+        { clientId: cfg.auth.clientId, clientSecret: cfg.auth.clientSecret },
+        secrets,
+        name,
+      )
+      parts['auth:clientId'] = resolved.clientId
+      parts['auth:clientSecret'] = resolved.clientSecret
+    } catch {
+      parts['auth'] = '<unresolved>'
+    }
+  }
+
+  return canonicalJson(parts)
+}
+
+/**
+ * A stable fingerprint of a server's EFFECTIVE config: the normalized entry
+ * (keys sorted, transport alias resolved) plus a hash of the resolved
+ * header/secret map. Two servers whose fingerprints match are connected to the
+ * same thing with the same credentials, so a running instance can be kept;
+ * anything else needs a reconnect.
+ *
+ * Both halves are hashed, so the fingerprint never carries a secret verbatim
+ * and is safe to keep on the instance and in a log line.
+ */
+export async function configFingerprint(
+  name: string,
+  cfg: NormalizedMcpConfig,
+  secrets: Pick<SecretsManager, 'get'>,
+): Promise<string> {
+  const descriptor = canonicalJson(fingerprintDescriptor(cfg))
+  const secretsDigest = createHash('sha256')
+    .update(await resolvedSecretsDigest(name, cfg, secrets))
+    .digest('hex')
+  return createHash('sha256').update(`${descriptor}\n${secretsDigest}`).digest('hex')
 }
 
 /** What to tell the user when a tool is missing, in plain language. */
@@ -328,6 +433,14 @@ export default class MCPManager {
   runningInstances: Record<string, MCPInstance> = {};
   private serialQueue = new SerialQueue();
   private starting: Set<string> = new Set();
+  /**
+   * The reconcile sweep that is in flight, if any, and whether another pass is
+   * owed. A config change landing mid-sweep sets the flag instead of starting a
+   * second sweep over the same instances: the running one takes one more pass
+   * before it settles, so the change is coalesced and never dropped.
+   */
+  private reconciling: Promise<void> | null = null;
+  private reconcileAgain = false;
 
   constructor(path: string) {
     this.podletDir = path;
@@ -389,27 +502,160 @@ export default class MCPManager {
   async init() {
     this.configErrors = {};
     const file = Bun.file(this.filepath);
-    if (!(await file.exists())) {
-      this.mcps = {};
-      return;
-    }
-    const allmymcps = await file.json();
-    this.mcps = allmymcps.mcpServers ?? {};
-    for (const [name, raw] of Object.entries(this.mcps)) {
-      try {
-        normalizeMcpConfig(name, raw);
-      } catch (err) {
-        if (err instanceof McpConfigError) {
-          this.configErrors[name] = err.message;
-        } else {
-          throw err;
+    if (await file.exists()) {
+      const allmymcps = await file.json();
+      this.mcps = allmymcps.mcpServers ?? {};
+      for (const [name, raw] of Object.entries(this.mcps)) {
+        try {
+          normalizeMcpConfig(name, raw);
+        } catch (err) {
+          if (err instanceof McpConfigError) {
+            this.configErrors[name] = err.message;
+          } else {
+            throw err;
+          }
         }
+      }
+    } else {
+      this.mcps = {};
+    }
+
+    // Re-reading the file is exactly when running instances can go stale: an
+    // entry may have been edited, invalidated or deleted since the last sweep.
+    // Fire-and-forget on purpose — init() runs at boot and from the file
+    // watcher, neither of which should wait on a reconnect.
+    this.scheduleReconcile();
+  }
+
+  /**
+   * The fingerprint of one server's CURRENT effective config, or null when the
+   * entry is gone (deleted, never configured) or invalid. Both mean "no
+   * instance may stay running under that name".
+   */
+  private async currentFingerprint(mcpId: string): Promise<string | null> {
+    const raw = this.mcps[mcpId];
+    if (raw === undefined) return null;
+    if (this.configErrors[mcpId] !== undefined) return null;
+    let cfg: NormalizedMcpConfig;
+    try {
+      cfg = normalizeMcpConfig(mcpId, raw);
+    } catch {
+      // Unparsable as well as rejected: the entry cannot be connected to.
+      return null;
+    }
+    return configFingerprint(mcpId, cfg, new SecretsManager(this.podletDir));
+  }
+
+  /**
+   * Brings the running instances back in line with `this.mcps`.
+   *
+   * `runningInstances` and `mcps` are two halves of the same fact — what the
+   * model may call, and what the user configured — and nothing else keeps them
+   * in step. One sweep per running instance:
+   *
+   * - the entry is no longer configured → stop it, or the model keeps calling
+   *   a server nobody configured any more;
+   * - the entry is now invalid → stop it;
+   * - the fingerprint of the effective config (resolved secrets included)
+   *   changed → stop it and connect again on the new config, so `getTools()`
+   *   and `call()` reach the new server;
+   * - otherwise → leave it alone, a matching config never costs a reconnect.
+   *
+   * Servers that are configured but not running are left untouched: this
+   * reconciles what is running, it does not start what the user never started.
+   *
+   * Never rejects: the callers do not await it, and one broken server must not
+   * abort the sweep for the others.
+   */
+  reconcileInstances(): Promise<void> {
+    if (this.reconciling) {
+      // Landed mid-sweep: coalesce. The in-flight run takes one more pass, so
+      // the change is applied instead of being overwritten by the sweep that is
+      // already walking the instances.
+      this.reconcileAgain = true;
+      return this.reconciling;
+    }
+    const run = this.runReconcile();
+    this.reconciling = run;
+    return run;
+  }
+
+  private async runReconcile(): Promise<void> {
+    try {
+      do {
+        this.reconcileAgain = false;
+        await this.sweepInstances();
+      } while (this.reconcileAgain);
+    } catch (err) {
+      // Nothing awaits this in production, so a rejection here would surface as
+      // an unhandled one. Log it and let the manager keep working.
+      console.error('[MCP] Reconcile failed:', err);
+    } finally {
+      this.reconciling = null;
+    }
+  }
+
+  private async sweepInstances(): Promise<void> {
+    // Snapshot the names: stopping and reconnecting must not reshuffle a loop
+    // that is already walking the record.
+    for (const mcpId of Object.keys(this.runningInstances)) {
+      try {
+        const instance = this.runningInstances[mcpId];
+        // Stopped by a concurrent stop()/stopAll() while we walked past it.
+        if (!instance) continue;
+
+        if (this.mcps[mcpId] === undefined) {
+          await this.stop(mcpId);
+          continue;
+        }
+        if (this.configErrors[mcpId] !== undefined) {
+          await this.stop(mcpId);
+          continue;
+        }
+
+        const current = await this.currentFingerprint(mcpId);
+        if (current === null) {
+          await this.stop(mcpId);
+          continue;
+        }
+        if (instance.fingerprint === current) continue;
+
+        // The endpoint, a header or a resolved secret changed: drop the old
+        // connection and connect again, so the tool schema and every call come
+        // from the server as it is configured now.
+        await this.stop(mcpId);
+        await this.startserver(mcpId);
+      } catch (err) {
+        // Per-server: a server that fails to reconnect must never block the
+        // rest of the sweep.
+        console.error(`[MCP] Failed to reconcile "${mcpId}":`, err);
       }
     }
   }
 
+  /**
+   * Fire-and-forget reconcile for the config-mutating entry points. They return
+   * before the reconnection finishes on purpose (the API writes the file and
+   * answers), so a rejection here is logged rather than left unhandled.
+   */
+  private scheduleReconcile(): void {
+    void this.reconcileInstances().catch((err) => {
+      console.error('[MCP] Reconcile failed:', err);
+    });
+  }
+
   async startserver(mcpId: string) {
-    if (this.runningInstances[mcpId]) return
+    // Pressing Start on a server that is already running used to be a silent
+    // no-op that reported success, whatever had changed in the meantime. It is
+    // only a no-op while the instance is connected on the config that is
+    // current; anything else (a new url, a new header, a rotated secret) is
+    // applied by replacing the connection instead.
+    const existing = this.runningInstances[mcpId];
+    if (existing) {
+      const current = await this.currentFingerprint(mcpId);
+      if (current !== null && existing.fingerprint === current) return;
+      await this.stop(mcpId);
+    }
 
     while (this.starting.has(mcpId)) {
       await new Promise(r => setTimeout(r, 100));
@@ -417,6 +663,7 @@ export default class MCPManager {
     if (this.runningInstances[mcpId]) return;
 
     this.starting.add(mcpId);
+    let reconcileAfterStart = false;
     try {
       const raw = this.mcps[mcpId]
       if (raw === undefined) {
@@ -424,6 +671,9 @@ export default class MCPManager {
       }
       const config = normalizeMcpConfig(mcpId, raw)
       const secrets = new SecretsManager(this.podletDir)
+      // Captured from the very config this connect uses, so the stored
+      // fingerprint describes the live connection rather than the file.
+      const fingerprint = await configFingerprint(mcpId, config, secrets)
 
       // A transport cannot be restarted, so a retry must use a fresh Client.
       // The connect is bounded by MCP_CONNECT_TIMEOUT_MS: the SDK's
@@ -522,6 +772,27 @@ export default class MCPManager {
       // server keeps its tools. The same path serves stdio and remote servers.
       const { resources, resourceTemplates, prompts } = await fetchResourcesAndPrompts(client);
 
+      // The handshake can take seconds, and the entry may have been edited or
+      // deleted while it ran (an mcp.json save, a delete from the settings
+      // page). Registering blindly would resurrect a removed server, or keep a
+      // connection the next sweep would have no reason to look at, so re-read
+      // the entry now — the same check the sweep makes, applied to the value
+      // that resolved while we were busy.
+      const liveFingerprint = await this.currentFingerprint(mcpId);
+      if (liveFingerprint === null) {
+        try {
+          await client.close();
+        } catch {
+          // The connection is being discarded either way.
+        }
+        throw new Error(
+          this.mcps[mcpId] === undefined
+            ? `MCP server "${mcpId}" is not configured`
+            : `MCP server "${mcpId}" has an invalid configuration: ` +
+              (this.configErrors[mcpId] ?? 'the entry changed while it was starting'),
+        );
+      }
+
       this.runningInstances[mcpId] = {
         client,
         tools,
@@ -531,6 +802,8 @@ export default class MCPManager {
         resources,
         resourceTemplates,
         prompts,
+        // The config this connection actually used, not the one on disk now.
+        fingerprint,
       };
 
       // The server can change its tool list at runtime (a remote server after
@@ -539,9 +812,18 @@ export default class MCPManager {
       // the server advertises the capability it would notify with; otherwise
       // nothing is left registered for a notification that can never arrive.
       registerToolListChangedHandler(mcpId, client, this);
+
+      // The entry moved on while we were connecting: the instance is stored
+      // under the fingerprint it connected with, so one more sweep sees the
+      // difference and reconnects it on whatever is current now.
+      reconcileAfterStart = liveFingerprint !== fingerprint;
     } finally {
       this.starting.delete(mcpId);
     }
+
+    // Deferred until after the `finally` above: the sweep reads `starting` as
+    // "a connect is in flight" and must not meet this very start.
+    if (reconcileAfterStart) this.scheduleReconcile();
   }
 
   /** The running instance for `mcpId`, or a readable error naming the id. */
@@ -758,6 +1040,10 @@ export default class MCPManager {
       }
       this.mcps[name] = next;
       await this.save();
+      // A running instance is still on the old config: sweep it onto the new
+      // one (or stop it when the new entry turned out invalid). Deliberately
+      // not awaited — the caller is answered once the file is written.
+      this.scheduleReconcile();
       return this.mcps[name];
     });
   }
@@ -770,6 +1056,9 @@ export default class MCPManager {
       await this.stop(name);
       delete this.mcps[name];
       await this.save();
+      // Sweep after the delete: a connect that was in flight when the entry
+      // vanished must not leave an orphan behind.
+      this.scheduleReconcile();
     });
   }
 

@@ -21,6 +21,139 @@ import PromptsManager from "./system/prompts";
 import { makeTreeRemovable } from "./system/sandbox";
 import { killAllShellChildren } from "./tools/core/core_tools";
 
+/** Anything `cleanup()` can shut down: an FSWatcher or a re-arming dir watch. */
+export type CloseableWatcher = { close: () => void }
+
+/**
+ * Watches the DIRECTORY `dir` for changes to any of `files`, filtered by
+ * basename, and calls `onChange` for each relevant event.
+ *
+ * A single-file `fs.watch` follows the INODE. An atomic save — write a temp
+ * file, then rename it over the target, which is what vim and most GUI editors
+ * do — replaces that inode, and the watcher never fires again for the life of
+ * the process: the config stays frozen until the next restart. Watching the
+ * directory instead sees the entries being created, renamed and deleted, so
+ * every one of those spellings of "the file changed" gets through.
+ *
+ * Unrelated churn in the same directory (the sqlite db and its -wal/-shm, logs,
+ * other json, the run directories) is filtered out by name.
+ *
+ * A temp sibling of a watched name (`mcp.json.tmp`, `mcp.json.1a2b.tmp`) counts
+ * too: on Linux a write-then-rename done inside one tick can surface ONLY the
+ * temp name, with the rename event coalesced away — dropping it would be the
+ * very frozen-config bug this replaces.
+ *
+ * The directory may not exist yet (first run, a wiped podlet dir): the watch is
+ * re-armed every `rearmMs` instead of giving up for the rest of the process,
+ * and a watcher that dies (the directory was removed, the handle recycled) is
+ * re-armed the same way.
+ */
+export function watchFilesInDir(
+  dir: string,
+  files: readonly string[],
+  onChange: () => void,
+  options: { rearmMs?: number } = {},
+): CloseableWatcher {
+  const targets = new Set(files);
+  const rearmMs = options.rearmMs ?? 500;
+  let closed = false;
+  let watcher: FSWatcher | undefined;
+  let rearmTimer: ReturnType<typeof setTimeout> | undefined;
+
+  /** True for a watched basename, and for a temp sibling of one. */
+  const isRelevant = (name: string): boolean => {
+    if (targets.has(name)) return true;
+    for (const target of targets) {
+      if (name.startsWith(`${target}.`)) return true;
+    }
+    return false;
+  };
+
+  const arm = (delayMs: number): void => {
+    if (closed) return;
+    if (delayMs > 0) {
+      rearmTimer = setTimeout(() => {
+        rearmTimer = undefined;
+        arm(0);
+      }, delayMs);
+      return;
+    }
+
+    let armed: FSWatcher;
+    try {
+      armed = watch(dir, (_event, filename) => {
+        // A platform that cannot name the entry fires blind: a reload on a
+        // spurious event is cheap, a missed config change is not.
+        if (filename == null) {
+          onChange();
+          return;
+        }
+        if (isRelevant(filename.toString())) onChange();
+      });
+    } catch {
+      // Most likely ENOENT: the directory is not there (yet). Re-arm rather
+      // than leaving the config unread for the rest of the process.
+      arm(rearmMs);
+      return;
+    }
+
+    watcher = armed;
+    armed.on('error', () => {
+      // A dead watcher would silently freeze the config: drop it and re-arm.
+      try {
+        armed.close();
+      } catch {
+        // Already closed.
+      }
+      if (watcher === armed) watcher = undefined;
+      arm(rearmMs);
+    });
+  };
+
+  arm(0);
+
+  return {
+    close: () => {
+      closed = true;
+      if (rearmTimer !== undefined) {
+        clearTimeout(rearmTimer);
+        rearmTimer = undefined;
+      }
+      try {
+        watcher?.close();
+      } catch {
+        // Already closed.
+      }
+      watcher = undefined;
+    },
+  };
+}
+
+/**
+ * Coalesces a burst of events into one reload. The reload is fire-and-forget as
+ * far as the watcher is concerned, so a rejection is caught and logged here: an
+ * unhandled rejection from a read that landed mid-write (or from a config that
+ * cannot be parsed) would take the process down, while the next event simply
+ * re-reads.
+ */
+export function guardedDebounce(fn: () => Promise<void>, ms: number): () => void {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  return () => {
+    if (timer) clearTimeout(timer);
+    timer = setTimeout(() => {
+      timer = undefined;
+      try {
+        void Promise.resolve(fn()).catch((err) => {
+          console.error('[watch] reload failed:', err);
+        });
+      } catch (err) {
+        // A synchronous throw from `fn` is the same failure, one step earlier.
+        console.error('[watch] reload failed:', err);
+      }
+    }, ms);
+  };
+}
+
 /**
  * A run's presentation status in the sidebar. `null` means the run is no
  * longer live (it finished, was cancelled, errored or was reaped) and its row
@@ -89,7 +222,7 @@ export default class AppContainer {
   eventManager: Record<string, AgentEventStream> = {}
   /** Fan-out for run-status transitions; the SSE route subscribes to it. */
   readonly runStatusBus = new RunStatusBus()
-  private watchers: FSWatcher[] = [];
+  private watchers: CloseableWatcher[] = [];
 
   constructor(appconfig: AppConfig) {
     this.initConfig = appconfig
@@ -163,36 +296,29 @@ export default class AppContainer {
     }
   }
 
-  private debounce(fn: () => Promise<void>, ms: number): () => void {
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    return () => {
-      if (timer) clearTimeout(timer);
-      timer = setTimeout(() => {
-        timer = undefined;
-        fn();
-      }, ms);
-    };
-  }
-
   private async startwatchers() {
     this.watchers.push(
       watch(join(this.initConfig.podletDir, 'skills'), { recursive: true },
-        this.debounce(async () => await this.skillManager.LoadSkillsDefs(), 500))
+        guardedDebounce(async () => await this.skillManager.LoadSkillsDefs(), 500))
+    );
+
+    // models.json and mcp.json are watched through the DIRECTORY and filtered by
+    // name. A single-file watch follows the inode: an atomic save (temp file +
+    // rename, which is what vim and most GUI editors do) replaces it and the
+    // watcher never fires again, freezing the config until the next restart.
+    this.watchers.push(
+      watchFilesInDir(this.initConfig.podletDir, ['models.json'],
+        guardedDebounce(async () => await this.modelManager.init(), 500))
     );
 
     this.watchers.push(
-      watch(join(this.initConfig.podletDir, 'models.json'),
-        this.debounce(async () => await this.modelManager.init(), 500))
-    );
-
-    this.watchers.push(
-      watch(join(this.initConfig.podletDir, 'mcp.json'),
-        this.debounce(async () => await this.mcpManager.init(), 500))
+      watchFilesInDir(this.initConfig.podletDir, ['mcp.json'],
+        guardedDebounce(async () => await this.mcpManager.init(), 500))
     );
 
     this.watchers.push(
       watch(join(this.initConfig.podletDir, 'agents'), { recursive: true },
-        this.debounce(async () => await this.agentManager.reload(), 500))
+        guardedDebounce(async () => await this.agentManager.reload(), 500))
     );
   }
 
