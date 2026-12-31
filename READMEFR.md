@@ -126,6 +126,8 @@ Vous avez déjà le dépôt ? `bun run setup` fait la même préparation depuis 
 sources (`--reset` réinitialise `~/.podlet`, `--no-build` saute le build web,
 `--no-link` ne met pas `podlet` sur le `PATH`, `--open-ui` ouvre l'UI à la fin).
 
+**Déjà cloné ?** Lancez `bun run setup` une fois, puis `podlet --start-ui` — `--ui` est une option de `podlet serve` (`podlet serve --ui`) ; l'alias de premier niveau est `--start-ui`.
+
 > [!NOTE]
 > `podlet --start-ui` sert le bundle frontend *compilé* (`apps/web/dist`, compilé
 > par l'installeur) ; relancez `bun run build` après tout changement du code web.
@@ -158,6 +160,12 @@ et un lanceur pour le processus de la gateway lui-même.
 | `podlet agents list [--json]` | Liste les agents configurés. |
 | `podlet skills list [--json]` | Liste les skills installés. |
 | `podlet skills add <source> [--skill NAME] [--list] [--force] [--json]` | Installe un skill en une ligne depuis un dépôt, un dossier ou un fichier `SKILL.md`. |
+| `podlet mcps list [--json]` | Liste les serveurs MCP configurés : transport, état (running/stopped/invalid), nombre d'outils. |
+| `podlet mcps show <name> [--json]` | Un serveur : la config stockée (placeholders jamais résolus), son état, ses outils et ses surfaces. |
+| `podlet mcps add <name> ...` | Ajoute un serveur : `--url URL [--transport sse\|http] [--header K=V]...` (distant) ou `--command CMD [--arg VALUE]... [--env K=V]...` (stdio). |
+| `podlet mcps remove <name> [--yes] [--cascade]` | Supprime un serveur (un 409 nomme les agents qui l'utilisent ; `--cascade` les détache). |
+| `podlet mcps start\|stop <name>`, `podlet mcps auth <name>` | Connecte, déconnecte ou autorise (OAuth) un serveur. |
+| `podlet mcps resources <name> [--json]` | Ressources, modèles de ressources et prompts d'un serveur en cours d'exécution. |
 | `podlet --help`, `podlet help [cmd]`, `podlet <cmd> --help` | Aide. |
 
 ### Options de `run`
@@ -222,9 +230,37 @@ mémorise le `seq` le plus élevé reçu et, en cas de connexion interrompue, se
 reconnecte avec `?since=lastSeq` en utilisant des tentatives exponentielles
 bornées et en dédupliquant les événements rejoués.
 
+### Serveurs MCP
+
+`mcp.json` se pilote depuis le terminal avec `podlet mcps` — la même API de la
+gateway que le panneau MCP. Un placeholder `${VAR}` dans un en-tête est affiché
+tel quel, jamais résolu.
+
+```bash
+podlet mcps list                              # nom, transport, état, nombre d'outils, url/commande
+podlet mcps list --json                       # { name, config, running?, error? } par serveur
+podlet mcps show linear                       # config stockée, état, outils et surfaces
+podlet mcps add linear --url https://mcp.linear.app/mcp --transport http
+podlet mcps add internal --url https://mcp.internal.example/sse \
+  --header "Authorization=Bearer ${INTERNAL_MCP_TOKEN}" --header X-Tenant=acme
+podlet mcps add context7 --command bunx --arg @upstash/context7-mcp --env LOG_LEVEL=warn
+podlet mcps start linear                      # un 401 affiche : podlet mcps auth linear
+podlet mcps auth linear                       # OAuth ; ouvre le navigateur sur une gateway loopback
+podlet mcps resources linear [--json]         # ressources, modèles de ressources, prompts
+podlet mcps stop linear
+podlet mcps remove linear --yes               # un 409 nomme les agents ; --cascade les détache
+```
+
+`--transport` vaut `sse` par défaut (une simple `url` signifie HTTP+SSE) ; `http`
+est Streamable HTTP et doit être demandé, exactement comme dans `mcp.json`.
+
+`podlet mcps auth` affiche l'URL d'autorisation et n'ouvre un navigateur que si
+la gateway est en loopback : le callback OAuth est une route de la gateway, donc
+avec `--remote URL` le navigateur doit pouvoir joindre cet hôte.
+
 ### Découverte de la gateway et démarrage automatique
 
-Les commandes client (`run`, `sessions`, `runs`, `agents`, `skills`) résolvent
+Les commandes client (`run`, `sessions`, `runs`, `agents`, `skills`, `mcps`) résolvent
 la gateway dans cet ordre :
 
 1. `--remote URL`, s'il est fourni (vérifié par health-check, ne lance rien).

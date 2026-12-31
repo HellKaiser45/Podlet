@@ -122,6 +122,8 @@ Already have the repo? `bun run setup` does the same preparation from source
 (`--reset` re-seeds `~/.podlet`, `--no-build` skips the web build, `--no-link`
 skips putting `podlet` on your `PATH`, `--open-ui` opens the UI when done).
 
+**Already cloned?** Run `bun run setup` once, then `podlet --start-ui` — `--ui` is a flag of `podlet serve` (`podlet serve --ui`); the top-level alias is `--start-ui`.
+
 > [!NOTE]
 > `podlet --start-ui` serves the *built* frontend bundle (`apps/web/dist`, built
 > by the installer); rebuild it with `bun run build` after changing web code.
@@ -186,6 +188,12 @@ a launcher for the gateway process itself.
 | `podlet agents list [--json]` | List configured agents. |
 | `podlet skills list [--json]` | List installed skills. |
 | `podlet skills add <source> [--skill NAME] [--list] [--force] [--json]` | Install a skill in one line from a repo, a folder or a `SKILL.md` file. |
+| `podlet mcps list [--json]` | List configured MCP servers: transport, status (running/stopped/invalid), tool count. |
+| `podlet mcps show <name> [--json]` | One server: the stored config (placeholders never resolved), its status, tools and surfaces. |
+| `podlet mcps add <name> ...` | Add a server: `--url URL [--transport sse\|http] [--header K=V]...` (remote) or `--command CMD [--arg VALUE]... [--env K=V]...` (stdio). |
+| `podlet mcps remove <name> [--yes] [--cascade]` | Remove a server (a 409 names the agents that use it; `--cascade` detaches them). |
+| `podlet mcps start\|stop <name>`, `podlet mcps auth <name>` | Connect, disconnect, or authorize (OAuth) a server. |
+| `podlet mcps resources <name> [--json]` | Resources, resource templates and prompts of a running server. |
 | `podlet --help`, `podlet help [cmd]`, `podlet <cmd> --help` | Usage. |
 
 ### `run` flags
@@ -249,9 +257,37 @@ tracks the highest `seq` it has seen and, on a dropped connection, reconnects
 with `?since=lastSeq` using bounded exponential retries, deduping replayed
 events.
 
+### MCP servers
+
+`mcp.json` is edited from the terminal with `podlet mcps` — the same gateway API
+the MCP panel uses. A `${VAR}` placeholder in a header is shown as stored, never
+resolved.
+
+```bash
+podlet mcps list                              # name, transport, status, tool count, url/command
+podlet mcps list --json                       # { name, config, running?, error? } per server
+podlet mcps show linear                       # stored config, status, tools and surfaces
+podlet mcps add linear --url https://mcp.linear.app/mcp --transport http
+podlet mcps add internal --url https://mcp.internal.example/sse \
+  --header "Authorization=Bearer ${INTERNAL_MCP_TOKEN}" --header X-Tenant=acme
+podlet mcps add context7 --command bunx --arg @upstash/context7-mcp --env LOG_LEVEL=warn
+podlet mcps start linear                      # a 401 prints: podlet mcps auth linear
+podlet mcps auth linear                       # OAuth; opens the browser on a loopback gateway
+podlet mcps resources linear [--json]         # resources, resource templates, prompts
+podlet mcps stop linear
+podlet mcps remove linear --yes               # a 409 names the agents; --cascade detaches them
+```
+
+`--transport` defaults to `sse` (a bare `url` means HTTP+SSE); `http` is
+Streamable HTTP and has to be asked for, exactly as in `mcp.json`.
+
+`podlet mcps auth` prints the authorization URL and opens a browser only when the
+gateway is loopback: the OAuth callback is a route on the gateway, so with
+`--remote URL` the browser has to be able to reach that host.
+
 ### Gateway discovery and auto-start
 
-Client commands (`run`, `sessions`, `runs`, `agents`, `skills`) resolve a
+Client commands (`run`, `sessions`, `runs`, `agents`, `skills`, `mcps`) resolve a
 gateway in this order:
 
 1. `--remote URL`, if given (health-checked, never spawns anything).

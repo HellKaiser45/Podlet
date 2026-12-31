@@ -20,11 +20,18 @@ import { VirtualFileSystem } from './system/sandbox';
 import { cliRoutes } from './cli/routes';
 import { safeAppendEvent } from './cli/event-store';
 import { mkdir } from 'node:fs/promises';
-import { join, resolve } from 'path';
+import { join } from 'path';
 import { hostname } from 'node:os';
 import { getNetworkInfo, loadOrCreateSecrets } from '@podlet/config';
 import { createAuthGuard } from './auth';
 import { loadOrCreateCert } from './tls';
+import {
+  STALE_BUILD_WARNING,
+  defaultWebUiPaths,
+  missingBuildMessage,
+  resolveWebUiDir,
+  uiBuildFreshness,
+} from './ui-static';
 /**
  * Transport idle timeout (seconds) for the HTTP server. Bun caps this at 255
  * and 0 disables it. The SSE heartbeat writes every 5s, so 255s cannot fire
@@ -412,16 +419,18 @@ export async function createServer(container: AppContainer, options: { serveUi?:
 
   // Existing container layout is /app/frontend/dist. The monorepo build lives
   // at apps/web/dist and is only mounted when the caller opts in (podlet --ui).
-  let staticDir: string | null = null;
-  try {
-    const stat = await Bun.file('/app/frontend/dist/index.html').stat();
-    if (stat) staticDir = '/app/frontend/dist';
-  } catch { }
-  if (!staticDir && options.serveUi) {
-    const candidate = resolve(import.meta.dir, '../../web/dist');
-    if (await Bun.file(join(candidate, 'index.html')).exists()) staticDir = candidate;
+  const ui = await resolveWebUiDir(defaultWebUiPaths, { serveUi: options.serveUi === true });
+  if (!ui.ok && ui.reason === 'missing') {
+    // Serving no UI at all behind a 404 is the one thing --ui must never do:
+    // name the missing build and the command that produces it, then stop.
+    process.stderr.write(`${missingBuildMessage(ui.expected)}\n`);
+    process.exit(1);
   }
-  const staticFrontend = staticDir !== null;
+  // Only the monorepo build has its sources on disk next to it. A build that
+  // predates them is served as-is, but never silently.
+  if (ui.ok && ui.origin === 'monorepo' && (await uiBuildFreshness()) === 'stale') {
+    process.stderr.write(`${STALE_BUILD_WARNING}\n`);
+  }
 
   const api = new Elysia({ prefix: '/api' })
     .onRequest(({ request, set }) => {
@@ -456,16 +465,17 @@ export async function createServer(container: AppContainer, options: { serveUi?:
 
   const app = new Elysia().use(authPlugin).use(api).use(v1);
 
-  if (staticFrontend) {
+  if (ui.ok) {
+    const { dir, indexHtml } = ui;
     app.get('/*', async ({ params }) => {
       const path = params['*'];
       // Serve real static assets (files with extensions)
       if (path && path.includes('.')) {
-        const file = Bun.file(`${staticDir}/${path}`);
+        const file = Bun.file(`${dir}/${path}`);
         if (await file.exists()) return file;
       }
       // SPA fallback: serve index.html for all routes
-      return new Response(Bun.file(`${staticDir}/index.html`), {
+      return new Response(Bun.file(indexHtml), {
         headers: { 'Content-Type': 'text/html' }
       });
     });

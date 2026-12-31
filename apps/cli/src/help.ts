@@ -18,6 +18,7 @@ Usage:
   podlet skills list [--json]         List installed skills (~/.podlet/skills)
   podlet skills add <source> [--skill NAME] [--list] [--force] [--json]
                                       Install skills from a local dir/file or GitHub
+  podlet mcps list [--json]           List configured MCP servers (mcp.json)
   podlet service install|status|uninstall
                                       Manage the per-user background gateway
   podlet help [command]               Show help
@@ -107,6 +108,32 @@ Options:
   --json         Machine-readable output
 `;
 
+export const MCPS_HELP = `Usage:
+  podlet mcps list [--json]                 List configured MCP servers
+  podlet mcps show <name> [--json]          One server: raw config, status, tools, surfaces
+  podlet mcps add <name> --url URL [--transport sse|http] [--header K=V]...
+                                            Add a remote server (default transport: sse)
+  podlet mcps add <name> --command CMD [--arg VALUE]... [--env K=V]...
+                                            Add a stdio server
+  podlet mcps remove <name> [--yes] [--cascade]
+                                            Remove a server (--cascade detaches it from agents)
+  podlet mcps start <name>                  Connect a server
+  podlet mcps stop <name>                   Disconnect a server
+  podlet mcps auth <name>                   Authorize a remote server (OAuth)
+  podlet mcps resources <name> [--json]     Resources, resource templates and prompts
+
+Options:
+  --json         Machine-readable output
+  --yes          Remove without asking
+  --cascade      Remove even when agents reference the server (detaches it)
+  --remote URL   Gateway URL override
+
+mcps list reports the transport, the status (running / stopped / invalid) and
+the tool count of each server; --json prints
+{ name, config, running?, error? } per server. Placeholders in the stored
+config are never resolved by the CLI.
+`;
+
 export const SERVICE_HELP = `Usage: podlet service <install|status|uninstall>
 
 Manage the per-user background gateway (never needs root / admin):
@@ -133,6 +160,8 @@ export function helpFor(command: string | undefined): string {
       return AGENTS_HELP;
     case 'skills':
       return SKILLS_HELP;
+    case 'mcps':
+      return MCPS_HELP;
     case 'service':
       return SERVICE_HELP;
 

@@ -10,10 +10,37 @@ import { mkdir } from 'node:fs/promises';
 import { join } from 'node:path';
 
 export class GatewayError extends Error {
-  constructor(public readonly status: number, message: string) {
+  constructor(
+    public readonly status: number,
+    message: string,
+    /** The parsed error body, when the gateway sent one beyond `message`. */
+    public readonly data: unknown = null,
+  ) {
     super(message);
     this.name = 'GatewayError';
   }
+}
+
+/** One entry of `GET /api/mcps/running`. */
+export interface McpRunningEntry {
+  tools: string[];
+  kind: 'stdio' | 'http' | 'sse';
+  authed: boolean;
+  counts: { resources: number; resourceTemplates: number; prompts: number };
+  url?: string;
+}
+
+/** The non-tool surfaces of one running server (`GET /api/mcps/:name/resources`). */
+export interface McpSurfaces {
+  resources: unknown[];
+  resourceTemplates: unknown[];
+  prompts: unknown[];
+}
+
+/** `POST /api/mcps/:name/auth` — either done, or a URL for the browser. */
+export interface McpAuthResponse {
+  authorized?: boolean;
+  authorizeUrl?: string;
 }
 
 export interface CreateRunInput {
@@ -137,7 +164,7 @@ export class GatewayClient {
           ? ((data as { message?: string; error?: string }).message ??
             (data as { error?: string }).error)
           : undefined;
-      throw new GatewayError(res.status, fromBody ?? `HTTP ${res.status}`);
+      throw new GatewayError(res.status, fromBody ?? `HTTP ${res.status}`, data);
     }
 
     return data as T;
@@ -184,6 +211,55 @@ export class GatewayClient {
 
   listAgents(): Promise<Record<string, unknown>> {
     return this.request<Record<string, unknown>>('GET', '/api/agents/all');
+  }
+
+  /** Every stored MCP config, exactly as written in mcp.json (no placeholder resolved). */
+  listMcps(): Promise<Record<string, unknown>> {
+    return this.request<Record<string, unknown>>('GET', '/api/mcps/all');
+  }
+
+  /** Per-server load-time validation failures. */
+  getMcpConfigErrors(): Promise<Record<string, string>> {
+    return this.request<Record<string, string>>('GET', '/api/mcps/config-errors');
+  }
+
+  /** The currently connected MCP servers, keyed by server name. */
+  listRunningMcps(): Promise<Record<string, McpRunningEntry>> {
+    return this.request<Record<string, McpRunningEntry>>('GET', '/api/mcps/running');
+  }
+
+  getMcp(name: string): Promise<Record<string, unknown>> {
+    return this.request<Record<string, unknown>>('GET', `/api/mcps/${encodeURIComponent(name)}`);
+  }
+
+  /** Resources, resource templates and prompts of one running server. */
+  getMcpResources(name: string): Promise<McpSurfaces> {
+    return this.request<McpSurfaces>('GET', `/api/mcps/${encodeURIComponent(name)}/resources`);
+  }
+
+  createMcp(name: string, config: Record<string, unknown>): Promise<Record<string, unknown>> {
+    return this.request<Record<string, unknown>>('POST', '/api/mcps', { body: { name, config } });
+  }
+
+  deleteMcp(name: string, cascade = false): Promise<Record<string, unknown>> {
+    const query = cascade ? '?cascade=true' : '';
+    return this.request<Record<string, unknown>>(
+      'DELETE',
+      `/api/mcps/${encodeURIComponent(name)}${query}`,
+    );
+  }
+
+  startMcp(name: string): Promise<Record<string, unknown>> {
+    return this.request<Record<string, unknown>>('POST', `/api/mcps/${encodeURIComponent(name)}/start`);
+  }
+
+  stopMcp(name: string): Promise<Record<string, unknown>> {
+    return this.request<Record<string, unknown>>('POST', `/api/mcps/${encodeURIComponent(name)}/stop`);
+  }
+
+  /** Begin the OAuth flow; finishes on its own or hands back an authorization URL. */
+  authMcp(name: string): Promise<McpAuthResponse> {
+    return this.request<McpAuthResponse>('POST', `/api/mcps/${encodeURIComponent(name)}/auth`);
   }
 }
 

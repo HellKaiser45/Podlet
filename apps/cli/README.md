@@ -20,6 +20,14 @@ this package is an HTTP/SSE client plus a launcher for the gateway process.
 | `podlet agents list [--json]` | List configured agents. |
 | `podlet skills list [--json]` | List installed skills from `~/.podlet/skills`. |
 | `podlet skills add <source> [--skill NAME] [--list] [--force] [--json]` | Install skills from a local dir/file, `owner/repo`, or a GitHub URL. |
+| `podlet mcps list [--json]` | List configured MCP servers: transport (stdio/http/sse), status (running/stopped/invalid), tool count, url or command. `--json` prints `{ name, config, running?, error? }` per server. |
+| `podlet mcps show <name> [--json]` | One server: the stored config (placeholders never resolved), any config error, and — when running — kind, authed, tool names, surface counts and its resources/resource templates/prompts. |
+| `podlet mcps add <name> --url URL [--transport sse\|http] [--header K=V]...` | Add a remote server (`--transport` defaults to `sse`). |
+| `podlet mcps add <name> --command CMD [--arg VALUE]... [--env K=V]...` | Add a stdio server. Passing `--url` and `--command`, or neither, is a usage error. |
+| `podlet mcps remove <name> [--yes] [--cascade]` | Remove a server; asks first (and refuses without `--yes` off a TTY). A 409 lists the referencing agents and points at `--cascade`. |
+| `podlet mcps start\|stop <name>` | Connect / disconnect a server. A 401 from `start` prints `podlet mcps auth <name>` and exits 1. |
+| `podlet mcps auth <name>` | Run the gateway's OAuth flow: reports `authorized: true`, or prints the authorization URL and opens the browser only on a loopback gateway. |
+| `podlet mcps resources <name> [--json]` | Resources, resource templates and prompts of a running server. |
 | `podlet --help`, `podlet help [cmd]`, `podlet <cmd> --help` | Usage. |
 
 ### `run` flags

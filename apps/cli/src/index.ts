@@ -1,6 +1,6 @@
 #!/usr/bin/env bun
-import { boolFlag, parseArgv, stringFlag, type FlagSpecs, type ParsedArgs } from './args.ts';
-import { AGENTS_HELP, helpFor, MAIN_HELP, RUN_HELP, RUNS_HELP, SESSIONS_HELP, SERVE_HELP, SERVICE_HELP, SKILLS_HELP } from './help.ts';
+import { boolFlag, listFlag, parseArgv, stringFlag, type FlagSpecs, type ParsedArgs } from './args.ts';
+import { AGENTS_HELP, helpFor, MAIN_HELP, MCPS_HELP, RUN_HELP, RUNS_HELP, SESSIONS_HELP, SERVE_HELP, SERVICE_HELP, SKILLS_HELP } from './help.ts';
 import { isOutputFormat } from './output.ts';
 import { isInteractiveTTY } from './interactive.ts';
 import { serveCommand } from './serve.ts';
@@ -10,6 +10,7 @@ import { sessionsCommand } from './commands/sessions.ts';
 import { runsCommand } from './commands/runs.ts';
 import { agentsCommand } from './commands/agents.ts';
 import { skillsCommand } from './commands/skills.ts';
+import { MCPS_SUBCOMMANDS, mcpsCommand } from './commands/mcps.ts';
 import { EXIT_OK, EXIT_USAGE } from './exit.ts';
 import pkg from '../package.json';
 
@@ -77,6 +78,8 @@ export async function main(argv: string[]): Promise<number> {
       return runAgents(argv.slice(1));
     case 'skills':
       return runSkills(argv.slice(1));
+    case 'mcps':
+      return runMcps(argv.slice(1));
     case 'service':
       return runService(argv.slice(1));
     default:
@@ -317,6 +320,47 @@ async function runSkills(argv: string[]): Promise<number> {
     skill: stringFlag(parsed, 'skill'),
     list: boolFlag(parsed, 'list'),
     force: boolFlag(parsed, 'force'),
+  });
+}
+
+async function runMcps(argv: string[]): Promise<number> {
+  const sub = argv[0];
+  if (!sub || sub === '--help' || sub === '-h') {
+    stdout(MCPS_HELP);
+    return sub ? EXIT_OK : EXIT_USAGE;
+  }
+  const specs: FlagSpecs = {
+    ...commonSpecs,
+    json: { type: 'boolean' },
+    url: { type: 'string' },
+    transport: { type: 'string' },
+    header: { type: 'string', repeatable: true },
+    command: { type: 'string' },
+    arg: { type: 'string', repeatable: true },
+    env: { type: 'string', repeatable: true },
+    yes: { type: 'boolean', alias: 'y' },
+    cascade: { type: 'boolean' },
+  };
+  const parsed = parseOrUsage(argv.slice(1), specs);
+  if (typeof parsed === 'number') return parsed;
+  if (boolFlag(parsed, 'help')) {
+    stdout(MCPS_HELP);
+    return EXIT_OK;
+  }
+  if (!(MCPS_SUBCOMMANDS as readonly string[]).includes(sub)) {
+    return usageError(`Unknown mcps subcommand: ${sub}`);
+  }
+  return mcpsCommand(sub, parsed.positionals, {
+    json: boolFlag(parsed, 'json'),
+    remote: stringFlag(parsed, 'remote'),
+    url: stringFlag(parsed, 'url'),
+    command: stringFlag(parsed, 'command'),
+    transport: stringFlag(parsed, 'transport'),
+    headers: listFlag(parsed, 'header'),
+    args: listFlag(parsed, 'arg'),
+    env: listFlag(parsed, 'env'),
+    yes: boolFlag(parsed, 'yes'),
+    cascade: boolFlag(parsed, 'cascade'),
   });
 }
 

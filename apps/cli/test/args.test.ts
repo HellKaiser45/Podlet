@@ -1,5 +1,5 @@
 import { describe, test, expect } from 'bun:test';
-import { boolFlag, parseArgv, stringFlag, type FlagSpecs } from '../src/args.ts';
+import { boolFlag, listFlag, parseArgv, stringFlag, type FlagSpecs } from '../src/args.ts';
 import { resolveApprovalMode } from '../src/commands/run.ts';
 
 const runSpecs: FlagSpecs = {
@@ -84,6 +84,39 @@ describe('parseArgv', () => {
     expect(res.ok).toBe(false);
     if (res.ok) return;
     expect(res.error).toContain('does not take a value');
+  });
+});
+
+describe('repeatable flags', () => {
+  const specs: FlagSpecs = {
+    header: { type: 'string', repeatable: true },
+    env: { type: 'string', repeatable: true },
+    json: { type: 'boolean' },
+  };
+
+  test('collects every occurrence in order', () => {
+    const res = parseArgv(['--header', 'A=1', '--header=B=2', '--header', 'C=3'], specs);
+    expect(res.ok).toBe(true);
+    if (!res.ok) return;
+    expect(listFlag(res.value, 'header')).toEqual(['A=1', 'B=2', 'C=3']);
+    // A value may itself contain '=' — the split is by the parser, not here.
+    expect(listFlag(res.value, 'header')[1]).toBe('B=2');
+  });
+
+  test('an absent repeatable flag is an empty list', () => {
+    const res = parseArgv(['--json'], specs);
+    expect(res.ok).toBe(true);
+    if (!res.ok) return;
+    expect(listFlag(res.value, 'env')).toEqual([]);
+    expect(boolFlag(res.value, 'json')).toBe(true);
+  });
+
+  test('a non-repeatable string flag is not read by listFlag', () => {
+    const res = parseArgv(['--env', 'A=1'], specs);
+    expect(res.ok).toBe(true);
+    if (!res.ok) return;
+    expect(stringFlag(res.value, 'env')).toBeUndefined();
+    expect(listFlag(res.value, 'env')).toEqual(['A=1']);
   });
 });
 

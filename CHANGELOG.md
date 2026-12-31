@@ -39,6 +39,32 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     at connect and listed read-only in the MCP panel — gated on the capabilities
     it advertises, so a tools-only server costs no extra request — and a failure
     there never fails the start.
+- **CLI: `podlet mcps`**
+  - `podlet mcps list [--json]` — one row per configured server: transport
+    (stdio/http/sse, normalized like the gateway does), status
+    (running/stopped/invalid), tool count when running, and its url or command.
+    `--json` prints `{ name, config, running?, error? }` per server.
+  - `podlet mcps show <name> [--json]` — the stored config (placeholders are
+    never resolved), any config error, and, when the server is running: kind,
+    auth state, tool names, surface counts and the resources, resource templates
+    and prompts it advertises.
+  - `podlet mcps add <name>` — remote (`--url`, optional `--transport sse|http`,
+    default `sse`, repeatable `--header K=V`) or stdio (`--command`, repeatable
+    `--arg` / `--env K=V`). Passing both families, or neither, is a usage error.
+  - `podlet mcps remove <name> [--yes] [--cascade]` — asks first (and refuses
+    without `--yes` when nothing can answer); a 409 lists the agents that
+    reference the server and points at `--cascade`, which detaches them.
+  - `podlet mcps start|stop <name>` — a 401 from start says the server needs
+    authorization and prints the exact `podlet mcps auth <name>` command.
+  - `podlet mcps auth <name>` — runs the gateway's OAuth flow: it reports a
+    finished authorization, or prints the authorization URL, opening the browser
+    only when the gateway is loopback, and printing a note that the callback is
+    served by the gateway so a `--remote` browser must be able to reach that
+    host.
+  - `podlet mcps resources <name> [--json]` — the resources, resource templates
+    and prompts of a running server.
+  - `--header` / `--arg` / `--env` are the first repeatable CLI flags: the
+    argument parser now keeps every occurrence of a flag declared repeatable.
 
 ## [1.0.0] - 2026-12-20
 
