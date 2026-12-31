@@ -1,7 +1,7 @@
 import { MessageAccumulator } from "../agent_client";
-import { AgentStackFrame, Agent, ExecutionContext, AgentState, AgentToolSuspended, LiteLLMMessage, isAssistantWithToolCalls, CustomBaseEvent } from "../types";
+import { AgentStackFrame, Agent, ExecutionContext, AgentState, AgentToolSuspended, ParentQuestionPending, LiteLLMMessage, isAssistantWithToolCalls, CustomBaseEvent } from "../types";
 import { ChatCompletionMessageToolCall } from "openai/resources/index";
-import { CoreToolsManager } from "../tools/core/core_tools";
+import { ASK_PARENT_TOOL_NAME, CoreToolsManager } from "../tools/core/core_tools";
 import AppContainer from "../runtime";
 import { EventType } from "@ag-ui/core";
 import { randomUUIDv7 } from "bun";
@@ -130,6 +130,13 @@ export class AgentChatLoop {
           this.context.frame.status = "suspended";
           await this.appContainer.frameCRUD.create(this.context.frame, this.context.input.runId);
           return this.context.frame;
+        case AgentState.AWAITING_PARENT: {
+          // A subagent asked its parent a question. The frame goes back to the
+          // delegation manager, which parks it in memory: NO frame row is
+          // written. Only the human-approval suspension above persists a frame.
+          this.context.frame.status = "suspended";
+          return this.context.frame;
+        }
         case AgentState.COMPLETED:
           this.context.frame.status = "completed";
           return this.context.frame;
@@ -241,7 +248,10 @@ export class AgentChatLoop {
         } as any)
       }
 
-      for await (const choice of this.appContainer.agentClient.chatStream(this.agentDef.agentId, this.context.frame.history, this.vfs, this.runSignal())) {
+      // The advertised tool list is per-caller: a subagent (a frame with a
+      // parent_frame_id) is offered ask_parent, a top-level agent is not.
+      const chatOptions = { isSubagent: !!this.context.frame.parent_frame_id };
+      for await (const choice of this.appContainer.agentClient.chatStream(this.agentDef.agentId, this.context.frame.history, this.vfs, this.runSignal(), chatOptions)) {
         if (!choice.choices || choice.choices.length === 0) continue;
 
         const chunk = choice.choices[0];
@@ -440,6 +450,16 @@ export class AgentChatLoop {
   private async executeTools(calls: ChatCompletionMessageToolCall[]) {
     const tool_promises: Promise<LiteLLMMessage>[] = [];
 
+    // ask_parent is honoured only as the SOLE tool call of its assistant
+    // message: a message that carries the question plus other calls would
+    // suspend with those other calls unanswered, leaving an assistant
+    // `tool_calls` entry half-answered that the provider refuses on resume.
+    const lastAssistant = this.context.frame.history.findLast(m => m.role === 'assistant');
+    const messageCallCount =
+      lastAssistant && isAssistantWithToolCalls(lastAssistant)
+        ? lastAssistant.tool_calls.length
+        : calls.length;
+
     for (const call of calls) {
       if (call.type !== "function") continue;
 
@@ -491,7 +511,11 @@ export class AgentChatLoop {
 
         let toolPromise: Promise<LiteLLMMessage>;
 
-        if (this.coreToolsManager?.isCoreTool(call.function.name)) {
+        if (call.function.name === ASK_PARENT_TOOL_NAME) {
+          // Checked before the core-tool branch: ask_parent IS a core tool, but
+          // it is answered by suspending the loop, not by executing anything.
+          toolPromise = this.askParent(call, args, messageCallCount);
+        } else if (this.coreToolsManager?.isCoreTool(call.function.name)) {
           toolPromise = this.coreToolsManager.execute(call.function.name, call.id, args, this.runSignal());
         } else if (this.appContainer.agentToolsManager.isAgentTool(call.function.name)) {
           toolPromise = this.appContainer.agentToolsManager.execute(
@@ -538,9 +562,12 @@ export class AgentChatLoop {
             // requested this call is already in history, so a missing
             // `role:'tool'` entry makes the next LLM call die with
             // AI_MissingToolResultsError. Only a suspension is rethrown -- the
-            // `Promise.allSettled` below reads it to enter AWAITING_APPROVAL.
+            // `Promise.allSettled` below reads it to enter AWAITING_APPROVAL
+            // (human approval) or AWAITING_PARENT (a child asked its parent).
             async (reason: unknown) => {
-              if (reason instanceof AgentToolSuspended) throw reason;
+              // A suspension is rethrown for the allSettled pass below, which
+              // reads it to enter AWAITING_APPROVAL / AWAITING_PARENT.
+              if (reason instanceof AgentToolSuspended || reason instanceof ParentQuestionPending) throw reason;
 
               const error = reason instanceof Error ? reason : new Error(String(reason));
               const errorContent = JSON.stringify({ error: `Failed to execute: ${error.message}` });
@@ -602,9 +629,15 @@ export class AgentChatLoop {
     const suspendedChild = tool_results.find(
       (r) => r.status === "rejected" && r.reason instanceof AgentToolSuspended
     );
+    const pendingQuestion = tool_results.find(
+      (r): r is PromiseRejectedResult =>
+        r.status === "rejected" && r.reason instanceof ParentQuestionPending
+    );
     const otherErrors = tool_results.filter(
       (r): r is PromiseRejectedResult =>
-        r.status === "rejected" && !(r.reason instanceof AgentToolSuspended)
+        r.status === "rejected" &&
+        !(r.reason instanceof AgentToolSuspended) &&
+        !(r.reason instanceof ParentQuestionPending)
     );
 
     if (otherErrors.length > 0) {
@@ -620,10 +653,63 @@ export class AgentChatLoop {
 
     this.context.frame.history.push(...completedTools);
 
+    if (pendingQuestion) {
+      // A question is not a result: nothing is appended to history, so the
+      // assistant message that asked stays unanswered until the delegation
+      // manager appends the parent's reply as that call's tool result. The
+      // conversation handle is assigned there too, never here.
+      const reason = pendingQuestion.reason as ParentQuestionPending;
+      this.context.frame.pending_question = { question: reason.question };
+      this.transitionTo(AgentState.AWAITING_PARENT);
+      return;
+    }
+
     if (suspendedChild) {
       this.transitionTo(AgentState.AWAITING_APPROVAL);
       return;
     }
+  }
+
+  /**
+   * The `ask_parent` branch. Two outcomes, and only these two:
+   *
+   *  - REFUSED as a plain tool error result, so the child can act on it: the
+   *    frame is not a subagent (no parent to ask), the question is empty, or
+   *    ask_parent was not the only call in its assistant message.
+   *  - HONOURED: the returned promise rejects with `ParentQuestionPending`,
+   *    which the allSettled pass in executeTools turns into AWAITING_PARENT
+   *    with no tool result and no db write.
+   */
+  private askParent(
+    call: ChatCompletionMessageToolCall,
+    args: Record<string, unknown>,
+    messageCallCount: number,
+  ): Promise<LiteLLMMessage> {
+    const refuse = (message: string): Promise<LiteLLMMessage> =>
+      Promise.resolve({
+        role: "tool",
+        tool_call_id: call.id,
+        content: JSON.stringify({ error: message }),
+      });
+
+    if (!this.context.frame.parent_frame_id) {
+      return refuse(
+        `${ASK_PARENT_TOOL_NAME} is only available to a delegated subagent — this agent has no parent agent to ask. Continue on your own, or finish your turn with the question in your final message.`,
+      );
+    }
+
+    if (messageCallCount > 1) {
+      return refuse(
+        `${ASK_PARENT_TOOL_NAME} must be the only tool call in a message — call ${ASK_PARENT_TOOL_NAME} alone, then call your other tools once the answer arrives.`,
+      );
+    }
+
+    const question = typeof args.question === "string" ? args.question.trim() : "";
+    if (question.length === 0) {
+      return refuse(`${ASK_PARENT_TOOL_NAME} requires a non-empty "question" argument.`);
+    }
+
+    return Promise.reject(new ParentQuestionPending(question));
   }
 
   private async ToolsNode() {
@@ -721,6 +807,12 @@ export class AgentChatLoop {
     if (toExecute.length > 0) {
 
       await this.executeTools(toExecute);
+
+      // A subagent asked its parent a question: the turn ends here, so the
+      // CALLING_LLM transition at the end of ToolsNode must not overwrite
+      // AWAITING_PARENT — that would resume the loop with the ask_parent call
+      // still unanswered in history.
+      if (this.context.currentState === AgentState.AWAITING_PARENT) return;
 
       const executedIds = new Set(toExecute.map(t => t.id));
       this.context.frame.pending_approvals = this.context.frame.pending_approvals.filter(

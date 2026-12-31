@@ -60,7 +60,7 @@ describe('HilManager approval modes', () => {
 
   test('ask does not gate the read-only core tools', () => {
     const hil = new HilManager('ask');
-    for (const name of ['read_file', 'see_image']) {
+    for (const name of ['read_file', 'see_image', 'ask_parent']) {
       expect(hil.hilCheck([callNamed(name)])).toEqual([]);
     }
   });
@@ -94,6 +94,9 @@ describe('HilManager approval modes', () => {
       ['write_file', true],
       ['apply_diff', true],
       ['stage_files', true],
+      // ask_parent suspends the child and hands the question to the parent: it
+      // writes nothing, so it is never gated.
+      ['ask_parent', false],
     ];
     const hil = new HilManager('ask');
 

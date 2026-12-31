@@ -20,6 +20,7 @@ import { EventStore } from "./cli/event-store";
 import PromptsManager from "./system/prompts";
 import { makeTreeRemovable } from "./system/sandbox";
 import { killAllShellChildren } from "./tools/core/core_tools";
+import { DelegationMemory } from "./agent-loop/delegation-memory";
 
 /** Anything `cleanup()` can shut down: an FSWatcher or a re-arming dir watch. */
 export type CloseableWatcher = { close: () => void }
@@ -220,6 +221,13 @@ export default class AppContainer {
   runsStore: RunsStore;
   eventStore: EventStore;
   eventManager: Record<string, AgentEventStream> = {}
+  /**
+   * Turn-scoped conversations of subagents that asked their parent a question.
+   * ONE registry per container: the delegation manager parks and resumes child
+   * frames through it and the orchestrator releases a run's slots when the
+   * top-level turn ends. In memory only — nothing here is persisted.
+   */
+  delegationMemory: DelegationMemory;
   /** Fan-out for run-status transitions; the SSE route subscribes to it. */
   readonly runStatusBus = new RunStatusBus()
   private watchers: CloseableWatcher[] = [];
@@ -237,6 +245,7 @@ export default class AppContainer {
     this.skillManager = new SkillsManager(appconfig.podletDir)
     this.agentManager = new AgentsManager(appconfig.podletDir)
     this.promptManager = new PromptsManager(appconfig.podletDir)
+    this.delegationMemory = new DelegationMemory()
     this.agentToolsManager = new AgentToolManager(this)
     this.agentClient = new AgentClient(this)
     this.orchestrator = new AgentOrchestrator(this)

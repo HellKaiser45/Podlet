@@ -865,11 +865,67 @@ class SeeImageTool implements ITool {
 }
 
 // ---------------------------------------------------------------------------
+// AskParentTool
+// ---------------------------------------------------------------------------
+
+/** Name of the subagent-only question tool. */
+export const ASK_PARENT_TOOL_NAME = 'ask_parent';
+
+/**
+ * `ask_parent` is never executed as a plain tool: the chat loop intercepts the
+ * call, suspends the child with `ParentQuestionPending` and lets the delegation
+ * manager resume it with the answer. The tool is registered so
+ * `isCoreTool('ask_parent')` is true (the loop's dispatch can recognise it) and
+ * so a model that calls it anyway gets a readable result instead of
+ * "tool not found".
+ *
+ * It is NOT in the always-advertised core set: it is appended to the request
+ * tool list only when the caller is a subagent (see agent_client.ts).
+ */
+class AskParentTool implements ITool {
+  readonly name = ASK_PARENT_TOOL_NAME;
+
+  readonly definition: ChatCompletionTool = {
+    type: 'function',
+    function: {
+      name: ASK_PARENT_TOOL_NAME,
+      description: [
+        'Ask the agent that delegated this task a question when you cannot continue without an answer.',
+        'Use it only when you are blocked on a decision or a missing fact that only that agent can supply.',
+        '',
+        'RULES:',
+        '- Call ask_parent ALONE in a message: no other tool call may accompany it.',
+        '- Ask one specific question. Do NOT restate the task — the conversation is kept, you will get the answer back in it.',
+        '- Your turn ends when you call it. When the answer arrives you continue from where you stopped.',
+      ].join('\n'),
+      parameters: {
+        type: 'object',
+        properties: {
+          question: {
+            type: 'string',
+            description:
+              'The single question you need answered to continue (e.g. "Which branch should I target?").',
+          },
+        },
+        required: ['question'],
+      },
+    },
+  };
+
+  async execute(): Promise<{ error: string }> {
+    return {
+      error: `${ASK_PARENT_TOOL_NAME} is handled by the agent loop and cannot be executed as a plain tool`,
+    };
+  }
+}
+
+// ---------------------------------------------------------------------------
 // CoreToolsManager
 // ---------------------------------------------------------------------------
 
 // The always-advertised core set. Every agent gets these tools whatever the
-// model can do.
+// model can do. ask_parent is deliberately absent: it is only offered to a
+// subagent (a frame with a parent_frame_id).
 const CORE_TOOL_NAMES = [
   'read_file', 'execute_shell', 'write_file', 'apply_diff', 'stage_files', 'see_image',
 ];
@@ -885,6 +941,7 @@ export class CoreToolsManager {
   private readonly applyDiffTool = new ApplyDiffTool();
   private readonly stageFilesTool = new StageFilesTool();
   private readonly seeImageTool = new SeeImageTool();
+  private readonly askParentTool = new AskParentTool();
 
   constructor(virtualFileSystem?: VirtualFileSystem) {
     // Always register ALL tools so an execute() can never miss a tool that a
@@ -893,6 +950,7 @@ export class CoreToolsManager {
     const allTools: ITool[] = [
       this.readFileTool, this.shellTool, this.writeFileTool,
       this.applyDiffTool, this.stageFilesTool, this.seeImageTool,
+      this.askParentTool,
     ];
     this.tools = new Map(allTools.map(tool => [tool.name, tool]));
 
@@ -989,4 +1047,13 @@ export class CoreToolsManager {
  */
 export function getCoreToolDefinitions(): ChatCompletionTool[] {
   return new CoreToolsManager().getToolDefinitions();
+}
+
+/**
+ * The `ask_parent` schema. Handed out separately from `getCoreToolDefinitions()`
+ * because only a subagent may be offered it: a top-level agent has nobody to
+ * ask, and advertising it there would change its tool list for no benefit.
+ */
+export function getAskParentToolDefinition(): ChatCompletionTool {
+  return new AskParentTool().definition;
 }
