@@ -213,11 +213,9 @@ export default class SkillsManager {
   async injectSkills(skillname: string[], systemprompt: string, vfs: VirtualFileSystem): Promise<string> {
     void vfs
     const validEntries: { skill: Skillneeded; skillDirVpath: string; skillEntryVpath: string }[] = []
-    const missing: string[] = []
     for (const name of skillname) {
       if (!this.availableSkills[name]) {
         console.warn(`[injectSkills] Assigned skill "${name}" is not installed under that name — skipping. Installed: ${Object.keys(this.availableSkills).sort().join(', ')}`)
-        missing.push(name)
         continue
       }
       const skill = this.availableSkills[name]
@@ -239,14 +237,9 @@ RULES:
 
 EXAMPLES:
 
-User asks: "Create a PowerPoint presentation"
-Skill match: pptx-generator with <location>skills/pptx/SKILL.md</location>
-Your FIRST action: read_file({ paths: ["skills/pptx/SKILL.md"] })
-Then follow the instructions returned.
-
-User asks: "Review my code for security issues"
-Skill match: code-reviewer with <location>skills/code-reviewer/SKILL.md</location>
-Your FIRST action: read_file({ paths: ["skills/code-reviewer/SKILL.md"] })
+User asks: "<a request that matches a skill below>"
+Skill match: <skill-name> with <location>skills/<skill-name>/SKILL.md</location>
+Your FIRST action: read_file({ paths: ["skills/<skill-name>/SKILL.md"] })
 Then follow the instructions returned.
 
 NEVER skip reading a relevant skill. The cost of reading an irrelevant skill is minimal. The cost of skipping a relevant one is a degraded result. NO EXCEPTIONS.
@@ -267,16 +260,7 @@ When a skill references relative paths (scripts/, references/, templates/), reso
     }
     skillsxml += `</available_skills>`
 
-    const blocks: string[] = [systemprompt]
-    if (validEntries.length > 0) blocks.push(skillsxml)
-    if (missing.length > 0) {
-      const installedList = Object.keys(this.availableSkills).sort().join(', ') || "(none)"
-      blocks.push(`<skills_status>
-Assigned but NOT installed (access to these paths is denied — do not retry them): ${missing.join(", ")}
-Installed skills available on this instance: ${installedList}
-Do not retry read_file on a denied skill path. Report the missing skill name to the user instead of substituting your own procedure.
-</skills_status>`)
-    }
-    return blocks.join('\n\n')
+    if (validEntries.length === 0) return systemprompt
+    return `${systemprompt}\n\n${skillsxml}`
   }
 }
