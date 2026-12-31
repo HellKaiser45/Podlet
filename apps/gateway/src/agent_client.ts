@@ -1,23 +1,12 @@
 import type { ChatCompletionChunk, ChatCompletionMessage, ChatCompletionMessageToolCall } from 'openai/resources/chat/completions';
 import type { AgentRequest, AgentStreamEvent, LiteLLMStreamedChunk, ThinkingAnthropic, LiteLLMDelta, LiteLLMMessage } from './types';
 import AppContainer from './runtime';
-import { getAskParentToolDefinition, getCoreToolDefinitions } from './tools/core/core_tools';
+import { getCoreToolDefinitions } from './tools/core/core_tools';
 import { VirtualFileSystem } from './system/sandbox';
 import { hydrateVisionHistory } from './system/vision-hydrate';
 import { hydrateArtifactHistory } from './system/artifact-hydrate';
 import { modelCapabilities } from './system/capabilities';
 import { coreHeaders } from './auth';
-
-/** Per-call request options. Every field is optional; an absent field keeps
- * exactly the behaviour the call had before. */
-export interface ChatStreamOptions {
-  /**
-   * True when the caller is a subagent, i.e. its frame has a `parent_frame_id`.
-   * Only a subagent is offered the `ask_parent` tool: a top-level agent has
-   * nobody to ask, and its tool list stays byte-identical to before.
-   */
-  isSubagent?: boolean;
-}
 
 export class AgentClient {
   private readonly streamEndpoint = '/chat/stream'
@@ -27,12 +16,7 @@ export class AgentClient {
     this.appContainer = appcontainer;
   }
 
-  private async buildRequest(
-    agentId: string,
-    history: LiteLLMMessage[],
-    vfileSystem: VirtualFileSystem,
-    options: ChatStreamOptions = {},
-  ): Promise<AgentRequest> {
+  private async buildRequest(agentId: string, history: LiteLLMMessage[], vfileSystem: VirtualFileSystem): Promise<AgentRequest> {
     const agent = this.appContainer.agentManager.agents[agentId];
     const model = this.appContainer.modelManager.models[agent.model];
     const caps = modelCapabilities(this.appContainer, agent.model);
@@ -40,8 +24,6 @@ export class AgentClient {
     const functionTools: any[] = [
       ...this.appContainer.mcpManager.getTools(agent.mcps || []),
       ...getCoreToolDefinitions(),
-      // Subagents only — see ChatStreamOptions.isSubagent.
-      ...(options.isSubagent ? [getAskParentToolDefinition()] : []),
       ...await this.appContainer.agentToolsManager.getAgentAsToolDefinition(agent.subAgents || []),
     ];
 
@@ -104,9 +86,8 @@ export class AgentClient {
     history: LiteLLMMessage[],
     vfileSystem: VirtualFileSystem,
     signal?: AbortSignal,
-    options: ChatStreamOptions = {},
   ): AsyncGenerator<LiteLLMStreamedChunk, void, unknown> {
-    const request = await this.buildRequest(agentId, history, vfileSystem, options)
+    const request = await this.buildRequest(agentId, history, vfileSystem)
     const baseUrl = this.appContainer.initConfig.llmApiUrl.replace(/\/$/, '');
     const url = baseUrl + this.streamEndpoint;
 

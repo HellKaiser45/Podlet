@@ -13,10 +13,6 @@ import { decideApproval, type ApprovalMode } from "../cli/approval-policy";
 export const CORE_READ_ONLY_TOOLS: ReadonlySet<string> = new Set([
   'read_file',
   'see_image',
-  // ask_parent mutates nothing: it suspends the child and hands the question to
-  // the delegating agent. Gating it would put an approval card in front of a
-  // question, which nobody could answer before the question is answered.
-  'ask_parent',
 ]);
 
 /** Core tools that mutate state or run code: always gated. */

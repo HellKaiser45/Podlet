@@ -75,19 +75,6 @@ export class AgentToolSuspended extends Error {
   }
 }
 
-/**
- * A subagent called `ask_parent`: it cannot continue without an answer from the
- * agent that delegated to it. Raised from the tool dispatch and caught by the
- * same pass that handles `AgentToolSuspended`, which parks the frame in
- * `DelegationMemory` (in memory only — no db row).
- */
-export class ParentQuestionPending extends Error {
-  constructor(public readonly question: string) {
-    super(`Subagent asked its parent: ${question}`);
-    this.name = "ParentQuestionPending";
-  }
-}
-
 //===========================================================
 /** @deprecated Use `McpServerConfig` from `@podlet/types`. Kept as an alias so existing imports keep compiling. */
 export type MCPConfig = McpServerConfig;
@@ -463,12 +450,6 @@ export interface AgentStackFrame {
   history: LiteLLMMessage[];
   pending_approvals: PendingApproval[];
   status: "running" | "suspended" | "completed" | "error";
-  /**
-   * Set when a subagent suspended on an `ask_parent` call: the question it is
-   * waiting for an answer to. The conversation HANDLE is not set here — the
-   * delegation manager assigns it when it parks the frame.
-   */
-  pending_question?: { question: string };
 }
 
 
@@ -486,8 +467,6 @@ export enum AgentState {
   CALLING_LLM = 'CALLING_LLM',
   EXECUTING_TOOLS = 'EXECUTING_TOOLS',
   AWAITING_APPROVAL = 'AWAITING_APPROVAL',
-  /** A subagent asked its parent a question; the loop parks the frame and stops. */
-  AWAITING_PARENT = 'AWAITING_PARENT',
   COMPLETED = 'COMPLETED',
   FAILED = 'FAILED',
 }

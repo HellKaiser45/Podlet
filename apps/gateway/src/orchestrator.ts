@@ -247,39 +247,13 @@ export class AgentOrchestrator {
 
     let output_frame: AgentStackFrame
 
-    try {
-      if (Object.keys(existing_checkpoint).length !== 0) {
-        output_frame = await this.resume(input)
-      } else {
-        output_frame = await this.startNewExecution(input)
-      }
-    } catch (err) {
-      // A turn that throws is over too: whatever a subagent parked for it must
-      // not outlive the turn.
-      this.releaseDelegations(input.runId)
-      throw err
+    if (Object.keys(existing_checkpoint).length !== 0) {
+      output_frame = await this.resume(input)
+    } else {
+      output_frame = await this.startNewExecution(input)
     }
-
-    // Subagent conversations are turn-scoped: they live in memory only while
-    // this turn is still looping. A human-approval pause (the one 'suspended'
-    // end state) is the exception — the turn resumes from the db and the
-    // handles the parent was given must still resolve afterwards, so the slots
-    // stay. Every other end state ends the turn, and no child history survives.
-    if (output_frame.status !== 'suspended') {
-      this.releaseDelegations(input.runId)
-    }
-
     await this.EndingEventHandler(input, output_frame, runId)
     return output_frame
-  }
-
-  /** Drop every parked subagent conversation of a run. Never throws. */
-  private releaseDelegations(runId: string): void {
-    try {
-      this.appContainer.delegationMemory?.releaseRun(runId)
-    } catch (err) {
-      console.error(`[Orchestrator] failed to release delegation memory for run ${runId}:`, err)
-    }
   }
 
   /** Start a new execution for the agent */
