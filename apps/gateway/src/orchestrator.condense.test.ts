@@ -36,7 +36,7 @@ describe('condenseHistoryForPersistence', () => {
     expect(out.map(m => m.role)).toEqual(['user', 'assistant', 'assistant']);
     expect(out.some(m => m.role === 'tool')).toBe(false);
     expect(out[1].content).toBe(
-      'Let me read that file.\n\n[tool calls omitted from transcript: read_file]',
+      'Let me read that file.\n\n[tool calls omitted from transcript: 1 call]',
     );
     // The assistant prose that follows the tool result is untouched.
     expect(out[2].content).toBe('Here is what it says.');
@@ -66,7 +66,7 @@ describe('condenseHistoryForPersistence', () => {
     expect('thinking_blocks' in out[1]).toBe(false);
     expect(out[1].role).toBe('assistant');
     expect(out[1].content).toBe(
-      'Reading it.\n\n[tool calls omitted from transcript: read_file]',
+      'Reading it.\n\n[tool calls omitted from transcript: 1 call]',
     );
     expect('tool_calls' in assistant).toBe(true);
     expect(JSON.stringify(history)).toBe(snapshot);
@@ -87,12 +87,12 @@ describe('condenseHistoryForPersistence', () => {
     expect(out[1]).not.toBe(assistant);
     expect(out[1]).toEqual({
       role: 'assistant',
-      content: 'Reading.\n\n[tool calls omitted from transcript: read_file, write_file]',
+      content: 'Reading.\n\n[tool calls omitted from transcript: 2 calls]',
     });
     expect((history[1] as { tool_calls?: unknown[] }).tool_calls).toHaveLength(2);
   });
 
-  test('collapses consecutive duplicate tool names into name xN', () => {
+  test('counts every call in the batch, duplicates included', () => {
     const history: LiteLLMMessage[] = [
       { role: 'user', content: 'go' },
       {
@@ -111,12 +111,10 @@ describe('condenseHistoryForPersistence', () => {
 
     const out = condenseHistoryForPersistence(history);
 
-    expect(out[1].content).toBe(
-      '[tool calls omitted from transcript: read_file x2, write_file, read_file x3]',
-    );
+    expect(out[1].content).toBe('[tool calls omitted from transcript: 6 calls]');
   });
 
-  test('names an unknown or missing tool name as unknown', () => {
+  test('never leaks a tool name into the persisted transcript', () => {
     const history: LiteLLMMessage[] = [
       { role: 'user', content: 'go' },
       {
@@ -125,13 +123,18 @@ describe('condenseHistoryForPersistence', () => {
         tool_calls: [
           { id: 'c1', type: 'function', function: { name: '', arguments: '{}' } },
           { id: 'c2', type: 'function', function: { arguments: '{}' } },
+          toolCall('c3', 'agent_Fund-Quant'),
         ] as any,
       },
     ];
 
     const out = condenseHistoryForPersistence(history);
 
-    expect(out[1].content).toBe('[tool calls omitted from transcript: unknown x2]');
+    expect(out[1].content).toBe('[tool calls omitted from transcript: 3 calls]');
+    // A retaking agent may not own the tool it reads named here: the marker
+    // must not be an invitation to call it.
+    expect(JSON.stringify(out)).not.toContain('agent_Fund-Quant');
+    expect(JSON.stringify(out)).not.toContain('unknown');
   });
 
   test('null or empty content becomes just the marker', () => {
@@ -143,8 +146,8 @@ describe('condenseHistoryForPersistence', () => {
 
     const out = condenseHistoryForPersistence(history);
 
-    expect(out[1].content).toBe('[tool calls omitted from transcript: read_file]');
-    expect(out[2].content).toBe('[tool calls omitted from transcript: read_file]');
+    expect(out[1].content).toBe('[tool calls omitted from transcript: 1 call]');
+    expect(out[2].content).toBe('[tool calls omitted from transcript: 1 call]');
   });
 
   test('array content gets the marker as an appended text part, original parts preserved', () => {
@@ -163,7 +166,7 @@ describe('condenseHistoryForPersistence', () => {
     expect(Array.isArray(out[1].content)).toBe(true);
     expect(out[1].content).toEqual([
       part,
-      { type: 'text', text: '[tool calls omitted from transcript: see_image]' },
+      { type: 'text', text: '[tool calls omitted from transcript: 1 call]' },
     ]);
     // The original content array itself was not pushed into.
     expect(history[1].content).toEqual([part]);

@@ -35,38 +35,20 @@ function detectnewleaf(input: AgentStackFrame): boolean {
 
 /**
  * The marker left behind where an assistant message's tool calls were removed.
- * Names keep their order of appearance; consecutive duplicates collapse to
- * `name xN` so a batch of parallel reads stays readable.
+ * It carries the count only. Tool names are a callable identifier: an agent
+ * that retakes this conversation may not own the tool it reads there, and
+ * nothing reads the names back (the live turn's names come from the actual
+ * tool_calls, never from a persisted marker).
  */
-function toolCallsOmittedMarker(toolCalls: Array<{ function?: { name?: string } }>): string {
-  const parts: string[] = [];
-  let current: string | null = null;
-  let count = 0;
-  const flush = () => {
-    if (current === null) return;
-    parts.push(count > 1 ? `${current} x${count}` : current);
-    current = null;
-    count = 0;
-  };
-  for (const call of toolCalls) {
-    const name = call?.function?.name || 'unknown';
-    if (name === current) {
-      count += 1;
-      continue;
-    }
-    flush();
-    current = name;
-    count = 1;
-  }
-  flush();
-  return `[tool calls omitted from transcript: ${parts.join(', ')}]`;
+function toolCallsOmittedMarker(count: number): string {
+  return `[tool calls omitted from transcript: ${count} ${count === 1 ? 'call' : 'calls'}]`;
 }
 
 /**
  * What gets written to the transcript for a saved turn. The turn's tool
  * results are dropped, but an assistant message that called tools is kept as a
- * copy whose content ends with a marker naming the tools: dropping it entirely
- * left a prose-only transcript the model then imitated.
+ * copy whose content ends with a marker counting the tools: dropping it
+ * entirely left a prose-only transcript the model then imitated.
  *
  * The copy carries no `tool_calls` (nor the UI-only `reasoning_content` /
  * `thinking_blocks`): the matching tool results are dropped, and a persisted
@@ -86,7 +68,7 @@ export function condenseHistoryForPersistence(history: LiteLLMMessage[]): LiteLL
       continue;
     }
 
-    const marker = toolCallsOmittedMarker(message.tool_calls as Array<{ function?: { name?: string } }>);
+    const marker = toolCallsOmittedMarker(message.tool_calls.length);
     const content = (message as { content?: unknown }).content;
     let nextContent: unknown;
     if (typeof content === 'string' && content.length > 0) {
